@@ -524,6 +524,22 @@ public class ReleasedDocumentLockTests
         Assert.Equal([ReleasedDocumentLock.RtStateChange], Assert.Single(refused.Refusals).Changes);
     }
 
+    // A replace writes the whole document: one without the stored state Archived would un-archive it (a missing state
+    // reads as Active).
+    [Fact]
+    public async Task ReplaceThatLeavesOutTheStoredArchivedState_IsRefused()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        released.RtState = RtState.Archived;
+        var before = _model.Snapshot(released);
+        var replacement = _model.NewInvoice(ReleasedDocumentTestModel.Released, rtId: released.RtId);
+
+        var refused = await RefusedAsync(
+            () => ApplyAsync(EntityUpdateInfo<RtEntity>.CreateReplace(Id(released), replacement)), released, before);
+
+        Assert.Equal([ReleasedDocumentLock.RtStateChange], Assert.Single(refused.Refusals).Changes);
+    }
+
     // A guarded update that matches nothing writes nothing: the storno it would release stays a draft, so no Storno
     // entry is written. Without the guard the release is written with its two entries.
     [Theory]

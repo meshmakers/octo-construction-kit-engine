@@ -883,10 +883,12 @@ internal static partial class ReleasedDocumentLock
                 }
             }
 
-            // A full write stores the archive timestamp it carries: one that sets it archives the document, one that
-            // leaves out a stored one clears it (a replace writes the whole document); only the stored value is no
-            // change.
+            // A full write stores the state and the archive timestamp it carries (a replace writes the whole document):
+            // one that sets them archives the document, one that leaves out a stored timestamp clears it, and one that
+            // leaves out a stored state Archived un-archives it (a missing state reads as Active). Only the stored
+            // values are no change.
             if (payload.RtState.HasValue && payload.RtState != Stored.RtState ||
+                Stored.RtState == RtState.Archived && payload.RtState != RtState.Archived ||
                 payload.RtArchivedDateTime != Stored.RtArchivedDateTime)
             {
                 AddOnce(changes, RtStateChange);

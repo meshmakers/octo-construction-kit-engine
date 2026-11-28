@@ -101,7 +101,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 - **Released documents: import, archive and storno audit (AB#9759, AB#9761, AB#9762, design note D10, D11).** An RT
   import of a new released document writes its outbound associations in the same import (same session) instead of
   refusing them; a document released before the import keeps its associations locked. A replace or import that sets
-  `rtArchivedDateTime` on a released document is refused (`rtState`), as a partial update already was. A numbered range
+  `rtArchivedDateTime` on a released document, or leaves out its stored one, is refused (`rtState`), as a partial
+  update that sets it already was. A numbered range
   whose stored `Release` cannot be read is not deleted or renamed and keeps a `Release` (fail closed). A refusal names
   each document once per operation, with all its refused changes. A guarded update that is skipped writes no `Storno`
   audit entry. Tests: `ReleasedDocumentImportLockTests`, `ReleasedDocumentLockTests`, `NumberRangeReleaseLockTests`,

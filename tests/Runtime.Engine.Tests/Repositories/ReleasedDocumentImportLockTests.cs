@@ -170,6 +170,25 @@ public class ReleasedDocumentImportLockTests
                 _model.Cache, [_model.Association(imported, customer)]));
     }
 
+    // A decoy: an entity of another numbered collection with the id of a stored released document is written (its own
+    // collection holds nothing of that id), but it does not unlock the released document's outbound associations.
+    [Fact]
+    public async Task AssociationImport_StaysLocked_WhenTheImportWroteAnEntityOfAnotherCollectionWithTheSameId()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var customer = _model.StoreNote("customer");
+        var decoy = new RtEntity(_model.CreditNoteId, released.RtId);
+        decoy.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Draft);
+
+        Assert.Equal([decoy], await FilterAsync(decoy));
+        _model.Store(decoy);
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterAssociationImportAsync(_session, _model.DataSource, _model.Cache,
+                [_model.Association(released, customer)]));
+        Assert.Equal(released.RtId, Assert.Single(refused.Refusals).DocumentId.RtId);
+    }
+
     [Fact]
     public async Task DeleteOfAnOutboundAssociationById_IsRefused_AnInboundOneIsNot()
     {

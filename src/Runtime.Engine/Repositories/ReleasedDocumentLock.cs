@@ -236,16 +236,24 @@ internal static partial class ReleasedDocumentLock
     ///     Per session, the documents of numbered collections an import wrote that were not released before it (new
     ///     ones, and drafts the import may release): the association import of the same session writes their outbound
     ///     associations, as the write funnel does for a document a batch inserts or releases. Bound to the session
-    ///     object, so nothing outside the import that wrote the documents can claim them.
+    ///     object, so nothing outside the import that wrote the documents can claim them, and to the collection the
+    ///     document was written to, so an entity of another collection with the same id does not unlock a stored one.
     /// </summary>
-    private static readonly ConditionalWeakTable<IOctoSession, HashSet<(string TenantId, OctoObjectId RtId)>>
-        ImportedUnreleased = new();
+    private static readonly ConditionalWeakTable<IOctoSession,
+        HashSet<(string TenantId, string Collection, OctoObjectId RtId)>> ImportedUnreleased = new();
 
     private static void RememberImported(IOctoSession session, string tenantId, LockScope scope,
         IEnumerable<RtEntity> written)
     {
-        var ids = written.Where(e => e.RtId != OctoObjectId.Empty && scope.IsInNumberedCollection(e.GetRtCkTypeId()))
-            .Select(e => (tenantId, e.RtId)).ToList();
+        var ids = new List<(string, string, OctoObjectId)>();
+        foreach (var entity in written)
+        {
+            if (entity.RtId != OctoObjectId.Empty && scope.NumberedCollectionOf(entity.GetRtCkTypeId()) is { } collection)
+            {
+                ids.Add((tenantId, collection, entity.RtId));
+            }
+        }
+
         if (ids.Count == 0)
         {
             return;
@@ -258,16 +266,21 @@ internal static partial class ReleasedDocumentLock
         }
     }
 
-    private static bool WasImportedUnreleased(IOctoSession session, string tenantId, OctoObjectId rtId)
+    /// <summary>
+    ///     True when the import of <paramref name="session" /> wrote <paramref name="stored" /> (the stored document of
+    ///     the id, as read now) into its own collection while it was not released.
+    /// </summary>
+    private static bool WasImportedUnreleased(IOctoSession session, string tenantId, LockScope scope, RtEntity? stored)
     {
-        if (!ImportedUnreleased.TryGetValue(session, out var imported))
+        if (stored?.CkTypeId == null || scope.NumberedCollectionOf(stored.CkTypeId) is not { } collection ||
+            !ImportedUnreleased.TryGetValue(session, out var imported))
         {
             return false;
         }
 
         lock (imported)
         {
-            return imported.Contains((tenantId, rtId));
+            return imported.Contains((tenantId, collection, stored.RtId));
         }
     }
 
@@ -289,7 +302,8 @@ internal static partial class ReleasedDocumentLock
 
         // A document the import of this session wrote as new or out of a draft takes its associations with it.
         bool IsLocked(OctoObjectId rtId) => scope.TryGetReleased(rtId, out _) &&
-                                            !WasImportedUnreleased(session, repositoryDataSource.TenantId, rtId);
+                                            !WasImportedUnreleased(session, repositoryDataSource.TenantId, scope,
+                                                scope.Stored(rtId));
 
         var releasedOrigins = associations.Select(a => a.OriginRtId).Where(IsLocked).Distinct().ToList();
         if (releasedOrigins.Count == 0)
@@ -464,9 +478,17 @@ internal static partial class ReleasedDocumentLock
         ///     True when the collection <paramref name="ckTypeId" /> is stored in holds a type with an auto-increment
         ///     attribute: a write that names any type of that collection may reach a numbered document.
         /// </summary>
-        public bool IsInNumberedCollection(RtCkId<CkTypeId>? ckTypeId) =>
+        public bool IsInNumberedCollection(RtCkId<CkTypeId>? ckTypeId) => NumberedCollectionOf(ckTypeId) != null;
+
+        /// <summary>
+        ///     The collection root <paramref name="ckTypeId" /> is stored in, when that collection holds a type with an
+        ///     auto-increment attribute; otherwise null.
+        /// </summary>
+        public string? NumberedCollectionOf(RtCkId<CkTypeId>? ckTypeId) =>
             ckTypeId != null && ckCacheService.TryGetRtCkType(TenantId, ckTypeId, out var graph) &&
-            CollectCollectionReferences(graph, [], out _);
+            CollectCollectionReferences(graph, [], out var collectionGraph)
+                ? collectionGraph.CkTypeId.FullName
+                : null;
 
         /// <summary>Reads the number ranges of <paramref name="ckTypeIds" /> that are not read yet.</summary>
         public async Task EnsureRangesAsync(IEnumerable<RtCkId<CkTypeId>> ckTypeIds)
@@ -837,10 +859,11 @@ internal static partial class ReleasedDocumentLock
                 }
             }
 
-            // A full write that carries an archive timestamp archives the document (the write stores it); one that
-            // carries the stored value or none changes nothing.
+            // A full write stores the archive timestamp it carries: one that sets it archives the document, one that
+            // leaves out a stored one clears it (a replace writes the whole document); only the stored value is no
+            // change.
             if (payload.RtState.HasValue && payload.RtState != Stored.RtState ||
-                payload.RtArchivedDateTime.HasValue && payload.RtArchivedDateTime != Stored.RtArchivedDateTime)
+                payload.RtArchivedDateTime != Stored.RtArchivedDateTime)
             {
                 AddOnce(changes, RtStateChange);
             }

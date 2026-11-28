@@ -479,6 +479,36 @@ public class ReleasedDocumentLockTests
         Assert.Equal(0, model.Writes);
     }
 
+    // A stored decoy of another numbered collection with the id of a released document, written in the same batch (in
+    // either order), does not hide the released document from the lock.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ReplaceOfAReleasedDocument_InABatchWithAReplaceOfADecoyOfTheSameId_IsRefused(bool decoyFirst)
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var before = _model.Snapshot(released);
+        var decoy = new RtEntity(_model.CreditNoteId, released.RtId);
+        decoy.SetAttributeRawValue("Title", "decoy");
+        decoy.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Draft);
+        _model.Store(decoy);
+
+        // Replaces keep the order of the batch (partial updates come out of the rule engine in hash order).
+        var decoyReplacement = new RtEntity(_model.CreditNoteId, released.RtId);
+        decoyReplacement.SetAttributeRawValue("Title", "decoy edit");
+        decoyReplacement.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Draft);
+        var decoyUpdate = EntityUpdateInfo<RtEntity>.CreateReplace(Id(decoy), decoyReplacement);
+        var releasedReplacement = _model.NewInvoice(ReleasedDocumentTestModel.Released, rtId: released.RtId);
+        releasedReplacement.SetAttributeRawValue("Amount", 1.0);
+        var releasedUpdate = EntityUpdateInfo<RtEntity>.CreateReplace(Id(released), releasedReplacement);
+
+        var refused = await RefusedAsync(
+            () => decoyFirst ? ApplyAsync(decoyUpdate, releasedUpdate) : ApplyAsync(releasedUpdate, decoyUpdate),
+            released, before);
+
+        Assert.Equal(_model.InvoiceId.FullName, Assert.Single(refused.Refusals).DocumentId.CkTypeId.FullName);
+    }
+
     // A replace writes the whole document: one without the stored archive timestamp would clear it.
     [Fact]
     public async Task ReplaceThatLeavesOutTheStoredArchiveTimestamp_IsRefused()

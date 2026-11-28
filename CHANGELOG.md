@@ -104,7 +104,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `rtArchivedDateTime` on a released document, or leaves out its stored one, is refused (`rtState`), as a partial
   update that sets it already was. A numbered range
   whose stored `Release` cannot be read is not deleted or renamed and keeps a `Release` (fail closed). A refusal names
-  each document once per operation, with all its refused changes. A guarded update that is skipped writes no `Storno`
+  each document once per operation, with all its refused changes. The lock tells two documents of one id in
+  different collections apart, so an entity of another collection with the id of a released document never hides it. A guarded update that is skipped writes no `Storno`
   audit entry. Tests: `ReleasedDocumentImportLockTests`, `ReleasedDocumentLockTests`, `NumberRangeReleaseLockTests`,
   `StornoRulesTests`.
 - **The released-document lock judges the stored type and every range write (AB#9759, AB#9760, design note D11, D13).**

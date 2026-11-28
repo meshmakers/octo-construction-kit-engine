@@ -123,7 +123,7 @@ internal static partial class ReleasedDocumentLock
         var refusals = new Refusals();
         foreach (var target in entities.RtEntitiesToDelete)
         {
-            if (scope.TryGetReleased(target.RtId, out var released))
+            if (scope.TryGetReleased(target, out var released))
             {
                 refusals.Add(released, OperationDelete, [RtStateChange]);
             }
@@ -131,7 +131,7 @@ internal static partial class ReleasedDocumentLock
 
         foreach (var (target, partial) in entities.RtEntitiesToUpdate)
         {
-            if (!scope.TryGetReleased(target.RtId, out var released))
+            if (!scope.TryGetReleased(target, out var released))
             {
                 continue;
             }
@@ -143,7 +143,7 @@ internal static partial class ReleasedDocumentLock
 
         foreach (var (target, replacement) in entities.RtEntitiesToReplace)
         {
-            if (scope.TryGetReleased(target.RtId, out var released))
+            if (scope.TryGetReleased(target, out var released))
             {
                 // The number modifier carries the stored number over into a replace without one (unless disabled).
                 var changes = released.FullChanges(replacement,
@@ -155,7 +155,8 @@ internal static partial class ReleasedDocumentLock
         foreach (var inserted in entities.RtEntitiesToInsert)
         {
             // An insert never changes a stored document; one with the id of a released document is refused.
-            if (inserted.RtId != OctoObjectId.Empty && scope.TryGetReleased(inserted.RtId, out var released))
+            if (inserted.RtId != OctoObjectId.Empty &&
+                scope.TryGetReleased(new RtEntityId(inserted.GetRtCkTypeId(), inserted.RtId), out var released))
             {
                 var changes = released.FullChanges(inserted, carryOverNumbers: false);
                 refusals.Add(released, OperationInsert, changes.Count > 0 ? changes : [RtCreationDateTimeChange]);
@@ -164,7 +165,7 @@ internal static partial class ReleasedDocumentLock
 
         foreach (var association in associations.RtAssociationsToCreate.Concat(associations.RtAssociationsToDelete))
         {
-            if (scope.TryGetReleased(association.OriginRtId, out var released))
+            if (scope.TryGetReleased(OriginOf(association), out var released))
             {
                 refusals.Add(released, OperationAssociation, [DescribeAssociation(association)]);
             }
@@ -207,7 +208,8 @@ internal static partial class ReleasedDocumentLock
         var refusals = new Refusals();
         foreach (var entity in entities)
         {
-            if (entity.RtId == OctoObjectId.Empty || !scope.TryGetReleased(entity.RtId, out var released))
+            if (entity.RtId == OctoObjectId.Empty ||
+                !scope.TryGetReleased(new RtEntityId(entity.GetRtCkTypeId(), entity.RtId), out var released))
             {
                 written.Add(entity);
                 continue;
@@ -228,7 +230,7 @@ internal static partial class ReleasedDocumentLock
 
         refusals.ThrowIfAny();
         RememberImported(session, repositoryDataSource.TenantId, scope,
-            written.Where(e => !scope.TryGetReleased(e.RtId, out _)));
+            written.Where(e => !scope.TryGetReleased(new RtEntityId(e.GetRtCkTypeId(), e.RtId), out _)));
         return written;
     }
 
@@ -301,11 +303,11 @@ internal static partial class ReleasedDocumentLock
         }
 
         // A document the import of this session wrote as new or out of a draft takes its associations with it.
-        bool IsLocked(OctoObjectId rtId) => scope.TryGetReleased(rtId, out _) &&
+        bool IsLocked(RtEntityId origin) => scope.TryGetReleased(origin, out _) &&
                                             !WasImportedUnreleased(session, repositoryDataSource.TenantId, scope,
-                                                scope.Stored(rtId));
+                                                scope.Stored(origin));
 
-        var releasedOrigins = associations.Select(a => a.OriginRtId).Where(IsLocked).Distinct().ToList();
+        var releasedOrigins = associations.Select(OriginOf).Where(IsLocked).Select(o => o.RtId).Distinct().ToList();
         if (releasedOrigins.Count == 0)
         {
             return associations;
@@ -318,13 +320,13 @@ internal static partial class ReleasedDocumentLock
         var refusals = new Refusals();
         foreach (var association in associations)
         {
-            if (!IsLocked(association.OriginRtId) || !scope.TryGetReleased(association.OriginRtId, out var released))
+            if (!IsLocked(OriginOf(association)) || !scope.TryGetReleased(OriginOf(association), out var released))
             {
                 written.Add(association);
                 continue;
             }
 
-            var isStored = existing.Any(e => e.OriginRtId == association.OriginRtId &&
+            var isStored = existing.Any(e => scope.SameDocument(OriginOf(e), OriginOf(association)) &&
                                              e.TargetRtId == association.TargetRtId &&
                                              SameRole(e.AssociationRoleId, association.AssociationRoleId));
             if (!isStored)
@@ -360,7 +362,7 @@ internal static partial class ReleasedDocumentLock
         var refusals = new Refusals();
         foreach (var association in associations)
         {
-            if (scope.TryGetReleased(association.OriginRtId, out var released))
+            if (scope.TryGetReleased(OriginOf(association), out var released))
             {
                 refusals.Add(released, OperationAssociation, [DescribeAssociation(association)]);
             }
@@ -372,6 +374,9 @@ internal static partial class ReleasedDocumentLock
     private static bool HasAnyNumberedType(string tenantId, ICkCacheService ckCacheService) =>
         ckCacheService.GetCkTypes(tenantId).Any(t =>
             t.AllAttributes.Values.Any(a => !string.IsNullOrEmpty(a.AutoIncrementReference)));
+
+    private static RtEntityId OriginOf(RtAssociation association) =>
+        new(association.OriginCkTypeId, association.OriginRtId);
 
     private static bool SameRole(RtCkId<CkAssociationRoleId>? a, RtCkId<CkAssociationRoleId>? b) =>
         string.Equals(a?.FullName, b?.FullName, StringComparison.Ordinal);
@@ -405,8 +410,9 @@ internal static partial class ReleasedDocumentLock
     {
         private readonly Dictionary<string, RtEntity> _rangesByReference = new(StringComparer.Ordinal);
         private readonly HashSet<string> _duplicateNames = new(StringComparer.Ordinal);
-        private readonly Dictionary<OctoObjectId, RtEntity> _stored = new();
-        private readonly Dictionary<OctoObjectId, string> _addressedTypes = new();
+        // Keyed by the collection and the id: two collections may hold an entity of the same id, and a write reaches
+        // the one of the collection of the type it names.
+        private readonly Dictionary<(string Collection, OctoObjectId RtId), RtEntity> _stored = new();
         private readonly Dictionary<string, TypeLock?> _typeLocks = new(StringComparer.Ordinal);
 
         private string TenantId => repositoryDataSource.TenantId;
@@ -424,7 +430,8 @@ internal static partial class ReleasedDocumentLock
         /// </summary>
         public async Task<bool> LoadAsync(IEnumerable<RtEntityId> targets)
         {
-            var groups = new Dictionary<string, (CkTypeGraph Graph, HashSet<OctoObjectId> RtIds)>(StringComparer.Ordinal);
+            var groups = new Dictionary<string, (CkTypeGraph Graph, string Collection, HashSet<OctoObjectId> RtIds)>(
+                StringComparer.Ordinal);
             var unnumbered = new HashSet<string>(StringComparer.Ordinal);
             var references = new HashSet<string>(StringComparer.Ordinal);
             foreach (var target in targets)
@@ -443,36 +450,49 @@ internal static partial class ReleasedDocumentLock
                 if (!groups.TryGetValue(typeName, out var group))
                 {
                     if (!ckCacheService.TryGetRtCkType(TenantId, target.CkTypeId, out var graph) ||
-                        !CollectCollectionReferences(graph, references, out var collectionGraph))
+                        !CollectCollectionReferences(graph, references, out var collectionGraph, out var collection))
                     {
                         unnumbered.Add(typeName);
                         continue;
                     }
 
-                    group = (collectionGraph, []);
+                    group = (collectionGraph, collection, []);
                     groups[typeName] = group;
                 }
 
                 group.RtIds.Add(target.RtId);
-                _addressedTypes.TryAdd(target.RtId, typeName);
             }
 
-            foreach (var (graph, rtIds) in groups.Values)
+            foreach (var (graph, collection, rtIds) in groups.Values)
             {
                 var ids = rtIds.ToList();
                 var stored = await repositoryDataSource.GetRtCollection<RtEntity>(graph)
                     .FindManyAsync(session, e => ids.Contains(e.RtId)).ConfigureAwait(false);
                 foreach (var entity in stored)
                 {
-                    _stored.TryAdd(entity.RtId, entity);
+                    _stored.TryAdd((collection, entity.RtId), entity);
                 }
             }
 
             return _stored.Count > 0 && await LoadRangesAsync(references).ConfigureAwait(false);
         }
 
-        /// <summary>The stored entity of <paramref name="rtId" /> read by <see cref="LoadAsync" />, or null.</summary>
-        public RtEntity? Stored(OctoObjectId rtId) => _stored.GetValueOrDefault(rtId);
+        /// <summary>
+        ///     The stored entity <paramref name="target" /> reaches (its id in the collection of the type it names) read by
+        ///     <see cref="LoadAsync" />, or null.
+        /// </summary>
+        public RtEntity? Stored(RtEntityId target) =>
+            target.RtId != OctoObjectId.Empty && NumberedCollectionOf(target.CkTypeId) is { } collection
+                ? _stored.GetValueOrDefault((collection, target.RtId))
+                : null;
+
+        /// <summary>
+        ///     True when <paramref name="a" /> and <paramref name="b" /> reach the same stored document: the same id in the
+        ///     same collection.
+        /// </summary>
+        public bool SameDocument(RtEntityId a, RtEntityId b) =>
+            a.RtId == b.RtId && string.Equals(NumberedCollectionOf(a.CkTypeId) ?? a.CkTypeId?.FullName,
+                NumberedCollectionOf(b.CkTypeId) ?? b.CkTypeId?.FullName, StringComparison.Ordinal);
 
         /// <summary>
         ///     True when the collection <paramref name="ckTypeId" /> is stored in holds a type with an auto-increment
@@ -486,8 +506,8 @@ internal static partial class ReleasedDocumentLock
         /// </summary>
         public string? NumberedCollectionOf(RtCkId<CkTypeId>? ckTypeId) =>
             ckTypeId != null && ckCacheService.TryGetRtCkType(TenantId, ckTypeId, out var graph) &&
-            CollectCollectionReferences(graph, [], out var collectionGraph)
-                ? collectionGraph.CkTypeId.FullName
+            CollectCollectionReferences(graph, [], out _, out var collection)
+                ? collection
                 : null;
 
         /// <summary>Reads the number ranges of <paramref name="ckTypeIds" /> that are not read yet.</summary>
@@ -534,17 +554,19 @@ internal static partial class ReleasedDocumentLock
                        string.Equals(t.ToRtCkId().FullName, ckTypeId.FullName, StringComparison.Ordinal));
         }
 
-        /// <summary>True with the released document when <paramref name="rtId" /> is a stored released document.</summary>
-        public bool TryGetReleased(OctoObjectId rtId, out ReleasedDocument released)
+        /// <summary>
+        ///     True with the released document when <paramref name="target" /> reaches a stored released document (its id
+        ///     in the collection of the type it names), judged by the stored type.
+        /// </summary>
+        public bool TryGetReleased(RtEntityId target, out ReleasedDocument released)
         {
             released = null!;
-            if (!_stored.TryGetValue(rtId, out var stored))
+            if (Stored(target) is not { } stored)
             {
                 return false;
             }
 
-            var typeName = stored.CkTypeId?.FullName ?? _addressedTypes.GetValueOrDefault(rtId);
-            var typeLock = typeName == null ? null : GetTypeLock(stored.CkTypeId ?? new RtCkId<CkTypeId>(typeName));
+            var typeLock = GetTypeLock(stored.CkTypeId ?? target.CkTypeId);
             if (typeLock == null)
             {
                 return false;
@@ -578,14 +600,16 @@ internal static partial class ReleasedDocumentLock
 
         /// <summary>
         ///     Collects the number ranges of every type stored in the collection of <paramref name="graph" /> (the subtree
-        ///     of its collection root); <paramref name="collectionGraph" /> is the root, read without a type filter. A root
-        ///     the CK cache cannot resolve counts every numbered type of the tenant (fail closed).
+        ///     of its collection root); <paramref name="collectionGraph" /> is the root, read without a type filter, and
+        ///     <paramref name="collection" /> names the collection. A root the CK cache cannot resolve counts every
+        ///     numbered type of the tenant (fail closed).
         /// </summary>
         private bool CollectCollectionReferences(CkTypeGraph graph, HashSet<string> references,
-            out CkTypeGraph collectionGraph)
+            out CkTypeGraph collectionGraph, out string collection)
         {
             collectionGraph = graph;
             var rootCkTypeId = graph.IsCollectionRoot ? graph.CkTypeId : graph.DefiningCollectionRootCkTypeId;
+            collection = (rootCkTypeId ?? graph.CkTypeId).FullName;
             if (rootCkTypeId != null && string.Equals(rootCkTypeId.FullName, graph.CkTypeId.FullName,
                     StringComparison.Ordinal))
             {
@@ -948,7 +972,9 @@ internal static partial class ReleasedDocumentLock
 
         public void Add(ReleasedDocument released, string operation, IReadOnlyList<string> changes)
         {
-            var index = _refusals.FindIndex(r => r.Released.Stored.RtId == released.Stored.RtId &&
+            var index = _refusals.FindIndex(r => r.Released.Id.RtId == released.Id.RtId &&
+                                                 string.Equals(r.Released.Id.CkTypeId.FullName,
+                                                     released.Id.CkTypeId.FullName, StringComparison.Ordinal) &&
                                                  string.Equals(r.Operation, operation, StringComparison.Ordinal));
             if (index < 0)
             {

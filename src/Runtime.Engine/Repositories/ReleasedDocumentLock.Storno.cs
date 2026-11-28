@@ -36,30 +36,38 @@ internal static partial class ReleasedDocumentLock
         var deleted = deletedAssociations.Where(IsCancels).Select(a => a.AssociationId).ToHashSet();
         var scope = new LockScope(session, repositoryDataSource, ckCacheService);
 
+        // A document is its id in a collection: two collections may hold an entity of the same id, and a write or an
+        // association reaches the one of the collection of the type it names.
+        (string Collection, OctoObjectId RtId) Key(RtCkId<CkTypeId>? ckTypeId, OctoObjectId rtId) =>
+            (scope.NumberedCollectionOf(ckTypeId) ?? ckTypeId?.FullName ?? string.Empty, rtId);
+
         // The documents of numbered types the batch writes, as the write leaves them: a storno may be released here.
-        var resulting = new Dictionary<OctoObjectId, (RtCkId<CkTypeId> CkTypeId, Func<RtEntity?, RtEntity> Of)>();
+        // A write that names a sibling type reaches the stored document all the same: kept when its collection holds a
+        // numbered type, and judged below by the stored type.
+        var resulting =
+            new Dictionary<(string, OctoObjectId), (RtCkId<CkTypeId> CkTypeId, Func<RtEntity?, RtEntity> Of)>();
+        void AddResulting(RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId, Func<RtEntity?, RtEntity> of)
+        {
+            if (scope.IsInNumberedCollection(ckTypeId))
+            {
+                resulting[Key(ckTypeId, rtId)] = (ckTypeId, of);
+            }
+        }
+
         foreach (var (id, partial) in entities.RtEntitiesToUpdate)
         {
-            resulting[id.RtId] = (id.CkTypeId, stored => stored == null ? partial
+            AddResulting(id.CkTypeId, id.RtId, stored => stored == null ? partial
                 : NumberRangeReleaseLock.Overlay(stored, partial));
         }
 
         foreach (var (id, replacement) in entities.RtEntitiesToReplace)
         {
-            resulting[id.RtId] = (id.CkTypeId, _ => replacement);
+            AddResulting(id.CkTypeId, id.RtId, _ => replacement);
         }
 
         foreach (var inserted in entities.RtEntitiesToInsert.Where(e => e.RtId != OctoObjectId.Empty))
         {
-            resulting[inserted.RtId] = (inserted.GetRtCkTypeId(), _ => inserted);
-        }
-
-        // A write that names a sibling type reaches the stored document all the same: kept when its collection holds a
-        // numbered type, and judged below by the stored type.
-        foreach (var rtId in resulting.Where(r => !scope.IsInNumberedCollection(r.Value.CkTypeId)).Select(r => r.Key)
-                     .ToList())
-        {
-            resulting.Remove(rtId);
+            AddResulting(inserted.GetRtCkTypeId(), inserted.RtId, _ => inserted);
         }
 
         if (created.Count == 0 && resulting.Count == 0)
@@ -70,10 +78,11 @@ internal static partial class ReleasedDocumentLock
         var edges = new List<RtAssociation>(created);
         if (resulting.Count > 0)
         {
-            var writtenIds = resulting.Keys.ToList();
+            var writtenIds = resulting.Keys.Select(k => k.Item2).Distinct().ToList();
             edges.AddRange((await repositoryDataSource.RtAssociations
                     .FindManyAsync(session, a => writtenIds.Contains(a.OriginRtId)).ConfigureAwait(false))
-                .Where(a => IsCancels(a) && !deleted.Contains(a.AssociationId)));
+                .Where(a => IsCancels(a) && !deleted.Contains(a.AssociationId) &&
+                            resulting.ContainsKey(Key(a.OriginCkTypeId, a.OriginRtId))));
         }
 
         if (edges.Count == 0)
@@ -81,7 +90,10 @@ internal static partial class ReleasedDocumentLock
             return [];
         }
 
-        var originalIds = edges.Select(e => e.TargetRtId).Distinct().ToList();
+        var originals = edges
+            .Select(e => (Key: Key(e.TargetCkTypeId, e.TargetRtId), Id: new RtEntityId(e.TargetCkTypeId, e.TargetRtId)))
+            .DistinctBy(o => o.Key).ToList();
+        var originalIds = originals.Select(o => o.Id.RtId).Distinct().ToList();
         var stored = (await repositoryDataSource.RtAssociations
                 .FindManyAsync(session, a => originalIds.Contains(a.TargetRtId) || originalIds.Contains(a.OriginRtId))
                 .ConfigureAwait(false))
@@ -95,10 +107,11 @@ internal static partial class ReleasedDocumentLock
         // The type of a document is its stored type, or the type the batch inserts it as, never the type an association
         // names for it.
         var insertedTypes = entities.RtEntitiesToInsert.Where(e => e.RtId != OctoObjectId.Empty)
-            .GroupBy(e => e.RtId).ToDictionary(g => g.Key, g => g.First().GetRtCkTypeId());
+            .GroupBy(e => Key(e.GetRtCkTypeId(), e.RtId)).ToDictionary(g => g.Key, g => g.First().GetRtCkTypeId());
 
         RtCkId<CkTypeId> TypeOf(OctoObjectId rtId, RtCkId<CkTypeId> named) =>
-            scope.Stored(rtId)?.CkTypeId ?? insertedTypes.GetValueOrDefault(rtId) ?? named;
+            scope.Stored(new RtEntityId(named, rtId))?.CkTypeId ?? insertedTypes.GetValueOrDefault(Key(named, rtId)) ??
+            named;
 
         await scope.EnsureRangesAsync(documents.Select(d => d.CkTypeId)
                 .Concat(documents.Select(d => TypeOf(d.RtId, d.CkTypeId))).DistinctBy(t => t.FullName))
@@ -106,9 +119,9 @@ internal static partial class ReleasedDocumentLock
 
         bool IsReleased(OctoObjectId rtId, RtCkId<CkTypeId> ckTypeId)
         {
-            var storedDocument = scope.Stored(rtId);
+            var storedDocument = scope.Stored(new RtEntityId(ckTypeId, rtId));
             var type = TypeOf(rtId, ckTypeId);
-            if (resulting.TryGetValue(rtId, out var write))
+            if (resulting.TryGetValue(Key(ckTypeId, rtId), out var write))
             {
                 return scope.IsReleasedState(write.Of(storedDocument), type);
             }
@@ -117,20 +130,22 @@ internal static partial class ReleasedDocumentLock
         }
 
         var result = new OperationResult();
-        foreach (var originalId in originalIds)
+        bool IsOriginal((string, OctoObjectId) key, RtAssociation e) => Key(e.TargetCkTypeId, e.TargetRtId) == key;
+
+        foreach (var (originalKey, originalEntityId) in originals)
         {
-            var original = edges.First(e => e.TargetRtId == originalId);
-            var originalType = original.TargetCkTypeId.FullName;
-            foreach (var edge in created.Where(e => e.TargetRtId == originalId))
+            var originalId = originalEntityId.RtId;
+            var originalType = originalEntityId.CkTypeId.FullName;
+            foreach (var edge in created.Where(e => IsOriginal(originalKey, e)))
             {
                 var stornoCkTypeId = TypeOf(edge.OriginRtId, edge.OriginCkTypeId);
                 var stornoType = stornoCkTypeId.FullName;
-                if (!scope.TryGetReleased(originalId, out var releasedOriginal))
+                if (!scope.TryGetReleased(originalEntityId, out var releasedOriginal))
                 {
                     result.AddMessage(MessageCodes.RtStornoOfUnreleasedDocument($"{stornoType}@{edge.OriginRtId}",
                         edge.OriginRtId, stornoType, originalId, originalType));
                 }
-                else if (allEdges.Any(e => e.OriginRtId == originalId))
+                else if (allEdges.Any(e => Key(e.OriginCkTypeId, e.OriginRtId) == originalKey))
                 {
                     result.AddMessage(MessageCodes.RtStornoOfStorno($"{stornoType}@{edge.OriginRtId}", originalId,
                         originalType, edge.OriginRtId));
@@ -146,18 +161,20 @@ internal static partial class ReleasedDocumentLock
             }
 
             // D6: one released storno per original after the batch.
-            var releasedStornos = allEdges.Where(e => e.TargetRtId == originalId)
-                .Select(e => (e.OriginRtId, e.OriginCkTypeId)).DistinctBy(s => s.OriginRtId)
-                .Where(s => IsReleased(s.OriginRtId, s.OriginCkTypeId)).Select(s => s.OriginRtId).ToList();
+            var releasedStornos = allEdges.Where(e => IsOriginal(originalKey, e))
+                .Select(e => (e.OriginRtId, e.OriginCkTypeId, Key: Key(e.OriginCkTypeId, e.OriginRtId)))
+                .DistinctBy(s => s.Key)
+                .Where(s => IsReleased(s.OriginRtId, s.OriginCkTypeId)).ToList();
             if (releasedStornos.Count > 1)
             {
                 // The one released before the batch is the existing storno; the others would be second ones.
-                var existing = releasedStornos.FirstOrDefault(id =>
-                    !resulting.ContainsKey(id) && created.All(c => c.OriginRtId != id), releasedStornos[0]);
-                foreach (var second in releasedStornos.Where(id => id != existing))
+                var existing = releasedStornos.FirstOrDefault(s =>
+                    !resulting.ContainsKey(s.Key) && created.All(c => Key(c.OriginCkTypeId, c.OriginRtId) != s.Key),
+                    releasedStornos[0]);
+                foreach (var second in releasedStornos.Where(s => s.Key != existing.Key))
                 {
                     result.AddMessage(MessageCodes.RtStornoOriginalAlreadyCancelled($"{originalType}@{originalId}",
-                        originalId, originalType, existing, second));
+                        originalId, originalType, existing.OriginRtId, second.OriginRtId));
                 }
             }
         }
@@ -168,12 +185,12 @@ internal static partial class ReleasedDocumentLock
         }
 
         // The stornos this batch releases: written by it, released after it and not released before.
-        return allEdges.Where(e => resulting.ContainsKey(e.OriginRtId))
-            .DistinctBy(e => (e.OriginRtId, e.TargetRtId))
+        return allEdges.Where(e => resulting.ContainsKey(Key(e.OriginCkTypeId, e.OriginRtId)))
+            .DistinctBy(e => (Key(e.OriginCkTypeId, e.OriginRtId), Key(e.TargetCkTypeId, e.TargetRtId)))
             .Where(e => IsReleased(e.OriginRtId, e.OriginCkTypeId))
             .Where(e =>
             {
-                var storedStorno = scope.Stored(e.OriginRtId);
+                var storedStorno = scope.Stored(new RtEntityId(e.OriginCkTypeId, e.OriginRtId));
                 return storedStorno == null ||
                        !scope.IsReleasedState(storedStorno, storedStorno.CkTypeId ?? e.OriginCkTypeId);
             })

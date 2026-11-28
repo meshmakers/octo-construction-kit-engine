@@ -189,6 +189,51 @@ public class ReleasedDocumentImportLockTests
         Assert.Equal(released.RtId, Assert.Single(refused.Refusals).DocumentId.RtId);
     }
 
+    // A stored decoy of another numbered collection with the id of a released document, listed first, does not hide
+    // the released document: the lock tells the two documents of one id apart by their collection.
+    [Fact]
+    public async Task AssociationImport_WithAStoredDecoyOfTheSameIdListedFirst_StaysLocked()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var customer = _model.StoreNote("customer");
+        var other = _model.StoreNote("other customer");
+        var decoy = StoreDecoy(released);
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterAssociationImportAsync(_session, _model.DataSource, _model.Cache,
+                [_model.Association(decoy, customer), _model.Association(released, other)]));
+
+        var refusal = Assert.Single(refused.Refusals);
+        Assert.Equal(_model.InvoiceId.FullName, refusal.DocumentId.CkTypeId.FullName);
+        Assert.Equal(released.RtId, refusal.DocumentId.RtId);
+    }
+
+    [Fact]
+    public async Task EntityImport_WithAStoredDecoyOfTheSameIdListedFirst_StaysLocked()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var decoy = StoreDecoy(released);
+        var decoyEdit = CopyOf(decoy);
+        decoyEdit.SetAttributeRawValue("Title", "decoy edit");
+        var changed = CopyOf(released);
+        changed.SetAttributeRawValue("Amount", 1.0);
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() => FilterAsync(decoyEdit, changed));
+
+        var refusal = Assert.Single(refused.Refusals);
+        Assert.Equal(_model.InvoiceId.FullName, refusal.DocumentId.CkTypeId.FullName);
+        Assert.Equal(["Amount"], refusal.Changes);
+    }
+
+    private RtEntity StoreDecoy(RtEntity released)
+    {
+        var decoy = new RtEntity(_model.CreditNoteId, released.RtId);
+        decoy.SetAttributeRawValue("Title", "decoy");
+        decoy.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Draft);
+        _model.Store(decoy);
+        return decoy;
+    }
+
     [Fact]
     public async Task DeleteOfAnOutboundAssociationById_IsRefused_AnInboundOneIsNot()
     {

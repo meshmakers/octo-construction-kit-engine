@@ -173,7 +173,8 @@ internal static class NumberRangeReleaseLock
 
     /// <summary>
     ///     The changes of the release configuration from <paramref name="stored" /> to <paramref name="resulting" /> that
-    ///     D11 refuses; empty when the stored range has no readable release configuration or has not numbered yet.
+    ///     D11 refuses; empty when the stored range has no release configuration or has not numbered yet. A numbered
+    ///     range whose stored configuration cannot be read keeps its name, its counters and a <c>Release</c>.
     ///     <paramref name="resulting" /> null is a delete.
     /// </summary>
     public static List<string> ForbiddenChanges(RtEntity stored, RtEntity? resulting)
@@ -188,11 +189,14 @@ internal static class NumberRangeReleaseLock
             changes.Add(PeriodsAttribute);
         }
 
-        if (stored.GetAttributeValueOrDefault(NumberRangeRelease.ReleaseAttribute) == null ||
-            !NumberRangeRelease.TryCreate(stored, out var before, out _) || before == null || !HasNumbered(stored))
+        if (stored.GetAttributeValueOrDefault(NumberRangeRelease.ReleaseAttribute) == null || !HasNumbered(stored))
         {
             return changes;
         }
+
+        // A stored configuration that cannot be read locks the documents of the range (fail closed); the range keeps
+        // that lock: it is not deleted or renamed and keeps a Release. Writing a readable configuration repairs it.
+        var readable = NumberRangeRelease.TryCreate(stored, out var before, out _) && before != null;
 
         if (resulting == null)
         {
@@ -222,13 +226,23 @@ internal static class NumberRangeReleaseLock
             }
         }
 
+        if (!readable)
+        {
+            if (resulting.GetAttributeValueOrDefault(NumberRangeRelease.ReleaseAttribute) == null)
+            {
+                changes.Add(NumberRangeRelease.ReleaseAttribute);
+            }
+
+            return changes;
+        }
+
         if (!NumberRangeRelease.TryCreate(resulting, out var after, out _) || after == null)
         {
             changes.Add(NumberRangeRelease.ReleaseAttribute);
             return changes;
         }
 
-        if (!string.Equals(before.StateAttribute, after.StateAttribute, StringComparison.Ordinal))
+        if (!string.Equals(before!.StateAttribute, after.StateAttribute, StringComparison.Ordinal))
         {
             changes.Add(Member(NumberRangeRelease.StateAttributeAttribute));
         }

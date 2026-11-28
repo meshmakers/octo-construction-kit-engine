@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
@@ -198,6 +199,7 @@ internal static partial class ReleasedDocumentLock
         var scope = new LockScope(session, repositoryDataSource, ckCacheService);
         if (!await scope.LoadAsync(targets).ConfigureAwait(false))
         {
+            RememberImported(session, repositoryDataSource.TenantId, scope, entities);
             return entities;
         }
 
@@ -225,12 +227,54 @@ internal static partial class ReleasedDocumentLock
         }
 
         refusals.ThrowIfAny();
+        RememberImported(session, repositoryDataSource.TenantId, scope,
+            written.Where(e => !scope.TryGetReleased(e.RtId, out _)));
         return written;
     }
 
     /// <summary>
+    ///     Per session, the documents of numbered collections an import wrote that were not released before it (new
+    ///     ones, and drafts the import may release): the association import of the same session writes their outbound
+    ///     associations, as the write funnel does for a document a batch inserts or releases. Bound to the session
+    ///     object, so nothing outside the import that wrote the documents can claim them.
+    /// </summary>
+    private static readonly ConditionalWeakTable<IOctoSession, HashSet<(string TenantId, OctoObjectId RtId)>>
+        ImportedUnreleased = new();
+
+    private static void RememberImported(IOctoSession session, string tenantId, LockScope scope,
+        IEnumerable<RtEntity> written)
+    {
+        var ids = written.Where(e => e.RtId != OctoObjectId.Empty && scope.IsInNumberedCollection(e.GetRtCkTypeId()))
+            .Select(e => (tenantId, e.RtId)).ToList();
+        if (ids.Count == 0)
+        {
+            return;
+        }
+
+        var imported = ImportedUnreleased.GetValue(session, _ => []);
+        lock (imported)
+        {
+            imported.UnionWith(ids);
+        }
+    }
+
+    private static bool WasImportedUnreleased(IOctoSession session, string tenantId, OctoObjectId rtId)
+    {
+        if (!ImportedUnreleased.TryGetValue(session, out var imported))
+        {
+            return false;
+        }
+
+        lock (imported)
+        {
+            return imported.Contains((tenantId, rtId));
+        }
+    }
+
+    /// <summary>
     ///     The associations of a bulk import that are written: a new outbound association of a released document is
-    ///     refused; one it already has is left out (a no-op). Every other association is written as given.
+    ///     refused; one it already has is left out (a no-op). Every other association is written as given, also the
+    ///     outbound associations of a document the entity import of the same session wrote as new or out of a draft.
     /// </summary>
     public static async Task<IReadOnlyList<RtAssociation>> FilterAssociationImportAsync(IOctoSession session,
         IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
@@ -243,8 +287,11 @@ internal static partial class ReleasedDocumentLock
             return associations;
         }
 
-        var releasedOrigins = associations.Select(a => a.OriginRtId)
-            .Where(id => scope.TryGetReleased(id, out _)).Distinct().ToList();
+        // A document the import of this session wrote as new or out of a draft takes its associations with it.
+        bool IsLocked(OctoObjectId rtId) => scope.TryGetReleased(rtId, out _) &&
+                                            !WasImportedUnreleased(session, repositoryDataSource.TenantId, rtId);
+
+        var releasedOrigins = associations.Select(a => a.OriginRtId).Where(IsLocked).Distinct().ToList();
         if (releasedOrigins.Count == 0)
         {
             return associations;
@@ -257,7 +304,7 @@ internal static partial class ReleasedDocumentLock
         var refusals = new Refusals();
         foreach (var association in associations)
         {
-            if (!scope.TryGetReleased(association.OriginRtId, out var released))
+            if (!IsLocked(association.OriginRtId) || !scope.TryGetReleased(association.OriginRtId, out var released))
             {
                 written.Add(association);
                 continue;
@@ -790,7 +837,10 @@ internal static partial class ReleasedDocumentLock
                 }
             }
 
-            if (payload.RtState.HasValue && payload.RtState != Stored.RtState)
+            // A full write that carries an archive timestamp archives the document (the write stores it); one that
+            // carries the stored value or none changes nothing.
+            if (payload.RtState.HasValue && payload.RtState != Stored.RtState ||
+                payload.RtArchivedDateTime.HasValue && payload.RtArchivedDateTime != Stored.RtArchivedDateTime)
             {
                 AddOnce(changes, RtStateChange);
             }
@@ -865,20 +915,31 @@ internal static partial class ReleasedDocumentLock
         }
     }
 
-    /// <summary>The refused writes of one batch.</summary>
+    /// <summary>
+    ///     The refused writes of one batch: one refusal (and one message 168) per refused document and operation, with
+    ///     every change of the batch that operation refuses on it.
+    /// </summary>
     private sealed class Refusals
     {
-        private readonly OperationResult _result = new();
-        private readonly List<ReleasedDocumentRefusal> _refusals = [];
+        private readonly List<(ReleasedDocument Released, string Operation, List<string> Changes)> _refusals = [];
 
         public void Add(ReleasedDocument released, string operation, IReadOnlyList<string> changes)
         {
-            var id = released.Id;
-            var ckTypeId = id.CkTypeId.FullName;
-            _refusals.Add(new ReleasedDocumentRefusal(id, operation, changes, released.State, released.NumberRange));
-            _result.AddMessage(MessageCodes.RtReleasedDocumentLocked($"{ckTypeId}@{id.RtId}", id.RtId, ckTypeId,
-                released.State, released.NumberRange, operation, string.Join(", ", changes),
-                string.Join(", ", released.Changeable.Order(StringComparer.Ordinal))));
+            var index = _refusals.FindIndex(r => r.Released.Stored.RtId == released.Stored.RtId &&
+                                                 string.Equals(r.Operation, operation, StringComparison.Ordinal));
+            if (index < 0)
+            {
+                _refusals.Add((released, operation, []));
+                index = _refusals.Count - 1;
+            }
+
+            foreach (var change in changes)
+            {
+                if (!_refusals[index].Changes.Contains(change, StringComparer.Ordinal))
+                {
+                    _refusals[index].Changes.Add(change);
+                }
+            }
         }
 
         /// <summary>Adds a refusal when <paramref name="changes" /> holds a forbidden change; true when it did.</summary>
@@ -897,10 +958,24 @@ internal static partial class ReleasedDocumentLock
 
         public void ThrowIfAny()
         {
-            if (_refusals.Count > 0)
+            if (_refusals.Count == 0)
             {
-                throw new ReleasedDocumentLockedException(_result, _refusals);
+                return;
             }
+
+            var result = new OperationResult();
+            var refusals = new List<ReleasedDocumentRefusal>(_refusals.Count);
+            foreach (var (released, operation, changes) in _refusals)
+            {
+                var id = released.Id;
+                var ckTypeId = id.CkTypeId.FullName;
+                refusals.Add(new ReleasedDocumentRefusal(id, operation, changes, released.State, released.NumberRange));
+                result.AddMessage(MessageCodes.RtReleasedDocumentLocked($"{ckTypeId}@{id.RtId}", id.RtId, ckTypeId,
+                    released.State, released.NumberRange, operation, string.Join(", ", changes),
+                    string.Join(", ", released.Changeable.Order(StringComparer.Ordinal))));
+            }
+
+            throw new ReleasedDocumentLockedException(result, refusals);
         }
     }
 }

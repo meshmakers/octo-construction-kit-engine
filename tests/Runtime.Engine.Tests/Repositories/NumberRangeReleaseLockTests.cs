@@ -99,6 +99,29 @@ public class NumberRangeReleaseLockTests
         Assert.Empty(NumberRangeReleaseLock.ForbiddenChanges(stored, WithRelease(stored, Stored)));
     }
 
+    // A stored configuration that cannot be read locks the range's documents (fail closed): the range keeps that lock.
+    [Fact]
+    public void NumberedRange_WithAnUnreadableRelease_KeepsItsLock_AndCanBeRepaired()
+    {
+        var unreadable = Release([], ["PaymentStatus"]);
+        var stored = Range(3, unreadable);
+        stored.RtWellKnownName = "InvoiceNumber";
+        var renamed = WithRelease(stored, unreadable);
+        renamed.RtWellKnownName = "Other";
+
+        Assert.Equal([ReleasedDocumentLock.RtStateChange], NumberRangeReleaseLock.ForbiddenChanges(stored, null));
+        Assert.Equal([NumberRangeReleaseLock.RtWellKnownNameChange],
+            NumberRangeReleaseLock.ForbiddenChanges(stored, renamed));
+        Assert.Equal(["Release"], NumberRangeReleaseLock.ForbiddenChanges(stored, WithRelease(stored, null)));
+        Assert.Empty(NumberRangeReleaseLock.ForbiddenChanges(stored, WithRelease(stored, unreadable)));
+        Assert.Empty(NumberRangeReleaseLock.ForbiddenChanges(stored, WithRelease(stored, Stored)));
+
+        // Before the first number everything stays configurable.
+        var unnumbered = Range(0, unreadable);
+        Assert.Empty(NumberRangeReleaseLock.ForbiddenChanges(unnumbered, null));
+        Assert.Empty(NumberRangeReleaseLock.ForbiddenChanges(unnumbered, WithRelease(unnumbered, null)));
+    }
+
     [Fact]
     public void NumberedRange_IsNotDeleted()
     {

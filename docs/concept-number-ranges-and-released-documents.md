@@ -203,14 +203,17 @@ members, lists in order; a written linked binary is always a change), so a form 
 changeable one passes. A replace without the number keeps the stored one (the number modifier carries it over); with
 `DisablePreDocumentModifications` it would clear it and is refused. An import that carries the stored content is a
 no-op: the entity is not written and no audit entry is made. An import of a document the tenant does not hold yet is
-written with the number of the file; the counter is not touched. The blueprint bookkeeping attributes of
-`System/Entity` (`RtBlueprintSource`, `RtBlueprintLocked`, `RtBlueprintAppliedAt`) are not business data: a re-apply
+written with the number of the file; the counter is not touched. Its outbound associations in the same import (the
+same session) are written with it, also those of a draft the import releases; an outbound association of a document
+that was released before the import is refused. The blueprint bookkeeping attributes of `System/Entity` (`RtBlueprintSource`, `RtBlueprintLocked`, `RtBlueprintAppliedAt`) are not business data: a re-apply
 that only stamps a released document anew is that no-op. A range whose `Release` cannot be read locks every stored
 document of its types (fail closed).
 
 A refused batch is refused as a whole (D3) with one `ReleasedDocumentLockedException` (`Runtime.Contracts.Repositories`):
-engine message 168 `RtReleasedDocumentLocked` per refused document (document, type, state, range, operation, what it
-would change, the changeable attributes) and the structured refusals. The RT import passes it on unwrapped. The
+engine message 168 `RtReleasedDocumentLocked` per refused document and operation (document, type, state, range,
+operation, what it would change, the changeable attributes) and the structured refusals. A number supplied by the
+caller (D13 d) is refused with the same exception type and error code but carries message 174 instead: a consumer that
+tells the two cases apart reads the message number, not the exception type. The RT import passes it on unwrapped. The
 stable code of the refusal is `ReleasedDocumentLockedException.ErrorCode` = `RELEASED_DOCUMENT_LOCKED` (storno:
 `STORNO_REFUSED`, messages 169 to 172; audit trail: `DOCUMENT_AUDIT_ENTRY_APPEND_ONLY`, message 173); every API answers
 it - the asset repository's GraphQL error (`extensions.code`), the failed job of the asynchronous RT import (its

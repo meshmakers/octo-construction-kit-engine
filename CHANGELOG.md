@@ -31,8 +31,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 - **Storno rules (AB#9761).** A storno is a document with an outbound `System/Cancels` association to the original it
   cancels; the original is not written and stays locked. The write funnel and the association import refuse a batch
   with the new `StornoRefusedException` (`Runtime.Contracts.Repositories`) when a `Cancels` association is created to
-  a document that is not released (message 169, design note D7), to a storno (171), or from another type than the
-  original's range configures in `Release.StornoCkTypeId` (172), and when an original would have a second released
+  a document that is not released (message 169, design note D7), to a storno (171), or from a type that is neither
+  the type the original's range configures in `Release.StornoCkTypeId` nor derived from it (172), and when an original would have a second released
   storno (170, D6; a second storno may exist as a draft, its release is refused). `NumberRangeRelease` exposes
   `StornoCkTypeId`. The RT import passes the refusal on unwrapped. Tests: `StornoRulesTests`.
 - **Released documents are locked (AB#9759).** A document whose stored state is one of the `ReleasedValues` of its
@@ -98,6 +98,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Released documents: import, archive and storno audit (AB#9759, AB#9761, AB#9762, design note D10, D11).** An RT
+  import of a new released document writes its outbound associations in the same import (same session) instead of
+  refusing them; a document released before the import keeps its associations locked. A replace or import that sets
+  `rtArchivedDateTime` on a released document is refused (`rtState`), as a partial update already was. A numbered range
+  whose stored `Release` cannot be read is not deleted or renamed and keeps a `Release` (fail closed). A refusal names
+  each document once per operation, with all its refused changes. A guarded update that is skipped writes no `Storno`
+  audit entry. Tests: `ReleasedDocumentImportLockTests`, `ReleasedDocumentLockTests`, `NumberRangeReleaseLockTests`,
+  `StornoRulesTests`.
 - **The released-document lock judges the stored type and every range write (AB#9759, AB#9760, design note D11, D13).**
   A replace or import that names a sibling type with the id of a released document is refused (`ckTypeId`); the storno
   rules judge the storno and the original by their stored type, so an update that names a sibling type cannot release a

@@ -218,6 +218,24 @@ public class ReleasedDocumentLockTests
     }
 
     [Fact]
+    public async Task TwoAssociationChanges_OfOneReleasedDocument_AreOneRefusal_WithBothChanges()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var other = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var note = _model.StoreNote();
+        var customer = _model.StoreNote("customer");
+        _graph.ToCreate.AddRange([_model.Association(released, note), _model.Association(released, customer),
+            _model.Association(other, note)]);
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() => ApplyAsync());
+
+        Assert.Equal([released.RtId, other.RtId], refused.Refusals.Select(r => r.DocumentId.RtId));
+        Assert.Equal(2, refused.Refusals[0].Changes.Count);
+        Assert.Equal([168, 168], refused.OperationResult.Messages.Select(m => m.MessageNumber));
+        Assert.Equal(0, _model.Writes);
+    }
+
+    [Fact]
     public async Task DeleteOfAnEntityAReleasedDocumentPointsTo_IsRefused_ByTheCascadeOfItsAssociation()
     {
         var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
@@ -346,8 +364,10 @@ public class ReleasedDocumentLockTests
         Assert.Equal(1, _model.Writes);
     }
 
+    // The lock counts a replace without the number as keeping the stored one, because the number modifier carries it
+    // over; that the modifier does is tested with the modifier in the persistence layer (AutoIncrementModifierTests).
     [Fact]
-    public async Task ReplaceWithoutTheNumber_KeepsTheStoredNumber_AndIsWritten_WhenOnlyAChangeableAttributeChanges()
+    public async Task ReplaceWithoutTheNumber_IsWritten_WhenOnlyAChangeableAttributeChanges()
     {
         var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
         var replacement = _model.NewInvoice(ReleasedDocumentTestModel.Released, rtId: released.RtId);
@@ -355,6 +375,24 @@ public class ReleasedDocumentLockTests
 
         await ApplyAsync(EntityUpdateInfo<RtEntity>.CreateReplace(Id(released), replacement));
 
+        Assert.Equal(1, _model.Writes);
+    }
+
+    [Fact]
+    public async Task ReplaceThatArchives_IsRefused_ALikeOneWithoutTheTimestampIsWritten()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var before = _model.Snapshot(released);
+        var archiving = _model.NewInvoice(ReleasedDocumentTestModel.Released, rtId: released.RtId);
+        archiving.RtArchivedDateTime = DateTime.UtcNow;
+
+        var refused = await RefusedAsync(
+            () => ApplyAsync(EntityUpdateInfo<RtEntity>.CreateReplace(Id(released), archiving)), released, before);
+        Assert.Equal([ReleasedDocumentLock.RtStateChange], Assert.Single(refused.Refusals).Changes);
+
+        var replacement = _model.NewInvoice(ReleasedDocumentTestModel.Released, rtId: released.RtId);
+        replacement.SetAttributeRawValue("PaymentStatus", "Paid");
+        await ApplyAsync(EntityUpdateInfo<RtEntity>.CreateReplace(Id(released), replacement));
         Assert.Equal(1, _model.Writes);
     }
 
@@ -439,6 +477,36 @@ public class ReleasedDocumentLockTests
 
         Assert.StartsWith("unknown:", Assert.Single(refused.Refusals).State);
         Assert.Equal(0, model.Writes);
+    }
+
+    // A guarded update that matches nothing writes nothing: the storno it would release stays a draft, so no Storno
+    // entry is written. Without the guard the release is written with its two entries.
+    [Theory]
+    [InlineData(true, 1)]
+    [InlineData(false, 2)]
+    public async Task ReleaseOfAStorno_WritesTheStornoEntries_OnlyWhenTheUpdateIsWritten(bool guarded,
+        int expectedWrites)
+    {
+        var model = new ReleasedDocumentTestModel();
+        model.StoreRange(storno: "Doc/CreditNote");
+        model.StoreRange(wellKnownName: "CreditNoteNumber");
+        var mutation = new BulkRtMutation(new EntityRuleEngine(model.Cache), _graph, [],
+            new SecretWriteNormalizer(SecretTestModel.CreateProtector()));
+        var invoice = model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var creditNote = model.StoreCreditNote(ReleasedDocumentTestModel.Draft);
+        model.StoredAssociations.Add(model.Association(creditNote, invoice, "System/Cancels"));
+        var release = model.Partial(creditNote, ("DocumentState", ReleasedDocumentTestModel.Released));
+        var update = guarded
+            ? EntityUpdateInfo<RtEntity>.CreateConditionalUpdate(Id(creditNote), release,
+                new AttributeNewerThanGuard("RtChangedDateTime", DateTime.UtcNow))
+            : EntityUpdateInfo<RtEntity>.CreateUpdate(Id(creditNote), release);
+
+        // The fake collection's guarded update matches nothing (returns false).
+        await mutation.ApplyChangesAsync(_session, model.DataSource, model.Cache, [update], [],
+            BulkRtMutationOptions.Default);
+
+        // The update (attempted or written), and with a written release one insert of the two Storno entries.
+        Assert.Equal(expectedWrites, model.Writes);
     }
 
     /// <summary>Returns the associations a test puts in, as if the batch created or deleted them.</summary>

@@ -136,6 +136,40 @@ public class ReleasedDocumentImportLockTests
         Assert.Equal(ReleasedDocumentLock.OperationAssociation, Assert.Single(refused.Refusals).Operation);
     }
 
+    // An archive import: the new released document is written first, then its outbound associations.
+    [Fact]
+    public async Task AssociationImport_WritesTheAssociationsOfADocumentTheSameImportWroteAsNew()
+    {
+        var customer = _model.StoreNote("customer");
+        var imported = _model.NewInvoice(ReleasedDocumentTestModel.Released);
+        imported.SetAttributeRawValue("Number", "RE-2025-00042");
+        var draft = _model.StoreInvoice(ReleasedDocumentTestModel.Draft);
+        var releasing = CopyOf(draft);
+        releasing.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Released);
+        var releasedBefore = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+
+        var writtenEntities = await FilterAsync(imported, releasing, CopyOf(releasedBefore));
+        Assert.Equal([imported.RtId, releasing.RtId], writtenEntities.Select(e => e.RtId));
+        _model.Store(imported);
+        draft.SetAttributeRawValue("DocumentState", ReleasedDocumentTestModel.Released);
+
+        var associations = new[] { _model.Association(imported, customer), _model.Association(draft, customer) };
+        var written = await ReleasedDocumentLock.FilterAssociationImportAsync(_session, _model.DataSource,
+            _model.Cache, associations);
+        Assert.Equal(associations, written);
+
+        // A document released before the import keeps its outbound associations locked.
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterAssociationImportAsync(_session, _model.DataSource, _model.Cache,
+                [_model.Association(releasedBefore, customer)]));
+        Assert.Equal(releasedBefore.RtId, Assert.Single(refused.Refusals).DocumentId.RtId);
+
+        // Another session did not write the new document: for it the document is released and locked.
+        await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterAssociationImportAsync(A.Fake<IOctoSession>(), _model.DataSource,
+                _model.Cache, [_model.Association(imported, customer)]));
+    }
+
     [Fact]
     public async Task DeleteOfAnOutboundAssociationById_IsRefused_AnInboundOneIsNot()
     {

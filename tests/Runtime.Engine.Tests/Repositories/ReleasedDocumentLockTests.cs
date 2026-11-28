@@ -570,6 +570,35 @@ public class ReleasedDocumentLockTests
         Assert.Equal(expectedWrites, model.Writes);
     }
 
+    // A skipped guarded update of an entity of another collection with the storno's id is not the storno: the storno
+    // the batch releases keeps its two Storno entries.
+    [Fact]
+    public async Task SkippedUpdateOfADecoyWithTheStornosId_KeepsTheStornoEntries()
+    {
+        var model = new ReleasedDocumentTestModel();
+        model.StoreRange(storno: "Doc/CreditNote");
+        model.StoreRange(wellKnownName: "CreditNoteNumber");
+        var mutation = new BulkRtMutation(new EntityRuleEngine(model.Cache), _graph, [],
+            new SecretWriteNormalizer(SecretTestModel.CreateProtector()));
+        var invoice = model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var creditNote = model.StoreCreditNote(ReleasedDocumentTestModel.Draft);
+        model.StoredAssociations.Add(model.Association(creditNote, invoice, "System/Cancels"));
+        var decoy = model.NewInvoice(ReleasedDocumentTestModel.Draft, rtId: creditNote.RtId);
+        model.Store(decoy);
+
+        // The fake collection's guarded update matches nothing (returns false): the decoy's update is skipped.
+        await mutation.ApplyChangesAsync(_session, model.DataSource, model.Cache,
+        [
+            EntityUpdateInfo<RtEntity>.CreateConditionalUpdate(Id(decoy), model.Partial(decoy, ("Title", "decoy edit")),
+                new AttributeNewerThanGuard("RtChangedDateTime", DateTime.UtcNow)),
+            EntityUpdateInfo<RtEntity>.CreateUpdate(Id(creditNote),
+                model.Partial(creditNote, ("DocumentState", ReleasedDocumentTestModel.Released)))
+        ], [], BulkRtMutationOptions.Default);
+
+        // The attempted decoy update, the storno's release and one insert of the two Storno entries.
+        Assert.Equal(3, model.Writes);
+    }
+
     /// <summary>Returns the associations a test puts in, as if the batch created or deleted them.</summary>
     private sealed class ScriptedGraphRuleEngine : IGraphRuleEngine
     {

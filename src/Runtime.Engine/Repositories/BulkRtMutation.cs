@@ -86,7 +86,7 @@ internal class BulkRtMutation(
             ckCacheService, entityValidatorResult, graphValidationResult, options).ConfigureAwait(false);
 
         // The updates a guard or a missing record-array item skipped: a storno they would release stays a draft.
-        var skippedUpdates = new HashSet<OctoObjectId>();
+        var skippedUpdates = new HashSet<RtEntityId>();
         await ApplyRtEntityChangesAsync(session, repositoryDataSource, ckCacheService, entityValidatorResult, options,
                 callerResult, skippedUpdates)
             .ConfigureAwait(false);
@@ -94,7 +94,8 @@ internal class BulkRtMutation(
             .ConfigureAwait(false);
 
         await WriteStornoAuditEntriesAsync(session, repositoryDataSource, ckCacheService,
-                stornoReleases.Where(r => !skippedUpdates.Contains(r.Storno.RtId)).ToList())
+                ReleasedDocumentLock.WithoutSkipped(session, repositoryDataSource, ckCacheService, stornoReleases,
+                    skippedUpdates))
             .ConfigureAwait(false);
     }
 
@@ -137,7 +138,7 @@ internal class BulkRtMutation(
     private async Task ApplyRtEntityChangesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
         ICkCacheService ckCacheService,
         EntityRuleEngineResult<RtEntity> entityRuleEngineResult, BulkRtMutationOptions options,
-        OperationResult callerResult, HashSet<OctoObjectId> skippedUpdates)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         // AB#9755: partial updates are checked before anything of the batch is written (deletes included), so a
         // refused update leaves the whole batch unwritten.
@@ -334,7 +335,7 @@ internal class BulkRtMutation(
         IReadOnlyDictionary<RtEntityId, AttributeNewerThanGuard> updateGuards,
         IReadOnlyDictionary<RtEntityId, IReadOnlyList<RtRecordArrayItemUpdate>> recordArrayItemUpdates,
         IReadOnlyDictionary<RtEntityId, ulong> expectedRtVersions,
-        OperationResult callerResult, HashSet<OctoObjectId> skippedUpdates)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         foreach (var rtEntityGrouping in rtEntities.GroupBy(x => x.Key.CkTypeId))
         {
@@ -356,7 +357,7 @@ internal class BulkRtMutation(
         IReadOnlyDictionary<RtEntityId, AttributeNewerThanGuard> updateGuards,
         IReadOnlyDictionary<RtEntityId, IReadOnlyList<RtRecordArrayItemUpdate>> recordArrayItemUpdates,
         IReadOnlyDictionary<RtEntityId, ulong> expectedRtVersions,
-        OperationResult callerResult, HashSet<OctoObjectId> skippedUpdates)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         var ckTypeGraph = ckCacheService.GetRtCkType(repositoryDataSource.TenantId, ckTypeId);
         var collection = repositoryDataSource.GetRtCollection<RtEntity>(ckTypeGraph);
@@ -469,7 +470,7 @@ internal class BulkRtMutation(
                     .ConfigureAwait(false);
                 if (!written)
                 {
-                    skippedUpdates.Add(keyValuePair.Key.RtId);
+                    skippedUpdates.Add(keyValuePair.Key);
                     callerResult.AddMessage(MessageCodes.RecordArrayItemNotMatched(
                         null, repositoryDataSource.TenantId, keyValuePair.Key.CkTypeId, keyValuePair.Key.RtId,
                         string.Join(", ", itemUpdates.Select(u => u.AttributeName).Distinct())));
@@ -480,7 +481,7 @@ internal class BulkRtMutation(
                 if (!await collection.UpdateOneIfGuardMatchesAsync(session, keyValuePair.Value, guard)
                         .ConfigureAwait(false))
                 {
-                    skippedUpdates.Add(keyValuePair.Key.RtId);
+                    skippedUpdates.Add(keyValuePair.Key);
                 }
             }
             else if (expectedRtVersions.TryGetValue(keyValuePair.Key, out var expectedRtVersion))

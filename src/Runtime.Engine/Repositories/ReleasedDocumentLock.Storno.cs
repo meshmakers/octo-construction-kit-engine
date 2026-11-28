@@ -199,6 +199,25 @@ internal static partial class ReleasedDocumentLock
             .ToList();
     }
 
+    /// <summary>
+    ///     The storno releases of <paramref name="releases" /> whose storno no skipped update of <paramref name="skipped" />
+    ///     wrote (a guard or a missing record-array item skipped it, so the storno stays a draft). A skipped update and a
+    ///     storno are the same document only with the same id in the same collection: a skipped write of an entity of
+    ///     another collection with the storno's id does not drop its entries.
+    /// </summary>
+    public static IReadOnlyList<StornoRelease> WithoutSkipped(IOctoSession session,
+        IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
+        IReadOnlyList<StornoRelease> releases, IReadOnlyCollection<RtEntityId> skipped)
+    {
+        if (releases.Count == 0 || skipped.Count == 0)
+        {
+            return releases;
+        }
+
+        var scope = new LockScope(session, repositoryDataSource, ckCacheService);
+        return releases.Where(r => !skipped.Any(s => scope.SameDocument(s, r.Storno))).ToList();
+    }
+
     /// <summary>A storno a batch releases and the original it cancels.</summary>
     internal sealed record StornoRelease(RtEntityId Storno, RtEntityId Original);
 

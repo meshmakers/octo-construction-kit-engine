@@ -98,6 +98,15 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **The released-document lock judges the stored type and every range write (AB#9759, AB#9760, design note D11, D13).**
+  A replace or import that names a sibling type with the id of a released document is refused (`ckTypeId`); the storno
+  rules judge the storno and the original by their stored type, so an update that names a sibling type cannot release a
+  second storno and a `Cancels` association cannot name the configured storno type for a document of another type. A
+  range with `Release` never shares its name with another range (stored with or without `Release`, or in the same
+  batch), and an insert or import of a range without an id meets the name and fiscal-year rules like one with an id.
+  Record-array item updates of `Periods` are judged on the resulting range, so they cannot lower a period counter or put
+  a fiscal year in twice. Tests: `ReleasedDocumentSharedCollectionTests`, `NumberRangeReleaseLockTests`.
+
 - **The released-document lock can no longer be stepped around (AB#9759, design note D13).** The lock takes the
   numbered types and their ranges from the subtree of the collection root and judges a target by its stored type, so an
   update, delete, import or association change that names a sibling type with the id of a released document is refused

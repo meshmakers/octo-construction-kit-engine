@@ -55,6 +55,9 @@ internal static partial class ReleasedDocumentLock
     /// <summary>Pseudo attribute name of an insert that would overwrite a stored document.</summary>
     internal const string RtCreationDateTimeChange = "rtCreationDateTime";
 
+    /// <summary>Pseudo attribute name of a replace or import that names another type than the stored one.</summary>
+    internal const string CkTypeIdChange = "ckTypeId";
+
     /// <summary>
     ///     The blueprint bookkeeping of <c>System/Entity</c> (which blueprint version wrote the entity, when, and whether
     ///     it is locked to it). Not business data: a re-apply that only stamps a released document anew is the no-op of
@@ -410,10 +413,13 @@ internal static partial class ReleasedDocumentLock
         /// <summary>The stored entity of <paramref name="rtId" /> read by <see cref="LoadAsync" />, or null.</summary>
         public RtEntity? Stored(OctoObjectId rtId) => _stored.GetValueOrDefault(rtId);
 
-        /// <summary>True when <paramref name="ckTypeId" /> or one of its derived types has an auto-increment attribute.</summary>
-        public bool IsNumberedType(RtCkId<CkTypeId>? ckTypeId) =>
+        /// <summary>
+        ///     True when the collection <paramref name="ckTypeId" /> is stored in holds a type with an auto-increment
+        ///     attribute: a write that names any type of that collection may reach a numbered document.
+        /// </summary>
+        public bool IsInNumberedCollection(RtCkId<CkTypeId>? ckTypeId) =>
             ckTypeId != null && ckCacheService.TryGetRtCkType(TenantId, ckTypeId, out var graph) &&
-            CollectSubtreeReferences(graph, []);
+            CollectCollectionReferences(graph, [], out _);
 
         /// <summary>Reads the number ranges of <paramref name="ckTypeIds" /> that are not read yet.</summary>
         public async Task EnsureRangesAsync(IEnumerable<RtCkId<CkTypeId>> ckTypeIds)
@@ -787,6 +793,13 @@ internal static partial class ReleasedDocumentLock
             if (payload.RtState.HasValue && payload.RtState != Stored.RtState)
             {
                 AddOnce(changes, RtStateChange);
+            }
+
+            // A full write stores the type it names: one that names a sibling type would turn the document into it.
+            if (payload.CkTypeId != null && Stored.CkTypeId != null &&
+                !string.Equals(payload.CkTypeId.FullName, Stored.CkTypeId.FullName, StringComparison.Ordinal))
+            {
+                AddOnce(changes, CkTypeIdChange);
             }
 
             return changes;

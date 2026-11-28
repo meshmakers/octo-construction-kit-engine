@@ -54,7 +54,10 @@ internal static partial class ReleasedDocumentLock
             resulting[inserted.RtId] = (inserted.GetRtCkTypeId(), _ => inserted);
         }
 
-        foreach (var rtId in resulting.Where(r => !scope.IsNumberedType(r.Value.CkTypeId)).Select(r => r.Key).ToList())
+        // A write that names a sibling type reaches the stored document all the same: kept when its collection holds a
+        // numbered type, and judged below by the stored type.
+        foreach (var rtId in resulting.Where(r => !scope.IsInNumberedCollection(r.Value.CkTypeId)).Select(r => r.Key)
+                     .ToList())
         {
             resulting.Remove(rtId);
         }
@@ -88,13 +91,23 @@ internal static partial class ReleasedDocumentLock
         var documents = allEdges.Select(e => new RtEntityId(e.TargetCkTypeId, e.TargetRtId))
             .Concat(allEdges.Select(e => new RtEntityId(e.OriginCkTypeId, e.OriginRtId))).ToList();
         await scope.LoadAsync(documents).ConfigureAwait(false);
-        await scope.EnsureRangesAsync(documents.Select(d => d.CkTypeId).DistinctBy(t => t.FullName))
+
+        // The type of a document is its stored type, or the type the batch inserts it as, never the type an association
+        // names for it.
+        var insertedTypes = entities.RtEntitiesToInsert.Where(e => e.RtId != OctoObjectId.Empty)
+            .GroupBy(e => e.RtId).ToDictionary(g => g.Key, g => g.First().GetRtCkTypeId());
+
+        RtCkId<CkTypeId> TypeOf(OctoObjectId rtId, RtCkId<CkTypeId> named) =>
+            scope.Stored(rtId)?.CkTypeId ?? insertedTypes.GetValueOrDefault(rtId) ?? named;
+
+        await scope.EnsureRangesAsync(documents.Select(d => d.CkTypeId)
+                .Concat(documents.Select(d => TypeOf(d.RtId, d.CkTypeId))).DistinctBy(t => t.FullName))
             .ConfigureAwait(false);
 
         bool IsReleased(OctoObjectId rtId, RtCkId<CkTypeId> ckTypeId)
         {
             var storedDocument = scope.Stored(rtId);
-            var type = storedDocument?.CkTypeId ?? ckTypeId;
+            var type = TypeOf(rtId, ckTypeId);
             if (resulting.TryGetValue(rtId, out var write))
             {
                 return scope.IsReleasedState(write.Of(storedDocument), type);
@@ -110,7 +123,8 @@ internal static partial class ReleasedDocumentLock
             var originalType = original.TargetCkTypeId.FullName;
             foreach (var edge in created.Where(e => e.TargetRtId == originalId))
             {
-                var stornoType = edge.OriginCkTypeId.FullName;
+                var stornoCkTypeId = TypeOf(edge.OriginRtId, edge.OriginCkTypeId);
+                var stornoType = stornoCkTypeId.FullName;
                 if (!scope.TryGetReleased(originalId, out var releasedOriginal))
                 {
                     result.AddMessage(MessageCodes.RtStornoOfUnreleasedDocument($"{stornoType}@{edge.OriginRtId}",
@@ -121,7 +135,7 @@ internal static partial class ReleasedDocumentLock
                     result.AddMessage(MessageCodes.RtStornoOfStorno($"{stornoType}@{edge.OriginRtId}", originalId,
                         originalType, edge.OriginRtId));
                 }
-                else if (!releasedOriginal.StornoCkTypeIds.Any(t => scope.IsTypeOrDerived(edge.OriginCkTypeId, t)))
+                else if (!releasedOriginal.StornoCkTypeIds.Any(t => scope.IsTypeOrDerived(stornoCkTypeId, t)))
                 {
                     var configured = releasedOriginal.StornoCkTypeIds.Count == 0
                         ? "none"

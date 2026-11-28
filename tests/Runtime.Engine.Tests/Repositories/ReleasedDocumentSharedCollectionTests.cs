@@ -96,4 +96,62 @@ public class ReleasedDocumentSharedCollectionTests
             [AsOffer(draft)] = new(_model.OfferId, draft.RtId, new Dictionary<string, object?> { ["Title"] = "y" })
         }, [], []));
     }
+
+    [Fact]
+    public async Task ReplaceNamingASiblingType_OfAReleasedDocument_IsRefused_EvenWithTheStoredContent()
+    {
+        var released = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var replacement = new RtEntity(_model.OfferId, released.RtId,
+            new Dictionary<string, object?>(released.Attributes));
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() => CheckAsync(
+            new EntityRuleEngineResult<RtEntity>([], [],
+                new Dictionary<RtEntityId, RtEntity> { [AsOffer(released)] = replacement }, [])));
+
+        Assert.Equal([ReleasedDocumentLock.CkTypeIdChange], Assert.Single(refused.Refusals).Changes);
+    }
+
+    /// <summary>The credit note range configures Invoice (a type of the shared collection) as its storno type.</summary>
+    private RtEntity StoreCreditNoteCancelledByInvoices()
+    {
+        _model.StoreRange(wellKnownName: "CreditNoteNumber", storno: "Doc/Invoice");
+        return _model.StoreCreditNote(ReleasedDocumentTestModel.Released);
+    }
+
+    private static async Task<int> StornoRefusedAsync(Func<Task> check) =>
+        Assert.Single((await Assert.ThrowsAsync<StornoRefusedException>(check)).OperationResult.Messages)
+            .MessageNumber;
+
+    [Fact]
+    public async Task ReleasingASecondStorno_ByAnUpdateNamingASiblingType_IsRefused()
+    {
+        var original = StoreCreditNoteCancelledByInvoices();
+        var first = _model.StoreInvoice(ReleasedDocumentTestModel.Released);
+        var second = _model.StoreInvoice(ReleasedDocumentTestModel.Draft);
+        _model.StoredAssociations.AddRange([
+            _model.Association(first, original, "System/Cancels"),
+            _model.Association(second, original, "System/Cancels")
+        ]);
+        var release = new RtEntity(_model.OfferId, second.RtId,
+            new Dictionary<string, object?> { ["DocumentState"] = ReleasedDocumentTestModel.Released });
+
+        Assert.Equal(170, await StornoRefusedAsync(() => ReleasedDocumentLock.CheckStornosAsync(_session,
+            _model.DataSource, _model.Cache,
+            new EntityRuleEngineResult<RtEntity>([],
+                new Dictionary<RtEntityId, RtEntity> { [AsOffer(second)] = release }, [], []), [], [])));
+    }
+
+    [Fact]
+    public async Task AStornoAssociationNamingTheConfiguredTypeForASibling_IsRefused()
+    {
+        var original = StoreCreditNoteCancelledByInvoices();
+        var offer = new RtEntity(_model.OfferId, OctoObjectId.GenerateNewId(),
+            new Dictionary<string, object?> { ["Title"] = "offer" });
+        _model.Store(offer);
+        var cancels = _model.Association(offer, original, "System/Cancels");
+        cancels.OriginCkTypeId = _model.InvoiceId;
+
+        Assert.Equal(172, await StornoRefusedAsync(() => ReleasedDocumentLock.CheckStornosAsync(_session,
+            _model.DataSource, _model.Cache, new EntityRuleEngineResult<RtEntity>(), [cancels], [])));
+    }
 }

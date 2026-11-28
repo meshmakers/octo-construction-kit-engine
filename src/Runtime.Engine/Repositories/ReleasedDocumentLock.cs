@@ -96,10 +96,11 @@ internal static partial class ReleasedDocumentLock
             new NumberRangeReleaseLock.RangeWrite(id, OperationDelete, _ => null)));
         rangeWrites.AddRange(entities.RtEntitiesToUpdate.Select(u =>
             new NumberRangeReleaseLock.RangeWrite(u.Key, OperationUpdate,
-                stored => NumberRangeReleaseLock.Overlay(stored, u.Value))));
+                stored => NumberRangeReleaseLock.Overlay(stored, u.Value,
+                    entities.RecordArrayItemUpdates.GetValueOrDefault(u.Key)))));
         rangeWrites.AddRange(entities.RtEntitiesToReplace.Select(r =>
             new NumberRangeReleaseLock.RangeWrite(r.Key, OperationReplace, _ => r.Value)));
-        rangeWrites.AddRange(entities.RtEntitiesToInsert.Where(e => e.RtId != OctoObjectId.Empty).Select(e =>
+        rangeWrites.AddRange(entities.RtEntitiesToInsert.Select(e =>
             new NumberRangeReleaseLock.RangeWrite(new RtEntityId(e.GetRtCkTypeId(), e.RtId), OperationInsert,
                 _ => e)));
         await NumberRangeReleaseLock.CheckAsync(session, repositoryDataSource, ckCacheService, rangeWrites)
@@ -187,7 +188,7 @@ internal static partial class ReleasedDocumentLock
 
         // D11: an import (seed, re-apply) of a numbered range keeps its release configuration.
         await NumberRangeReleaseLock.CheckAsync(session, repositoryDataSource, ckCacheService,
-            entities.Where(e => e.RtId != OctoObjectId.Empty).Select(e =>
+            entities.Select(e =>
                 new NumberRangeReleaseLock.RangeWrite(new RtEntityId(e.GetRtCkTypeId(), e.RtId), OperationImport,
                     _ => e)).ToList()).ConfigureAwait(false);
 

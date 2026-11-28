@@ -42,8 +42,8 @@ internal static class NumberRangeReleaseLock
     public static async Task CheckAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
         ICkCacheService ckCacheService, IReadOnlyList<RangeWrite> writes)
     {
-        var rangeWrites = writes.Where(w => w.Target.RtId != OctoObjectId.Empty && IsRange(w.Target.CkTypeId))
-            .ToList();
+        // A new range without an id is judged like one with an id: it is stored all the same.
+        var rangeWrites = writes.Where(w => IsRange(w.Target.CkTypeId)).ToList();
         if (rangeWrites.Count == 0 ||
             !ckCacheService.TryGetRtCkType(repositoryDataSource.TenantId, ReleasedDocumentLock.AutoIncrementCkTypeId,
                 out var rangeGraph))
@@ -51,32 +51,33 @@ internal static class NumberRangeReleaseLock
             return;
         }
 
-        var ids = rangeWrites.Select(w => w.Target.RtId).Distinct().ToList();
+        var ids = rangeWrites.Select(w => w.Target.RtId).Where(id => id != OctoObjectId.Empty).Distinct().ToList();
         var collection = repositoryDataSource.GetRtCollection<RtEntity>(rangeGraph);
-        var stored = (await collection.FindManyAsync(session, e => ids.Contains(e.RtId)).ConfigureAwait(false))
+        var stored = ids.Count == 0
+            ? new Dictionary<OctoObjectId, RtEntity>()
+            : (await collection.FindManyAsync(session, e => ids.Contains(e.RtId)).ConfigureAwait(false))
             .ToDictionary(e => e.RtId);
 
         // The range every write leaves (null: deleted, or an update of a range that is not stored and writes nothing).
         var resultingRanges = new Dictionary<RangeWrite, RtEntity?>(ReferenceEqualityComparer.Instance);
         foreach (var write in rangeWrites)
         {
-            resultingRanges[write] = stored.TryGetValue(write.Target.RtId, out var storedRange)
+            resultingRanges[write] = write.Target.RtId != OctoObjectId.Empty &&
+                                     stored.TryGetValue(write.Target.RtId, out var storedRange)
                 ? write.Resulting(storedRange)
                 : write.Operation is ReleasedDocumentLock.OperationUpdate or ReleasedDocumentLock.OperationDelete
                     ? null
                     : write.Resulting(new RtEntity(write.Target.CkTypeId, write.Target.RtId));
         }
 
-        // The lock and the number modifier find a range by its name: a second range with the name of a range with
-        // Release would number its documents from another counter.
+        // The lock and the number modifier find a range by its name: a range with Release never shares its name with
+        // another range, stored or written by the same batch, so its documents are never numbered from another counter.
         var names = resultingRanges.Values.Select(r => r?.RtWellKnownName).OfType<string>()
             .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.Ordinal).ToList();
         var namedRanges = names.Count == 0
             ? []
             : await collection.FindManyAsync(session, e => names.Contains(e.RtWellKnownName!)).ConfigureAwait(false);
-        var releaseRangesByName = namedRanges
-            .Where(r => r.GetAttributeValueOrDefault(NumberRangeRelease.ReleaseAttribute) != null)
-            .ToLookup(r => r.RtWellKnownName!, StringComparer.Ordinal);
+        var rangesAfter = RangesAfterTheBatch(namedRanges, rangeWrites, resultingRanges);
 
         var result = new OperationResult();
         var refusals = new List<ReleasedDocumentRefusal>();
@@ -84,11 +85,10 @@ internal static class NumberRangeReleaseLock
         {
             var resulting = resultingRanges[write];
             var resultingName = resulting?.RtWellKnownName;
-            var takesAName = resultingName != null && releaseRangesByName[resultingName]
-                .Any(r => r.RtId != write.Target.RtId);
-            if (!stored.TryGetValue(write.Target.RtId, out var range))
+            var takesAName = resulting != null && SharesANameWithRelease(write, resulting, rangesAfter);
+            if (write.Target.RtId == OctoObjectId.Empty || !stored.TryGetValue(write.Target.RtId, out var range))
             {
-                // A new range is judged by itself: it must not take the name of a range with Release, and with Release
+                // A new range is judged by itself: it must not share a name with a range with Release, and with Release
                 // it must not carry a fiscal year twice or as text (no later write could repair its periods).
                 if (!takesAName && !HasInvalidReleasePeriods(resulting))
                 {
@@ -123,6 +123,46 @@ internal static class NumberRangeReleaseLock
             throw new ReleasedDocumentLockedException(result, refusals);
         }
     }
+
+    /// <summary>One range as the batch leaves it: its write (null: stored and not written by the batch) and its id.</summary>
+    private sealed record RangeAfter(RangeWrite? Write, OctoObjectId RtId, RtEntity Range);
+
+    /// <summary>
+    ///     The ranges of the names the batch writes as the batch leaves them: the stored ranges it does not write, and
+    ///     every range it writes (new ones without an id included), as written.
+    /// </summary>
+    private static List<RangeAfter> RangesAfterTheBatch(IEnumerable<RtEntity> namedRanges,
+        IReadOnlyList<RangeWrite> rangeWrites, IReadOnlyDictionary<RangeWrite, RtEntity?> resultingRanges)
+    {
+        var writtenIds = rangeWrites.Select(w => w.Target.RtId).Where(id => id != OctoObjectId.Empty).ToHashSet();
+        var after = namedRanges.Where(r => !writtenIds.Contains(r.RtId))
+            .Select(r => new RangeAfter(null, r.RtId, r)).ToList();
+        after.AddRange(rangeWrites.Where(w => resultingRanges[w] != null)
+            .Select(w => new RangeAfter(w, w.Target.RtId, resultingRanges[w]!)));
+        return after;
+    }
+
+    /// <summary>
+    ///     True when <paramref name="resulting" />, the range <paramref name="write" /> leaves, shares its name with
+    ///     another range after the batch and one of the two has a release configuration.
+    /// </summary>
+    private static bool SharesANameWithRelease(RangeWrite write, RtEntity resulting, IEnumerable<RangeAfter> rangesAfter)
+    {
+        var name = resulting.RtWellKnownName;
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var others = rangesAfter.Where(a => !ReferenceEquals(a.Write, write) &&
+                                            (a.RtId == OctoObjectId.Empty || a.RtId != write.Target.RtId) &&
+                                            string.Equals(a.Range.RtWellKnownName, name, StringComparison.Ordinal))
+            .ToList();
+        return others.Count > 0 && (HasRelease(resulting) || others.Any(o => HasRelease(o.Range)));
+    }
+
+    private static bool HasRelease(RtEntity range) =>
+        range.GetAttributeValueOrDefault(NumberRangeRelease.ReleaseAttribute) != null;
 
     /// <summary>
     ///     Whether <paramref name="range" /> has a release configuration and a fiscal year twice or as a non-integer value
@@ -383,11 +423,13 @@ internal static class NumberRangeReleaseLock
     }
 
     /// <summary>
-    ///     The range as a partial update leaves it: the stored attributes with the written ones laid over them. A member
-    ///     path into <c>Release</c> cannot be laid over; it leaves the configuration unreadable, so it is refused on a
-    ///     numbered range.
+    ///     The range as a partial update leaves it: the stored attributes with the written ones laid over them, and the
+    ///     record-array item updates of the same write applied to the stored items they match. A member path into
+    ///     <c>Release</c> cannot be laid over; it leaves the configuration unreadable, so it is refused on a numbered
+    ///     range.
     /// </summary>
-    public static RtEntity Overlay(RtEntity stored, RtEntity partial)
+    public static RtEntity Overlay(RtEntity stored, RtEntity partial,
+        IReadOnlyList<RtRecordArrayItemUpdate>? itemUpdates = null)
     {
         var resulting = new RtEntity(stored.GetRtCkTypeId(), stored.RtId, stored.Attributes)
         {
@@ -407,8 +449,80 @@ internal static class NumberRangeReleaseLock
             resulting.SetAttributeRawValue(name, value);
         }
 
+        foreach (var itemUpdate in itemUpdates ?? [])
+        {
+            if (string.Equals(itemUpdate.AttributeName, NumberRangeRelease.ReleaseAttribute, StringComparison.Ordinal))
+            {
+                resulting.SetAttributeRawValue(NumberRangeRelease.ReleaseAttribute, "item update");
+                continue;
+            }
+
+            resulting.SetAttributeRawValue(itemUpdate.AttributeName,
+                ApplyItemUpdate(resulting.GetAttributeValueOrDefault(itemUpdate.AttributeName), itemUpdate));
+        }
+
         return resulting;
     }
+
+    /// <summary>
+    ///     The items of a record array after <paramref name="itemUpdate" />: every item whose match member equals the
+    ///     match value (numbers by value, as MongoDB's array filter matches them) gets the member updates, on a copy.
+    /// </summary>
+    private static object? ApplyItemUpdate(object? items, RtRecordArrayItemUpdate itemUpdate)
+    {
+        if (items is not IEnumerable list || items is string)
+        {
+            return items;
+        }
+
+        var updated = new List<object?>();
+        foreach (var item in list)
+        {
+            if (item is RtTypeWithAttributes record &&
+                MatchesItem(record.GetAttributeValueOrDefault(itemUpdate.MatchMember), itemUpdate.MatchValue))
+            {
+                var copy = new RtRecord((record as RtRecord)?.CkRecordId!, record.Attributes);
+                foreach (var (member, value) in itemUpdate.MemberUpdates)
+                {
+                    copy.SetAttributeRawValue(member, value);
+                }
+
+                updated.Add(copy);
+                continue;
+            }
+
+            updated.Add(item);
+        }
+
+        return updated;
+    }
+
+    private static bool MatchesItem(object? stored, object matchValue)
+    {
+        if (stored == null)
+        {
+            return false;
+        }
+
+        if (IsNumber(stored) && IsNumber(matchValue))
+        {
+            try
+            {
+                return Convert.ToDecimal(stored, CultureInfo.InvariantCulture) ==
+                       Convert.ToDecimal(matchValue, CultureInfo.InvariantCulture);
+            }
+            catch (OverflowException)
+            {
+                return Convert.ToDouble(stored, CultureInfo.InvariantCulture)
+                    .Equals(Convert.ToDouble(matchValue, CultureInfo.InvariantCulture));
+            }
+        }
+
+        return stored.Equals(matchValue);
+    }
+
+    private static bool IsNumber(object value) => value is byte or sbyte or short or ushort or int or uint or long
+        or ulong or float or double or decimal;
 
     private static bool IsRange(RtCkId<CkTypeId>? ckTypeId) =>
         ckTypeId != null && string.Equals(ckTypeId.FullName, ReleasedDocumentLock.AutoIncrementCkTypeId.FullName,

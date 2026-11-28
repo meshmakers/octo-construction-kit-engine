@@ -477,4 +477,126 @@ public class NumberRangeReleaseLockTests
         Assert.Single(await ReleasedDocumentLock.FilterImportAsync(_session, _model.DataSource, _model.Cache,
             [unchanged]));
     }
+
+    private RtEntity NewRangeWithoutId(string name) =>
+        new(_model.AutoIncrement.CkTypeId.ToRtCkId(), OctoObjectId.Empty,
+            new Dictionary<string, object?> { ["CurrentValue"] = 0L }) { RtWellKnownName = name };
+
+    [Fact]
+    public async Task AddingReleaseToARange_WhoseNameAnUnnumberedRangeShares_IsRefused()
+    {
+        var first = _model.StoreRange(withRelease: false, currentValue: 0, wellKnownName: "OtherNumber");
+        _model.StoreRange(withRelease: false, currentValue: 0, wellKnownName: "OtherNumber");
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            UpdateAsync(first, new Dictionary<string, object?> { ["Release"] = Stored }));
+
+        Assert.Equal([NumberRangeReleaseLock.RtWellKnownNameChange], Assert.Single(refused.Refusals).Changes);
+    }
+
+    [Fact]
+    public async Task TwoRangesOfOneName_InOneBatch_AreRefused_WhenOneHasRelease()
+    {
+        var withRelease = NewRange("NewNumber");
+        withRelease.SetAttributeRawValue("Release", Stored);
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            WriteAsync(new EntityRuleEngineResult<RtEntity>([withRelease, NewRange("NewNumber")], [], [], [])));
+
+        Assert.Equal(2, refused.Refusals.Count);
+        Assert.All(refused.Refusals,
+            r => Assert.Equal([NumberRangeReleaseLock.RtWellKnownNameChange], r.Changes));
+    }
+
+    [Fact]
+    public async Task ARangeWithoutAnId_CannotTakeTheNameOfARangeWithRelease_OnInsertAndImport()
+    {
+        _model.StoreRange(currentValue: 0);
+
+        var inserted = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            WriteAsync(new EntityRuleEngineResult<RtEntity>([NewRangeWithoutId(ReleasedDocumentTestModel.Range)], [],
+                [], [])));
+        Assert.Equal([NumberRangeReleaseLock.RtWellKnownNameChange], Assert.Single(inserted.Refusals).Changes);
+
+        var imported = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterImportAsync(_session, _model.DataSource, _model.Cache,
+                [NewRangeWithoutId(ReleasedDocumentTestModel.Range)]));
+        Assert.Equal([NumberRangeReleaseLock.RtWellKnownNameChange], Assert.Single(imported.Refusals).Changes);
+    }
+
+    [Fact]
+    public async Task ANewRangeWithReleaseWithoutAnId_RefusesAFiscalYearTwice_OnInsertAndImport()
+    {
+        RtEntity NewRange()
+        {
+            var range = NewRangeWithoutId("NewNumber");
+            range.SetAttributeRawValue("Release", Stored);
+            range.SetAttributeRawValue("Periods", new List<RtRecord> { Period(2025, 0), Period(2025, 10) });
+            return range;
+        }
+
+        var inserted = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            WriteAsync(new EntityRuleEngineResult<RtEntity>([NewRange()], [], [], [])));
+        Assert.Equal(["Periods"], Assert.Single(inserted.Refusals).Changes);
+
+        var imported = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ReleasedDocumentLock.FilterImportAsync(_session, _model.DataSource, _model.Cache, [NewRange()]));
+        Assert.Equal(["Periods"], Assert.Single(imported.Refusals).Changes);
+    }
+
+    [Fact]
+    public async Task AReplaceOfARangeThatIsNotStored_IsJudgedByItsPeriods_OnlyWithRelease()
+    {
+        var withRelease = NewRangeWithReleaseAndPeriods(Period(2025, 0), Period(2025, 10));
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() => WriteAsync(
+            new EntityRuleEngineResult<RtEntity>([], [],
+                new Dictionary<RtEntityId, RtEntity>
+                {
+                    [new RtEntityId(withRelease.GetRtCkTypeId(), withRelease.RtId)] = withRelease
+                }, [])));
+        Assert.Equal(["Periods"], Assert.Single(refused.Refusals).Changes);
+
+        // Without Release the rule does not apply: the range numbers on insert as before.
+        var withoutRelease = NewRange("PlainNumber");
+        withoutRelease.SetAttributeRawValue("Periods", new List<RtRecord> { Period(2025, 0), Period(2025, 10) });
+        await WriteAsync(new EntityRuleEngineResult<RtEntity>([withoutRelease], [], [], []));
+    }
+
+    public static TheoryData<string, string, object, string, object?> RefusedItemUpdates => new()
+    {
+        { "lowers a period counter", "FiscalYear", 2026, "CurrentValue", 0L },
+        { "puts a fiscal year in twice", "CurrentValue", 9L, "FiscalYear", 2026 }
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedItemUpdates))]
+    public async Task ARecordArrayItemUpdate_OfTheNumberedRangesPeriods_IsJudgedLikeAWholeWrite(string _,
+        string matchMember, object matchValue, string member, object? value)
+    {
+        var range = _model.StoreRange(currentValue: 3);
+        range.SetAttributeRawValue("Periods", Periods((2026, 5), (2025, 9)));
+
+        var refused = await Assert.ThrowsAsync<ReleasedDocumentLockedException>(() =>
+            ItemUpdateAsync(range, matchMember, matchValue, member, value));
+        Assert.Equal(["Periods"], Assert.Single(refused.Refusals).Changes);
+
+        // The counter moving up stays allowed.
+        await ItemUpdateAsync(range, "FiscalYear", 2026L, "CurrentValue", 6L);
+    }
+
+    private Task ItemUpdateAsync(RtEntity range, string matchMember, object matchValue, string member,
+        object? value)
+    {
+        var id = new RtEntityId(range.GetRtCkTypeId(), range.RtId);
+        return WriteAsync(new EntityRuleEngineResult<RtEntity>([],
+            new Dictionary<RtEntityId, RtEntity> { [id] = new(range.GetRtCkTypeId(), range.RtId) }, [], [],
+            recordArrayItemUpdates: new Dictionary<RtEntityId, IReadOnlyList<RtRecordArrayItemUpdate>>
+            {
+                [id] =
+                [
+                    new RtRecordArrayItemUpdate("Periods", matchMember, matchValue,
+                        new Dictionary<string, object?> { [member] = value })
+                ]
+            }));
+    }
 }

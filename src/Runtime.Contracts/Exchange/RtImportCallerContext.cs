@@ -5,8 +5,8 @@ namespace Meshmakers.Octo.Runtime.Contracts.Exchange;
 ///     session (replace semantics, creator stamping and the preserve pass stay as they are), so the identity of
 ///     a user who triggered the import through the API is lost on the way through the job queue. This context
 ///     carries the initiating caller into <see cref="IImportRtModelCommand" />: it adds the blueprint-lock
-///     protection, the type write restriction (<c>writeAccess</c>) and, when <see cref="Roles" /> is set, the
-///     caller's data-permission write rules. Blueprint install/update, forced re-apply and CK-model
+///     protection, the type write restriction (<c>writeAccess</c>) and the caller's data-permission write rules, judged
+///     by <see cref="Roles" /> (none passed: judged as a caller without roles, fail closed). Blueprint install/update, forced re-apply and CK-model
 ///     migrations call the command without a context and are unchanged.
 /// </summary>
 public sealed record RtImportCallerContext

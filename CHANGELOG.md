@@ -41,6 +41,23 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: an owner-scoped writer can no longer set the owner of a record to another subject (AB#10106).** Under an
+  owned-only (`PolicyScope` OwnedOnly) Write grant on a type with a declared `ownerAttributePath`, the write guard
+  (`DataPermissionWriteGuard`) checked only the owner of the stored record, never the owner value the change writes: an
+  insert could plant a record in another user's scope and an update or replace could move an own record there. Now an
+  insert, a replace and an update that carries the owner attribute must name the caller as owner (a missing value is
+  refused); otherwise the whole change set is rejected with the new message **10106**. Full-scope grants, system
+  sessions (blueprint seeds, pipelines, CK method handlers with service rights) and AuditOnly policies are unchanged.
+  **Compatibility:** clients that create owned-only records without the owner attribute, or with another owner, are now
+  refused; set the owner to the caller. Tests: `OwnedOnlyOwnerValueTests`.
+- **RT import with the caller's roles applies the caller's data-permission write rules (AB#10106).** New optional
+  `RtImportCallerContext.Roles` (`UserInitiated(subject, principalKind, roles)`). When set, `ImportAsCallerAsync` refuses,
+  per bulk and before anything of it is written (the transaction is aborted), a type the caller may not write (4973),
+  a record stored as another type of the collection or, under an owned-only grant, a stored (also archived) record of another owner (4973) and an owner value that is not the caller (10106;
+  for a type without owner attribute a foreign `RtCreatedBy`, a missing one is stamped with the caller); one
+  `ExchangeException` lists every offender. When `Roles` is null (the producers do not pass roles yet) the import is
+  unchanged and logs a warning per protected type; the producers and the fail-closed switch follow in AB#10108. Tests:
+  `ImportRtModelCommandDataPolicyTests`.
 - **A replace no longer looks like a new entity to the pre-document modifications (AB#6209).** `BulkRtMutation` copied
   the target key's `RtId` and `CkTypeId` into the replace payload only after the `IPreDocumentModification<RtEntity>`
   pipeline had run. A replace whose payload carried an empty or another `RtId` (for example an entity from

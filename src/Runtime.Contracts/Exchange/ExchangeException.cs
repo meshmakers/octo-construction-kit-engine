@@ -172,6 +172,29 @@ public class ExchangeException : PersistenceException
         };
     }
 
+    /// <summary>
+    /// A user-initiated import with the caller's roles writes entities the caller's data permissions do not
+    /// allow: a type without a Write grant or a stored entity of another owner under an owned-only grant (message 4973),
+    /// or an owner value that is not the caller under an owned-only grant (message 10106). Raised before anything of the
+    /// bulk is written (the import transaction is aborted); one failure that lists every offender. The message number of
+    /// the exception is the first offender's.
+    /// </summary>
+    internal static Exception DataPolicyWriteDenied(IReadOnlyList<OperationMessage> offenders)
+    {
+        var first = offenders[0];
+        return new ExchangeException(
+            $"Import rejected [{first.MessageNumber}]: {offenders.Count} write" +
+            (offenders.Count == 1 ? "" : "s") +
+            " are not allowed by the data permissions of the initiating caller. " +
+            $"Nothing was written. {string.Join("; ", offenders.Take(MaxOffendersInMessage).Select(o => o.MessageText))}" +
+            (offenders.Count > MaxOffendersInMessage
+                ? $"; and {offenders.Count - MaxOffendersInMessage} more (see Messages)"
+                : string.Empty), first.MessageNumber)
+        {
+            Messages = offenders
+        };
+    }
+
     internal static Exception AttributeNotFound<TKey>(RtCkId<CkAttributeId> modelAttributeId, string elementType, CkId<TKey> ckId)
         where TKey : IComparable<TKey>, ICkElementId
     {

@@ -86,6 +86,44 @@ the classification):
   differential test against the real repository is `DataPermissionEvaluatorDifferentialTests` in
   engine-mongodb.
 
+## Owner value under an owned-only grant
+
+The ownership predicate decides which stored records an owned-only grant reaches. A write must also not **change**
+whose scope a record is in, so under an enforced owned-only Write grant on a type with a declared `ownerAttributePath`
+the owner value the change writes must be the caller:
+
+| Change | Rule |
+|--------|------|
+| Insert | the value at the owner path must equal the caller's subject id; a missing value is refused |
+| Replace | the same (a replace rewrites the whole document, so an omitted owner would be removed) |
+| Update | only when the payload carries the owner path's top-level attribute (for `Owner.UserId` the `Owner` record, which an update writes as a whole); then the same rule |
+| Delete | no owner value |
+
+The stored owner is checked as before (`CheckOwnershipAsync`, message 4973). A refused owner value is message
+**10106** (`DataPermissionRules.OwnerValueMessageNumber`): `Access denied: the owner-scoped data permission 'Write' on
+'<type>' only allows the caller as owner; '<ownerAttributePath>' must name the caller and cannot be changed to another
+subject.` The whole change set is rejected. The incoming value is read from the payload itself
+(`DataPermissionRules.GetIncomingOwnerValue`: the attributes along the dotted path, nested records included, without the
+CK cache; anything but a string is no owner). Types without a declared owner attribute are owned by `RtCreatedBy`,
+which the write funnel stamps on insert and keeps on replace, so the rule has nothing to check there. Unchanged:
+full-scope Write grants, system sessions (blueprint seeds, pipelines, CK method handlers running with service rights,
+which may maintain an owner attribute from server-side data), AuditOnly policies, tenants without policies. A declared
+write channel (`RtSecurityContext.WriteChannel`) does not bypass the rule.
+
+**RT import, user path.** The import runs on a system session, so the funnel never sees the caller. When
+`RtImportCallerContext.Roles` is set, `ImportDataPolicyEnforcer` applies the same rules to every bulk before it is
+written: a type the caller may not write is refused (4973); under an owned-only grant a stored record of another owner
+(Upsert) is refused (4973) and the owner value of the record as it will be written (after the caller-path preserve
+pass) must be the caller (10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one
+is stamped with the caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so
+nothing of the file is committed. AuditOnly policies publish one write-violation event per type. When `Roles` is null
+the rules are not applied and one warning per protected type names the subject and the type (until the producers pass
+roles; then a null value is to fail closed).
+
+Tests: `OwnedOnlyOwnerValueTests` (real write funnel: insert, update, replace, nested path, change set, write channel,
+system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with and without roles, YAML
+and JSON bulks, system path).
+
 ## Type write restriction (`writeAccess`)
 
 A CK type can restrict **who may write** its runtime entities: create, update, replace, delete, and change

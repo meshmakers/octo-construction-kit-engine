@@ -20,7 +20,11 @@ namespace Meshmakers.Octo.Runtime.Engine.Security;
 ///     existing entity (and an association change at its origin) is first tested against the caller's read
 ///     visibility, with the same rules as <see cref="RtDataPermissionEvaluator" />; an entity the caller
 ///     cannot see is refused as if it did not exist (see <see cref="CheckVisibilityAsync" />). Inserts have no
-///     visibility question, nor do the associations whose origin is inserted by the same change set.
+///     visibility question, nor do the associations whose origin is inserted by the same change set. Owner value:
+///     under an owned-only Write grant on a type with a declared owner attribute, an insert, a replace and
+///     an update that carries the owner attribute must name the caller as owner (message
+///     <see cref="DataPermissionRules.OwnerValueMessageNumber" />), so an owner-scoped writer can neither plant a
+///     record in another subject's scope nor move its own record there.
 /// </summary>
 internal static class DataPermissionWriteGuard
 {
@@ -64,6 +68,8 @@ internal static class DataPermissionWriteGuard
         {
             var access = AccessOf(typeGroup.Key);
             var ownershipCheckIds = new List<OctoObjectId>();
+            var ownerAttributePathResolved = false;
+            string? ownerAttributePath = null;
 
             foreach (var item in typeGroup)
             {
@@ -76,9 +82,31 @@ internal static class DataPermissionWriteGuard
                     case RtDataAccessLevel.Denied:
                         AddForbidden(operationResult, typeGroup.Key, item.RtId, action);
                         continue;
-                    case RtDataAccessLevel.OwnedOnly when item.ModOption != EntityModOptions.Insert &&
-                                                          item.RtId != null:
-                        ownershipCheckIds.Add(item.RtId.Value);
+                    case RtDataAccessLevel.OwnedOnly:
+                        if (item.ModOption != EntityModOptions.Insert && item.RtId != null)
+                        {
+                            ownershipCheckIds.Add(item.RtId.Value);
+                        }
+
+                        if (action == RtDataAction.Write)
+                        {
+                            // The stored owner alone is not enough; the owner the change writes must be the
+                            // caller too (insert, replace, and an update that carries the owner attribute).
+                            if (!ownerAttributePathResolved)
+                            {
+                                ownerAttributePath = RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(
+                                    ckCacheService, tenantId, typeGroup.Key);
+                                ownerAttributePathResolved = true;
+                            }
+
+                            if (!DataPermissionRules.IncomingOwnerIsCaller(item.ModOption, item.RtEntity,
+                                    ownerAttributePath, securityContext))
+                            {
+                                operationResult.AddMessage(DataPermissionRules.OwnerValueRefused(typeGroup.Key,
+                                    item.RtId ?? item.RtEntity?.RtId, ownerAttributePath!));
+                            }
+                        }
+
                         break;
                 }
 
@@ -515,8 +543,14 @@ internal static class DataPermissionWriteGuard
     private static void AddForbidden(OperationResult operationResult, RtCkId<CkTypeId> ckTypeId,
         OctoObjectId? rtId, RtDataAction action)
     {
-        operationResult.AddMessage(new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}",
-            ForbiddenMessageNumber,
-            $"Access denied: missing data permission '{action}' on '{ckTypeId.SemanticVersionedFullName}'."));
+        operationResult.AddMessage(ForbiddenMessage(ckTypeId, rtId, action));
+    }
+
+    /// <summary>The refusal of a missing grant or a stored entity of another owner (message 4973).</summary>
+    internal static OperationMessage ForbiddenMessage(RtCkId<CkTypeId> ckTypeId, OctoObjectId? rtId,
+        RtDataAction action)
+    {
+        return new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}", ForbiddenMessageNumber,
+            $"Access denied: missing data permission '{action}' on '{ckTypeId.SemanticVersionedFullName}'.");
     }
 }

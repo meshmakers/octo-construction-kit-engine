@@ -55,8 +55,9 @@ public interface IRuntimeRepository
 
     /// <summary>
     ///     Reads the stored documents of the given runtime ids raw, in one read: by id within the collection of the
-    ///     given CK type, whatever type a document is stored as and whatever its state (also an archived one), exactly as
-    ///     a bulk write replaces by id. No type, state or data-permission filter applies; ids without a document are
+    ///     given CK type (MongoDB: the collection of its collection root; the local directory repository: the file of the
+    ///     type), whatever type a document is stored as and whatever its state (also an archived one), exactly as a bulk
+    ///     write replaces by id. No type, state or data-permission filter applies; ids without a document are
     ///     left out. Meant for write checks that must see what a write would overwrite.
     /// </summary>
     /// <param name="session">The session object</param>

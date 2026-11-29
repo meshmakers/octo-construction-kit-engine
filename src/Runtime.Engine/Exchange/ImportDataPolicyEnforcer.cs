@@ -48,8 +48,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Exchange;
 ///     (owned-only grant, a collection shared with other types, or a derived type with stricter access). A refusal
 ///     throws before the bulk is written; the import transaction is then aborted, so nothing of the file is committed.
 ///     When the caller context carries no roles (a producer or queue message that does not pass them) the caller is
-///     judged as a caller without roles (fail closed, AB#10108): every type with an enforced write policy that does not
-///     grant everyone is refused, and one warning per protected type names the subject and the type. The instance exists
+///     judged as a caller without roles (fail closed, AB#10108): every type with an enforced write policy is
+///     refused, and one warning per protected type names the subject and the type. The instance exists
 ///     only for a caller import into a tenant with data policies; system imports (blueprint seeds, migrations) and
 ///     tenants without policies pay nothing.
 /// </summary>
@@ -81,7 +81,7 @@ internal sealed class ImportDataPolicyEnforcer
         _policyTable = policyTable;
         _subjectId = caller.SubjectId;
         _rolesKnown = caller.Roles != null;
-        // Null roles are judged as no roles (fail closed): a protected type is then Denied unless a grant needs no role.
+        // Null roles are judged as no roles (fail closed): every type with an enforced write policy is then Denied.
         _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);
     }
 
@@ -418,12 +418,18 @@ internal sealed class ImportDataPolicyEnforcer
         }
 
         // A stored record without a type is judged as the imported type. The owner path is resolved through the
-        // record's type, so the read copy (never written) gets it.
-        storedEntity.CkTypeId ??= importedTypeId;
-        var storedTypeId = storedEntity.CkTypeId;
+        // record's type, so it is judged on a typed copy; the repository's instance stays untouched (a local data
+        // source returns the stored object itself).
+        var judgedTypeId = storedEntity.CkTypeId ?? importedTypeId;
+        var judged = storedEntity.CkTypeId != null
+            ? storedEntity
+            : new RtEntity(importedTypeId, storedEntity.RtId, storedEntity.Attributes)
+            {
+                RtCreatedBy = storedEntity.RtCreatedBy
+            };
         var storedOwnerAttributePath =
-            RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(_ckCacheService, _tenantId, storedTypeId);
-        return DataPermissionRules.IsOwnedBy(storedEntity, _ckCacheService, _tenantId, storedOwnerAttributePath,
+            RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(_ckCacheService, _tenantId, judgedTypeId);
+        return DataPermissionRules.IsOwnedBy(judged, _ckCacheService, _tenantId, storedOwnerAttributePath,
             _securityContext);
     }
 

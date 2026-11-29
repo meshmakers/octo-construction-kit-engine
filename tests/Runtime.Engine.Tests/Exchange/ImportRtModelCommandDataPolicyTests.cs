@@ -50,6 +50,10 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private const string PlainBaseType = "Test/PlainBase"; // root, no policy; derived LockedSub is Admin-only
     private const string LockedSubType = "Test/LockedSub";
     private static readonly RtCkId<CkAssociationRoleId> RelatedRole = new("Test/Related");
+
+    // To-one outbound role (ZeroOrOne) of OwnedNote and Closed: an Upsert that points it at another target replaces
+    // (deletes) the stored edge, AB#5296.
+    private static readonly RtCkId<CkAssociationRoleId> PointsToRole = new("Test/PointsTo");
     private readonly List<string> _tempFiles = [];
 
     public void Dispose()
@@ -89,7 +93,8 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                 .Returns(new List<CkModelIdVersionRange>());
             var graphs = new[]
             {
-                OwnedGraph(OwnedNoteType, "Name"), OwnedGraph(CreatorNoteType, null), OwnedGraph(ClosedType, null),
+                OwnedGraph(OwnedNoteType, "Name", PointsToOut(OwnedNoteType)), OwnedGraph(CreatorNoteType, null),
+                OwnedGraph(ClosedType, null, PointsToOut(ClosedType)),
                 OwnedGraph(OpenNoteType, null), OwnedGraph(ForeignNoteType, "Name"),
                 RootGraph(DocType, SubDocType), SubGraph(SubDocType, DocType),
                 RootGraph(OwnedBaseType, OwnedSubType), SubGraph(OwnedSubType, OwnedBaseType),
@@ -135,9 +140,26 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             A.CallTo(() => CkCache.GetRtCkAssociationRole(Tenant, RelatedRole)).Returns(new CkAssociationRoleGraph(
                 new CkId<CkAssociationRoleId>($"{Model}/Related"), "relatedFrom", "related", MultiplicitiesDto.N,
                 MultiplicitiesDto.N, [], new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), "test"));
+            A.CallTo(() => CkCache.GetRtCkAssociationRole(Tenant, PointsToRole)).Returns(new CkAssociationRoleGraph(
+                new CkId<CkAssociationRoleId>($"{Model}/PointsTo"), "pointedFrom", "pointsTo", MultiplicitiesDto.N,
+                MultiplicitiesDto.ZeroOrOne, [], new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), "test"));
             A.CallTo(() => Repository.BulkRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtAssociation>>._,
                     A<BulkOperationOptions>._))
                 .Invokes(call => WrittenEdges.AddRange(call.GetArgument<IEnumerable<RtAssociation>>(1)!));
+            // The tenant's current outbound edges per origin (read by the to-one replacement, AB#5296).
+            A.CallTo(() => Repository.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
+                    A<RtAssociationExtendedQueryOptions>._))
+                .ReturnsLazily(call =>
+                {
+                    var origins = call.GetArgument<IEnumerable<RtEntityId>>(1)!.ToList();
+                    var byOrigin = origins.ToDictionary(o => o, o =>
+                    {
+                        var items = StoredEdges.Where(e => e.OriginRtId == o.RtId).ToList();
+                        return new ResultSet<RtAssociation>(items, items.Count, null, null);
+                    });
+                    return Task.FromResult<IMultipleOriginResultSet<RtAssociation>>(
+                        new AssociationMultipleOriginResultSet(byOrigin));
+                });
             A.CallTo(() => Repository.BulkInsertRtEntitiesAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
                     A<BulkOperationOptions>._))
                 .Invokes(call => Written.AddRange(call.GetArgument<IEnumerable<RtEntity>>(1)!));
@@ -153,6 +175,20 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         public List<RtEntity> Stored { get; } = [];
         public List<RtEntity> Written { get; } = [];
         public List<RtAssociation> WrittenEdges { get; } = [];
+        public List<RtAssociation> StoredEdges { get; } = [];
+
+        public RtAssociation StorePointsToEdge(OctoObjectId originRtId, string originType, OctoObjectId targetRtId,
+            string targetType)
+        {
+            var edge = new RtAssociation
+            {
+                AssociationId = OctoObjectId.GenerateNewId(), AssociationRoleId = PointsToRole,
+                OriginRtId = originRtId, OriginCkTypeId = Rt(originType), TargetRtId = targetRtId,
+                TargetCkTypeId = Rt(targetType)
+            };
+            StoredEdges.Add(edge);
+            return edge;
+        }
 
         public void NoEdgeMayBeWrittenOrDeleted()
         {
@@ -230,14 +266,23 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         }
     }
 
-    private static CkTypeGraph OwnedGraph(string rtId, string? ownerAttributePath)
+    private static CkGraphDirectedAssociations PointsToOut(string originRtId) =>
+        new([], new CkGraphAssociationInheritance(),
+            new CkGraphAssociationInheritance(
+            [
+                new CkTypeAssociationGraph("pointsTo", MultiplicitiesDto.ZeroOrOne,
+                    new CkId<CkAssociationRoleId>($"{Model}/PointsTo"), CkOf(originRtId), CkOf(OpenNoteType), null)
+            ], []));
+
+    private static CkTypeGraph OwnedGraph(string rtId, string? ownerAttributePath,
+        CkGraphDirectedAssociations? associations = null)
     {
         var name = NameAttr();
         return new CkTypeGraph(new CkId<CkTypeId>(rtId.Replace("Test/", $"{Model}/")), isAbstract: false,
             isFinal: false, isCollectionRoot: false, baseTypes: [], derivedFromCkTypeId: null,
             definingCollectionRootCkTypeId: null, derivedTypes: [], definedAttributes: [],
             allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
-            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            indexes: [], associations: associations ?? new CkGraphDirectedAssociations([]), description: "test",
             enableChangeStreamPreAndPostImages: false, ownerAttributePath: ownerAttributePath);
     }
 
@@ -267,11 +312,15 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             enableChangeStreamPreAndPostImages: false, ownerAttributePath: "Name");
     }
 
-    private static RtEntityTcDto WithEdge(RtEntityTcDto dto, OctoObjectId targetRtId, string targetType)
+    private static RtEntityTcDto WithEdge(RtEntityTcDto dto, OctoObjectId targetRtId, string targetType,
+        RtCkId<CkAssociationRoleId>? role = null)
     {
         dto.Associations =
         [
-            new RtAssociationTcDto { RoleId = RelatedRole, TargetRtId = targetRtId, TargetCkTypeId = Rt(targetType) }
+            new RtAssociationTcDto
+            {
+                RoleId = role ?? RelatedRole, TargetRtId = targetRtId, TargetCkTypeId = Rt(targetType)
+            }
         ];
         return dto;
     }
@@ -509,6 +558,75 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         A.CallTo(() => h.Session.CommitTransactionAsync()).MustHaveHappenedOnceExactly();
     }
 
+    // Abuse case 3, to-one replace: an Upsert that points a to-one role at another target deletes the stored edge
+    // (ReplaceToOneAssociationsAsync). The own-record test shows the harness reaches that delete; the refused cases
+    // show the decision comes before it.
+
+    [Fact]
+    public async Task OwnedOnlyCaller_ToOneEdgeOfAForeignRecordPointedElsewhere_IsRefused_StoredEdgeNotDeleted()
+    {
+        var h = new Harness();
+        var foreignId = OctoObjectId.GenerateNewId();
+        var oldTarget = OctoObjectId.GenerateNewId();
+        var newTarget = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(foreignId, OtherUser);
+        h.StoreOwnedNote(oldTarget, Caller, OpenNoteType);
+        h.StoreOwnedNote(newTarget, Caller, OpenNoteType);
+        h.StorePointsToEdge(foreignId, OwnedNoteType, oldTarget, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(OwnedNoteType, OtherUser, foreignId), newTarget, OpenNoteType, PointsToRole));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+        h.NoEdgeMayBeWrittenOrDeleted();
+    }
+
+    [Fact]
+    public async Task CallerWithoutWriteGrant_ToOneEdgeOfADeniedTypePointedElsewhere_IsRefused_StoredEdgeNotDeleted()
+    {
+        var h = new Harness();
+        var closedId = OctoObjectId.GenerateNewId();
+        var oldTarget = OctoObjectId.GenerateNewId();
+        var newTarget = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(oldTarget, Caller, OpenNoteType);
+        h.StoreOwnedNote(newTarget, Caller, OpenNoteType);
+        h.StorePointsToEdge(closedId, ClosedType, oldTarget, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(ClosedType, "x", closedId), newTarget, OpenNoteType, PointsToRole));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+        h.NoEdgeMayBeWrittenOrDeleted();
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_ToOneEdgeOfAnOwnRecordPointedElsewhere_ReplacesTheStoredEdge()
+    {
+        var h = new Harness();
+        var ownId = OctoObjectId.GenerateNewId();
+        var oldTarget = OctoObjectId.GenerateNewId();
+        var newTarget = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(ownId, Caller);
+        h.StoreOwnedNote(oldTarget, Caller, OpenNoteType);
+        h.StoreOwnedNote(newTarget, Caller, OpenNoteType);
+        var stale = h.StorePointsToEdge(ownId, OwnedNoteType, oldTarget, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(OwnedNoteType, Caller, ownId), newTarget, OpenNoteType, PointsToRole));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        A.CallTo(() => h.Repository.DeleteRtAssociationsByIdAsync(A<IOctoSession>._,
+                A<IEnumerable<OctoObjectId>>.That.Matches(ids => ids.SequenceEqual(new[] { stale.AssociationId }))))
+            .MustHaveHappenedOnceExactly();
+        var edge = Assert.Single(h.WrittenEdges);
+        Assert.Equal(newTarget, edge.TargetRtId);
+        A.CallTo(() => h.Session.CommitTransactionAsync()).MustHaveHappenedOnceExactly();
+    }
+
     [Theory]
     [InlineData(ClosedType, null, false)] // Denied origin type
     [InlineData(OwnedNoteType, OtherUser, false)] // foreign record under an owned-only grant
@@ -579,6 +697,9 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             ImportStrategy.Upsert, WithRoles(OwnedRole));
 
         Assert.Single(h.Written);
+        // Judged on a typed copy: the instance the repository returned (a local data source returns the stored object
+        // itself) keeps its missing type.
+        Assert.Null(h.Stored[0].CkTypeId);
     }
 
     [Fact]

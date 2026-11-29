@@ -127,8 +127,8 @@ AB#10108 completes the import path:
   export caller) into `ImportRtCommandRequest.InitiatedByRoleNames` (octo-common-services); bot-services passes them into
   `RtImportCallerContext.Roles`. An empty list is a caller without roles.
 - **Fail closed without roles.** A caller import whose context carries no roles (`Roles == null`: an older producer, an
-  old queued job) is judged as a caller **without roles**: every type with an enforced write policy that needs a role is
-  refused (4973), never imported as a system import; one warning per protected type names the subject and the type.
+  old queued job) is judged as a caller **without roles**: every type with an enforced write policy is refused
+  (4973), never imported as a system import; one warning per protected type names the subject and the type.
   Types without a write policy are unchanged.
 - **Association edges.** An edge is a write of its origin, as in the funnel. The edges an import creates, and the
   to-one edges it replaces (`ReplaceToOneAssociationsAsync` deletes them), start at entities of the same bulk, which are

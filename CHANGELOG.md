@@ -52,7 +52,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   refused; set the owner to the caller. Tests: `OwnedOnlyOwnerValueTests`.
 - **Security: a caller RT import without roles fails closed; association edges and stored derived types are checked
   (AB#10108).** `ImportAsCallerAsync` with `RtImportCallerContext.Roles == null` now judges the caller as a caller
-  without roles: every type with an enforced write policy that needs a role is refused (4973) instead of being imported
+  without roles: every type with an enforced write policy is refused (4973) instead of being imported
   unchecked with a warning. An association edge counts as a write of its origin (an edge at an origin outside the bulk is
   refused when the caller may not write that origin); a stored record of a derived type is judged by the stricter access
   of the imported and the stored type. The stored records are read in one raw multi-id read per type and bulk

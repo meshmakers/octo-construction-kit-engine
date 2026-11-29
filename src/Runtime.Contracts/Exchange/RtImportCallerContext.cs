@@ -45,7 +45,7 @@ public sealed record RtImportCallerContext
     ///     may not write is refused (message 4973); under an owned-only Write grant a stored entity must be owned by the
     ///     caller (4973) and the owner value the import writes must be the caller (10106). Null when the producer does not
     ///     pass roles (an older producer or queued job): the caller is then judged as a caller without roles (fail closed,
-    ///     AB#10108), so every type with an enforced write policy that needs a role is refused, and a warning is logged.
+    ///     AB#10108), so every type with an enforced write policy is refused, and a warning is logged.
     /// </summary>
     public IReadOnlyCollection<string>? Roles { get; init; }
 

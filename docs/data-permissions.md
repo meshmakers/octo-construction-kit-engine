@@ -119,13 +119,39 @@ collection holds such types); under an owned-only grant a stored record whose ow
 own stored type, is not the caller is refused (4973), and the owner value of the record as it will be written (after the caller-path preserve
 pass) must be the caller (10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one
 is stamped with the caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so
-nothing of the file is committed. AuditOnly policies publish one write-violation event per type. When `Roles` is null
-the rules are not applied and one warning per protected type names the subject and the type (until the producers pass
-roles; then a null value is to fail closed).
+nothing of the file is committed. AuditOnly policies publish one write-violation event per type.
+
+AB#10108 completes the import path:
+
+- **Roles from the producers.** The asset repository's `ImportRt` route puts the caller's roles (the same mapping as the
+  export caller) into `ImportRtCommandRequest.InitiatedByRoleNames` (octo-common-services); bot-services passes them into
+  `RtImportCallerContext.Roles`. An empty list is a caller without roles.
+- **Fail closed without roles.** A caller import whose context carries no roles (`Roles == null`: an older producer, an
+  old queued job) is judged as a caller **without roles**: every type with an enforced write policy is refused
+  (4973), never imported as a system import; one warning per protected type names the subject and the type.
+  Types without a write policy are unchanged.
+- **Association edges.** An edge is a write of its origin, as in the funnel. The edges an import creates, and the
+  to-one edges it replaces (`ReplaceToOneAssociationsAsync` deletes them), start at entities of the same bulk, which are
+  decided first; the check runs before anything of the bulk is written or deleted. An edge whose origin is not part of
+  the bulk is refused when the caller may not write that origin: Denied type, a record stored as another type, or under
+  an owned-only grant a record of another owner or no stored record at all (4973).
+- **Stored derived type.** A stored record of a derived type is judged by the stricter of the imported type's and the
+  stored type's access (Open < Allowed < OwnedOnly < Denied), so an import under a base type cannot overwrite a record its
+  own derived type protects.
+- **Batched read.** The stored records are read with `IRuntimeRepository.GetRawRtEntitiesByRtIdAsync` (raw by id within
+  the collection, any stored type and state), once per type and bulk in chunks of 500 ids, and only where a decision
+  needs them: an owned-only grant, a collection that holds types outside the imported type's subtree, or a derived type
+  with stricter access. A type alone in its collection subtree with no stricter derived type is not read.
+- **Stored record without a CK type (also the write funnel).** A stored record without `ckTypeId` cannot be resolved
+  along a declared owner attribute path; `DataPermissionRules.IsOwnedBy` then answers "not owned" (before, the path
+  lookup threw). The write funnel refuses a change of such a record under an owned-only Write grant with message 4973
+  ("the stored entity has no CK type, so its owner cannot be judged") and answers not found under an owned-only Read
+  grant. The caller import judges such a record as the imported type.
 
 Tests: `OwnedOnlyOwnerValueTests` (real write funnel: insert, update, replace, nested path, change set, write channel,
-system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with and without roles, YAML
-and JSON bulks, system path).
+system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with roles and without roles
+(fail closed), association edges, stored derived types, records without type, batched reads, YAML and JSON bulks, system
+path).
 
 ## Type write restriction (`writeAccess`)
 

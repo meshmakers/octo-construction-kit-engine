@@ -648,9 +648,10 @@ internal class ImportRtModelCommand(
         await ReportMandatoryViolationsAsync(runtimeRepository.TenantId).ConfigureAwait(false);
         if (_dataPolicyEnforcer != null)
         {
-            // The caller's data-permission write rules, on the entities as they will be written (after the preserve pass and attribute assignment).
-            await _dataPolicyEnforcer.CheckAsync(session, runtimeRepository, _importEntityQueue.ToArray())
-                .ConfigureAwait(false);
+            // The caller's data-permission write rules, on the entities and association edges as they will be written
+            // (after the preserve pass and attribute assignment), before anything of the bulk is written or replaced.
+            await _dataPolicyEnforcer.CheckAsync(session, runtimeRepository, _importEntityQueue.ToArray(),
+                _importAssociationQueue.ToArray()).ConfigureAwait(false);
         }
 
         await ImportToDatabase(session, runtimeRepository, importStrategy).ConfigureAwait(false);

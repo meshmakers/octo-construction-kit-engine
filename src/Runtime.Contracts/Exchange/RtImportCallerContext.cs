@@ -5,8 +5,8 @@ namespace Meshmakers.Octo.Runtime.Contracts.Exchange;
 ///     session (replace semantics, creator stamping and the preserve pass stay as they are), so the identity of
 ///     a user who triggered the import through the API is lost on the way through the job queue. This context
 ///     carries the initiating caller into <see cref="IImportRtModelCommand" />: it adds the blueprint-lock
-///     protection, the type write restriction (<c>writeAccess</c>) and, when <see cref="Roles" /> is set, the
-///     caller's data-permission write rules. Blueprint install/update, forced re-apply and CK-model
+///     protection, the type write restriction (<c>writeAccess</c>) and the caller's data-permission write rules, judged
+///     by <see cref="Roles" /> (none passed: judged as a caller without roles, fail closed). Blueprint install/update, forced re-apply and CK-model
 ///     migrations call the command without a context and are unchanged.
 /// </summary>
 public sealed record RtImportCallerContext
@@ -39,12 +39,13 @@ public sealed record RtImportCallerContext
     public string? WriteChannel { get; init; }
 
     /// <summary>
-    ///     The role names of the initiating caller (from its token). When set, the import applies the caller's
-    ///     data-permission write rules per CK type, as the repository write funnel does for a mutation: a type the caller
+    ///     The role names of the initiating caller (from its token). The import applies the caller's
+    ///     data-permission write rules per CK type, as the repository write funnel does for a mutation (an association
+    ///     edge is a write of its origin; a stored record of a derived type is judged by the stricter access): a type the caller
     ///     may not write is refused (message 4973); under an owned-only Write grant a stored entity must be owned by the
     ///     caller (4973) and the owner value the import writes must be the caller (10106). Null when the producer does not
-    ///     pass roles: the data-permission rules are then not applied and the import logs a warning (until the
-    ///     producers pass them).
+    ///     pass roles (an older producer or queued job): the caller is then judged as a caller without roles (fail closed,
+    ///     AB#10108), so every type with an enforced write policy is refused, and a warning is logged.
     /// </summary>
     public IReadOnlyCollection<string>? Roles { get; init; }
 

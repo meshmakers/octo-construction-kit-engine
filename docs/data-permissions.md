@@ -112,8 +112,11 @@ write channel (`RtSecurityContext.WriteChannel`) does not bypass the rule.
 
 **RT import, user path.** The import runs on a system session, so the funnel never sees the caller. When
 `RtImportCallerContext.Roles` is set, `ImportDataPolicyEnforcer` applies the same rules to every bulk before it is
-written: a type the caller may not write is refused (4973); under an owned-only grant a stored record of another owner
-(Upsert) is refused (4973) and the owner value of the record as it will be written (after the caller-path preserve
+written: a type the caller may not write is refused (4973); the bulk write replaces by id within the collection root
+(Insert replaces an archived record too), so the stored record is read raw by id (any stored type, archived included):
+a record stored as a type outside the imported type's subtree is refused for every caller type (4973, read only when the
+collection holds such types); under an owned-only grant a stored record whose owner, judged with the owner path of its
+own stored type, is not the caller is refused (4973), and the owner value of the record as it will be written (after the caller-path preserve
 pass) must be the caller (10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one
 is stamped with the caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so
 nothing of the file is committed. AuditOnly policies publish one write-violation event per type. When `Roles` is null

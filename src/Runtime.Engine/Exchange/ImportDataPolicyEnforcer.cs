@@ -6,7 +6,6 @@ using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
-using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.Security;
 using Microsoft.Extensions.Logging;
@@ -21,11 +20,16 @@ namespace Meshmakers.Octo.Runtime.Engine.Exchange;
 ///     <list type="bullet">
 ///         <item>a type the caller may not write (enforced Write Denied) is refused (message 4973);</item>
 ///         <item>
-///             under an owned-only Write grant, a stored entity the import would overwrite (Upsert) must be owned by the
-///             caller (4973), and the owner value the import writes must be the caller (10106): the declared owner
+///             under an owned-only Write grant, a stored record the import would overwrite (read raw by id within the
+///             collection root, so also an archived record or one stored as another type) must be stored as the imported
+///             type or a derived type and owned by the caller (4973), and the owner value the import writes must be the caller (10106): the declared owner
 ///             attribute (after the caller-path preserve pass, so an omitted owner keeps the stored one), or for a type
 ///             without one a foreign <c>RtCreatedBy</c> (a missing one is stamped with the caller, as the funnel stamps
 ///             an insert);
+///         </item>
+///         <item>
+///             a type the caller may write otherwise cannot overwrite a record stored as another type of the same
+///             collection root (4973);
 ///         </item>
 ///         <item>an AuditOnly policy publishes one write-violation audit event per type and refuses nothing.</item>
 ///     </list>
@@ -115,9 +119,11 @@ internal sealed class ImportDataPolicyEnforcer
                     await CheckOwnedOnlyAsync(session, runtimeRepository, typeGroup.Key, typeGroup.ToList(), offenders)
                         .ConfigureAwait(false);
                     break;
-                case RtDataAccessLevel.Open or RtDataAccessLevel.Allowed when
-                    access.AuditWrite is RtDataAccessLevel.Denied or RtDataAccessLevel.OwnedOnly:
-                    if (_auditedTypes.Add(typeGroup.Key))
+                default:
+                    await CheckStoredAsAnotherTypeAsync(session, runtimeRepository, typeGroup.Key, typeGroup.ToList(),
+                        offenders).ConfigureAwait(false);
+                    if (access.AuditWrite is RtDataAccessLevel.Denied or RtDataAccessLevel.OwnedOnly &&
+                        _auditedTypes.Add(typeGroup.Key))
                     {
                         await DataPermissionRules.PublishWriteAuditAsync(_auditEventSink, _tenantId, _securityContext,
                             typeGroup.Key, RtDataAction.Write).ConfigureAwait(false);
@@ -144,17 +150,14 @@ internal sealed class ImportDataPolicyEnforcer
         var ownerAttributePath =
             RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(_ckCacheService, _tenantId, ckTypeId);
 
-        // Raw read on the import session (deliberately not a caller-filtered query): the stored owner decides.
-        var ids = entities.Select(e => e.RtId).Distinct().ToList();
-        var result = await runtimeRepository.GetRtEntitiesByIdAsync(session, ckTypeId, ids,
-            RtEntityQueryOptions.Create(), take: ids.Count).ConfigureAwait(false);
-        var stored = result.Items.ToDictionary(e => e.RtId);
-
         foreach (var entity in entities)
         {
-            if (stored.TryGetValue(entity.RtId, out var storedEntity) &&
-                !DataPermissionRules.IsOwnedBy(storedEntity, _ckCacheService, _tenantId, ownerAttributePath,
-                    _securityContext))
+            // The bulk write replaces by id within the collection root, whatever the stored type and also an archived
+            // record, so the stored record is read the same way: raw by id on the import session (deliberately not a
+            // type- or state-filtered query, and not the caller's read filter).
+            var storedEntity = await runtimeRepository
+                .GetRtEntityByRtIdAsync(session, new RtEntityId(ckTypeId, entity.RtId)).ConfigureAwait(false);
+            if (storedEntity != null && !StoredRecordIsOwnedByCaller(storedEntity, ckTypeId))
             {
                 offenders.Add(DataPermissionWriteGuard.ForbiddenMessage(ckTypeId, entity.RtId, RtDataAction.Write));
                 continue;
@@ -181,6 +184,52 @@ internal sealed class ImportDataPolicyEnforcer
             {
                 offenders.Add(DataPermissionRules.OwnerValueRefused(ckTypeId, entity.RtId,
                     nameof(RtEntity.RtCreatedBy)));
+            }
+        }
+    }
+
+    /// <summary>
+    ///     True when an existing record the import would overwrite is the caller's under the owned-only grant: it is
+    ///     stored as the imported type or one of its derived types (a record of another type sharing the collection is
+    ///     never the caller's to overwrite through this type), and its owner, judged with the owner path of its own
+    ///     stored type, is the caller.
+    /// </summary>
+    private bool StoredRecordIsOwnedByCaller(RtEntity storedEntity, RtCkId<CkTypeId> importedTypeId)
+    {
+        if (!StoredTypeMatch.IsStoredAs(storedEntity, _ckCacheService, _tenantId, importedTypeId))
+        {
+            return false;
+        }
+
+        var storedTypeId = storedEntity.CkTypeId ?? importedTypeId;
+        var storedOwnerAttributePath =
+            RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(_ckCacheService, _tenantId, storedTypeId);
+        return DataPermissionRules.IsOwnedBy(storedEntity, _ckCacheService, _tenantId, storedOwnerAttributePath,
+            _securityContext);
+    }
+
+    /// <summary>
+    ///     A type the caller may write without an owner restriction still cannot overwrite a record stored as another
+    ///     type of the same collection root (the bulk write replaces by id): such an id is refused with 4973. Only types
+    ///     whose collection also holds types outside their own subtree are read, one raw read per id.
+    /// </summary>
+    private async Task CheckStoredAsAnotherTypeAsync(IOctoSession session, IRuntimeRepository runtimeRepository,
+        RtCkId<CkTypeId> ckTypeId, IReadOnlyList<RtEntity> entities, List<OperationMessage> offenders)
+    {
+        if (!_ckCacheService.TryGetRtCkType(_tenantId, ckTypeId, out var typeGraph) || typeGraph == null ||
+            !StoredTypeMatch.SharesCollectionWithOtherTypes(typeGraph, _ckCacheService, _tenantId))
+        {
+            return;
+        }
+
+        foreach (var entity in entities)
+        {
+            var storedEntity = await runtimeRepository
+                .GetRtEntityByRtIdAsync(session, new RtEntityId(ckTypeId, entity.RtId)).ConfigureAwait(false);
+            if (storedEntity != null &&
+                !StoredTypeMatch.IsStoredAs(storedEntity, _ckCacheService, _tenantId, ckTypeId))
+            {
+                offenders.Add(DataPermissionWriteGuard.ForbiddenMessage(ckTypeId, entity.RtId, RtDataAction.Write));
             }
         }
     }

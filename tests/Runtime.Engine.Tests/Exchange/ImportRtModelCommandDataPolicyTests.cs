@@ -37,6 +37,8 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private const string OwnedNoteType = "Test/OwnedNote";
     private const string CreatorNoteType = "Test/CreatorNote";
     private const string ClosedType = "Test/Closed";
+    private const string OpenNoteType = "Test/OpenNote";
+    private const string ForeignNoteType = "Test/ForeignNote";
     private readonly List<string> _tempFiles = [];
 
     public void Dispose()
@@ -76,7 +78,8 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                 .Returns(new List<CkModelIdVersionRange>());
             var graphs = new[]
             {
-                OwnedGraph(OwnedNoteType, "Name"), OwnedGraph(CreatorNoteType, null), OwnedGraph(ClosedType, null)
+                OwnedGraph(OwnedNoteType, "Name"), OwnedGraph(CreatorNoteType, null), OwnedGraph(ClosedType, null),
+                OwnedGraph(OpenNoteType, null), OwnedGraph(ForeignNoteType, "Name")
             };
             foreach (var graph in graphs)
             {
@@ -98,9 +101,20 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                 .ReturnsLazily(call =>
                 {
                     var ids = call.GetArgument<IReadOnlyList<OctoObjectId>>(2)!;
-                    var items = Stored.Where(e => ids.Contains(e.RtId)).ToList();
+                    var type = call.GetArgument<RtCkId<CkTypeId>>(1)!;
+                    var items = Stored.Where(e => ids.Contains(e.RtId) && e.RtState != RtState.Archived &&
+                                                  e.CkTypeId!.SemanticVersionedFullName == type.SemanticVersionedFullName)
+                        .ToList();
                     return Task.FromResult<IResultSet<RtEntity>>(new ResultSet<RtEntity>(items, items.Count, null,
                         null));
+                });
+            // The raw read by id: within the collection root, whatever the stored type and state (as the persistence
+            // reads a document by id), unlike the type- and state-filtered query above.
+            A.CallTo(() => Repository.GetRtEntityByRtIdAsync(A<IOctoSession>._, A<RtEntityId>._))
+                .ReturnsLazily(call =>
+                {
+                    var id = call.GetArgument<RtEntityId>(1)!;
+                    return Task.FromResult(Stored.FirstOrDefault(e => e.RtId == id.RtId));
                 });
             A.CallTo(() => Repository.BulkInsertRtEntitiesAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
                     A<BulkOperationOptions>._))
@@ -134,9 +148,10 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                 .ReturnsLazily(() => Task.FromResult<IRtDeserializeStream>(new FakeRtDeserializeStream(bulks)));
         }
 
-        public void StoreOwnedNote(OctoObjectId rtId, string owner)
+        public void StoreOwnedNote(OctoObjectId rtId, string owner, string type = OwnedNoteType,
+            RtState state = RtState.Active)
         {
-            var entity = new RtEntity(Rt(OwnedNoteType), rtId) { RtCreatedBy = owner };
+            var entity = new RtEntity(Rt(type), rtId) { RtCreatedBy = owner, RtState = state };
             entity.SetAttributeRawValue("Name", owner);
             Stored.Add(entity);
         }
@@ -236,6 +251,40 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         var foreignId = OctoObjectId.GenerateNewId();
         h.StoreOwnedNote(foreignId, OtherUser);
         h.YamlReturns(Dto(OwnedNoteType, Caller, foreignId));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+    }
+
+    [Theory]
+    [InlineData(ImportStrategy.Upsert)]
+    [InlineData(ImportStrategy.Insert)]
+    public async Task OwnedOnlyCaller_OverwritingAnArchivedForeignRecord_IsRefusedWith4973(ImportStrategy strategy)
+    {
+        var h = new Harness();
+        var foreignId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(foreignId, OtherUser, state: RtState.Archived);
+        h.YamlReturns(Dto(OwnedNoteType, Caller, foreignId));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, strategy, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+    }
+
+    [Theory]
+    [InlineData(OwnedNoteType)]
+    [InlineData(OpenNoteType)]
+    public async Task Caller_OverwritingARecordStoredAsAnotherType_IsRefusedWith4973(string importedType)
+    {
+        var h = new Harness();
+        var foreignId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(foreignId, OtherUser, ForeignNoteType);
+        h.YamlReturns(Dto(importedType, Caller, foreignId));
 
         var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
             TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));

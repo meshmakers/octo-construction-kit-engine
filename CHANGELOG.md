@@ -53,7 +53,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 - **RT import with the caller's roles applies the caller's data-permission write rules (AB#10106).** New optional
   `RtImportCallerContext.Roles` (`UserInitiated(subject, principalKind, roles)`). When set, `ImportAsCallerAsync` refuses,
   per bulk and before anything of it is written (the transaction is aborted), a type the caller may not write (4973),
-  under an owned-only grant a stored record of another owner (4973) and an owner value that is not the caller (10106;
+  a record stored as another type of the collection or, under an owned-only grant, a stored (also archived) record of another owner (4973) and an owner value that is not the caller (10106;
   for a type without owner attribute a foreign `RtCreatedBy`, a missing one is stamped with the caller); one
   `ExchangeException` lists every offender. When `Roles` is null (the producers do not pass roles yet) the import is
   unchanged and logs a warning per protected type; the producers and the fail-closed switch follow in AB#10108. Tests:

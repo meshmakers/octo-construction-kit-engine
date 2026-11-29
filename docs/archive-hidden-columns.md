@@ -58,7 +58,7 @@ list without a new transition.
 
 Every other transition clears `StatusReason` and `HiddenColumns`. A failed table provisioning, a failed blueprint
 activation and the reconciliation (table missing) record their own reason with an empty `HiddenColumns`, so such an
-archive is not readable. A **rollup** whose aggregation reaches a Hidden attribute also goes `Failed` with its reason, but
+archive is not readable (what a failed provisioning logs: `archive-lifecycle-logging.md`). A **rollup** whose aggregation reaches a Hidden attribute also goes `Failed` with its reason, but
 records no Hidden columns and stays unreadable: its stored values are derived from the Hidden attribute. Change or delete
 the rollup; the redaction refuses rollups. Reasons are cut at 2000 characters.
 

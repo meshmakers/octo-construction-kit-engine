@@ -41,6 +41,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **A failed archive activation logs no archive id at Warning or above (AB#9350).** When the CrateDB table provisioning
+  of an archive fails (activate, retry activation, column reconciliation of an activated archive), and when recording
+  the `Failed` status afterwards fails too, `ArchiveLifecycleService` now writes an Error line with the previous status
+  and the exception type only; the archive id and the exception (whose CrateDB message may name the table) go to a
+  Debug line. Behaviour is unchanged: `ArchiveActivationFailedException` is thrown and the archive goes to `Failed` with
+  its status reason. Operators who searched Dash0 for the id at ERROR level find it in the status reason, the audit
+  event, the trace (`archive.activate`) or at Debug. Rule and lines: `docs/archive-lifecycle-logging.md`. Tests:
+  `ArchiveLifecycleServiceLoggingTests`.
 - **Security: an owner-scoped writer can no longer set the owner of a record to another subject (AB#10106).** Under an
   owned-only (`PolicyScope` OwnedOnly) Write grant on a type with a declared `ownerAttributePath`, the write guard
   (`DataPermissionWriteGuard`) checked only the owner of the stored record, never the owner value the change writes: an

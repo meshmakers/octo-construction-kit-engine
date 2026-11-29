@@ -39,7 +39,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Exchange;
 ///             an association edge is a write of its origin (as in the funnel): the edges the import creates, and the
 ///             to-one edges it replaces, start at entities of the same bulk, which are decided above; an edge whose
 ///             origin is not part of the bulk is refused when the caller may not write that origin (Denied type, a
-///             record stored as another type, or under an owned-only grant a record of another owner) (4973);
+///             record stored as another type, or under an owned-only grant a record of another owner or no stored
+///             record at all) (4973);
 ///         </item>
 ///         <item>an AuditOnly policy publishes one write-violation audit event per type and refuses nothing.</item>
 ///     </list>

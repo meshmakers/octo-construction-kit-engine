@@ -39,7 +39,7 @@ public sealed record RtImportCallerContext
     public string? WriteChannel { get; init; }
 
     /// <summary>
-    ///     The role names of the initiating caller (from its token). When set, the import applies the caller's
+    ///     The role names of the initiating caller (from its token). The import applies the caller's
     ///     data-permission write rules per CK type, as the repository write funnel does for a mutation (an association
     ///     edge is a write of its origin; a stored record of a derived type is judged by the stricter access): a type the caller
     ///     may not write is refused (message 4973); under an owned-only Write grant a stored entity must be owned by the

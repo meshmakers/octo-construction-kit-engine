@@ -199,6 +199,68 @@ public class OwnedOnlyOwnerValueTests : HiddenOrMissingWriteFixture
         Assert.NotEmpty(Writes());
     }
 
+    // ---- AB#10108: a stored record without a CK type (owner path cannot be resolved) ----
+
+    private const string WriteOwnReadAllRole = "NoteWriterOwnReadAll";
+
+    private static RtDataPolicyTable WriteOwnReadAllPolicies() =>
+        new(
+        [
+            new RtDataPolicyRule("read-all", new HashSet<string> { NoteType }, [RtDataAction.Read], false, false,
+                new HashSet<string> { WriteOwnReadAllRole }),
+            new RtDataPolicyRule("write-own", new HashSet<string> { NoteType }, [RtDataAction.Write], true, false,
+                new HashSet<string> { WriteOwnReadAllRole })
+        ]);
+
+    private RtEntity StoreUntypedNote(string owner)
+    {
+        var entity = StoreNote(owner);
+        entity.CkTypeId = null;
+        return entity;
+    }
+
+    [Fact]
+    public async Task Update_OfAStoredRecordWithoutCkType_UnderAnOwnedOnlyWriteGrant_IsRefusedWith4973_NoException()
+    {
+        // Before: the owner path lookup threw a PersistenceException; now a clear 4973 refusal, nothing written.
+        var subject = SubjectOf(WriteOwnReadAllRole);
+        var stored = StoreUntypedNote(subject);
+        var payload = new RtEntity(_noteTypeId, stored.RtId);
+        payload.SetAttributeRawValue("Settings", null);
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(Repository(WriteOwnReadAllPolicies()),
+            UserSession(WriteOwnReadAllRole), [Update(payload)]), stored.RtId);
+
+        Assert.True(answer.ExceptionType == nameof(RuntimeRepositoryException), $"Expected a refusal, got {answer}");
+        Assert.Contains("4973", answer.MessageNumbers.Split(',', StringSplitOptions.RemoveEmptyEntries));
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task Update_OfAStoredRecordWithoutCkType_UnderAnOwnedOnlyReadGrant_AnswersNotFound_NoException()
+    {
+        // The visibility check comes first: a record whose owner cannot be judged is not the caller's, so it is hidden.
+        var stored = StoreUntypedNote(Owner);
+        var payload = new RtEntity(_noteTypeId, stored.RtId);
+        payload.SetAttributeRawValue("Settings", null);
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(Repository(OwnerPolicies()), UserSession(OwnedRole),
+            [Update(payload)]), stored.RtId);
+
+        AssertNotFound(answer);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public void IsOwnedBy_StoredRecordWithoutCkType_AndADeclaredOwnerPath_IsNeverOwned()
+    {
+        var entity = new RtEntity(_noteTypeId, OctoObjectId.GenerateNewId()) { CkTypeId = null };
+        entity.SetAttributeRawValue("Name", Owner);
+
+        Assert.False(DataPermissionRules.IsOwnedBy(entity, A.Fake<ConstructionKit.Contracts.Services.ICkCacheService>(),
+            "tenant", "Name", RtSecurityContext.ForUser(Owner, [OwnedRole])));
+    }
+
     // ---- The predicate itself ----
 
     [Theory]

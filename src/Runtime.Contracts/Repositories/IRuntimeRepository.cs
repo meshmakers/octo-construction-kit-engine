@@ -54,6 +54,19 @@ public interface IRuntimeRepository
         where TEntity : RtEntity, new();
 
     /// <summary>
+    ///     Reads the stored documents of the given runtime ids raw, in one read: by id within the collection of the
+    ///     given CK type, whatever type a document is stored as and whatever its state (also an archived one), exactly as
+    ///     a bulk write replaces by id. No type, state or data-permission filter applies; ids without a document are
+    ///     left out. Meant for write checks that must see what a write would overwrite.
+    /// </summary>
+    /// <param name="session">The session object</param>
+    /// <param name="ckTypeId">Construction kit type id whose collection is read</param>
+    /// <param name="rtIds">Object ids of the runtime entities</param>
+    /// <returns>The stored documents found, in no particular order</returns>
+    Task<IReadOnlyList<RtEntity>> GetRawRtEntitiesByRtIdAsync(IOctoSession session, RtCkId<CkTypeId> ckTypeId,
+        IReadOnlyCollection<OctoObjectId> rtIds);
+
+    /// <summary>
     ///     Gets entities based on the query options.
     /// </summary>
     /// <param name="session">The session object</param>

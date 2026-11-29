@@ -123,6 +123,21 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     }
 
     /// <inheritdoc />
+    public virtual async Task<IReadOnlyList<RtEntity>> GetRawRtEntitiesByRtIdAsync(IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, IReadOnlyCollection<OctoObjectId> rtIds)
+    {
+        if (rtIds.Count == 0)
+        {
+            return [];
+        }
+
+        var ckTypeGraph = await GetCkTypeGraphAsync(ckTypeId).ConfigureAwait(false);
+        var rtCollection = RepositoryDataSource.GetRtCollection<RtEntity>(ckTypeGraph);
+
+        return await rtCollection.DocumentsAsync(session, rtIds).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
     public async Task<IResultSet<RtEntity>> GetRtEntitiesByIdAsync(IOctoSession session, RtCkId<CkTypeId> ckTypeId,
         IReadOnlyList<OctoObjectId> rtIds, RtEntityQueryOptions rtEntityQueryOptions,
         int? skip = null, int? take = null)

@@ -1,5 +1,6 @@
 using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
@@ -26,7 +27,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Exchange;
 ///     data-permission write rules (the import runs on a system session, so the repository funnel never sees the caller):
 ///     a type without a Write grant and a stored record of another owner under an owned-only grant are refused (4973), an
 ///     owner value that is not the caller is refused (10106); nothing is written or committed. Without roles (producers
-///     that do not pass them yet) the import is unchanged and logs a warning per protected type; the system path is never checked.
+///     or a queue message that do not pass them) the caller is judged as a caller without roles (fail closed, AB#10108) and a warning
+///     per protected type is logged; the system path is never checked.
 /// </summary>
 public class ImportRtModelCommandDataPolicyTests : IDisposable
 {
@@ -39,6 +41,15 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private const string ClosedType = "Test/Closed";
     private const string OpenNoteType = "Test/OpenNote";
     private const string ForeignNoteType = "Test/ForeignNote";
+
+    // AB#10108: collection roots with derived types.
+    private const string DocType = "Test/Doc"; // root, no policy; derived SubDoc, no policy
+    private const string SubDocType = "Test/SubDoc";
+    private const string OwnedBaseType = "Test/OwnedBase"; // root, owned-only; derived OwnedSub (inherits the policy)
+    private const string OwnedSubType = "Test/OwnedSub";
+    private const string PlainBaseType = "Test/PlainBase"; // root, no policy; derived LockedSub is Admin-only
+    private const string LockedSubType = "Test/LockedSub";
+    private static readonly RtCkId<CkAssociationRoleId> RelatedRole = new("Test/Related");
     private readonly List<string> _tempFiles = [];
 
     public void Dispose()
@@ -59,9 +70,9 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private static RtDataPolicyTable Policies() =>
         new(
         [
-            new RtDataPolicyRule("owned", new HashSet<string> { OwnedNoteType, CreatorNoteType },
+            new RtDataPolicyRule("owned", new HashSet<string> { OwnedNoteType, CreatorNoteType, OwnedBaseType },
                 [RtDataAction.Read, RtDataAction.Write], true, false, new HashSet<string> { OwnedRole }),
-            new RtDataPolicyRule("closed", new HashSet<string> { ClosedType },
+            new RtDataPolicyRule("closed", new HashSet<string> { ClosedType, LockedSubType },
                 [RtDataAction.Read, RtDataAction.Write], false, false, new HashSet<string> { "Admin" })
         ]);
 
@@ -79,7 +90,10 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             var graphs = new[]
             {
                 OwnedGraph(OwnedNoteType, "Name"), OwnedGraph(CreatorNoteType, null), OwnedGraph(ClosedType, null),
-                OwnedGraph(OpenNoteType, null), OwnedGraph(ForeignNoteType, "Name")
+                OwnedGraph(OpenNoteType, null), OwnedGraph(ForeignNoteType, "Name"),
+                RootGraph(DocType, SubDocType), SubGraph(SubDocType, DocType),
+                RootGraph(OwnedBaseType, OwnedSubType), SubGraph(OwnedSubType, OwnedBaseType),
+                RootGraph(PlainBaseType, LockedSubType), SubGraph(LockedSubType, PlainBaseType)
             };
             foreach (var graph in graphs)
             {
@@ -103,19 +117,27 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                     var ids = call.GetArgument<IReadOnlyList<OctoObjectId>>(2)!;
                     var type = call.GetArgument<RtCkId<CkTypeId>>(1)!;
                     var items = Stored.Where(e => ids.Contains(e.RtId) && e.RtState != RtState.Archived &&
-                                                  e.CkTypeId!.SemanticVersionedFullName == type.SemanticVersionedFullName)
+                                                  e.CkTypeId != null &&
+                                                  e.CkTypeId.SemanticVersionedFullName == type.SemanticVersionedFullName)
                         .ToList();
                     return Task.FromResult<IResultSet<RtEntity>>(new ResultSet<RtEntity>(items, items.Count, null,
                         null));
                 });
             // The raw read by id: within the collection root, whatever the stored type and state (as the persistence
             // reads a document by id), unlike the type- and state-filtered query above.
-            A.CallTo(() => Repository.GetRtEntityByRtIdAsync(A<IOctoSession>._, A<RtEntityId>._))
+            A.CallTo(() => Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                    A<IReadOnlyCollection<OctoObjectId>>._))
                 .ReturnsLazily(call =>
                 {
-                    var id = call.GetArgument<RtEntityId>(1)!;
-                    return Task.FromResult(Stored.FirstOrDefault(e => e.RtId == id.RtId));
+                    var ids = call.GetArgument<IReadOnlyCollection<OctoObjectId>>(2)!;
+                    return Task.FromResult<IReadOnlyList<RtEntity>>(Stored.Where(e => ids.Contains(e.RtId)).ToList());
                 });
+            A.CallTo(() => CkCache.GetRtCkAssociationRole(Tenant, RelatedRole)).Returns(new CkAssociationRoleGraph(
+                new CkId<CkAssociationRoleId>($"{Model}/Related"), "relatedFrom", "related", MultiplicitiesDto.N,
+                MultiplicitiesDto.N, [], new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), "test"));
+            A.CallTo(() => Repository.BulkRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtAssociation>>._,
+                    A<BulkOperationOptions>._))
+                .Invokes(call => WrittenEdges.AddRange(call.GetArgument<IEnumerable<RtAssociation>>(1)!));
             A.CallTo(() => Repository.BulkInsertRtEntitiesAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
                     A<BulkOperationOptions>._))
                 .Invokes(call => Written.AddRange(call.GetArgument<IEnumerable<RtEntity>>(1)!));
@@ -130,6 +152,18 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         public CapturingLogger Logger { get; } = new();
         public List<RtEntity> Stored { get; } = [];
         public List<RtEntity> Written { get; } = [];
+        public List<RtAssociation> WrittenEdges { get; } = [];
+
+        public void NoEdgeMayBeWrittenOrDeleted()
+        {
+            Assert.Empty(WrittenEdges);
+            A.CallTo(() => Repository.DeleteRtAssociationsByIdAsync(A<IOctoSession>._,
+                A<IEnumerable<OctoObjectId>>._)).MustNotHaveHappened();
+        }
+
+        public void NoStoredRecordWasRead() =>
+            A.CallTo(() => Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                A<IReadOnlyCollection<OctoObjectId>>._)).MustNotHaveHappened();
 
         public ImportRtModelCommand CreateCommand() =>
             new(Logger, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(), new RtImportOptions(), Resolver,
@@ -205,6 +239,41 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
             indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
             enableChangeStreamPreAndPostImages: false, ownerAttributePath: ownerAttributePath);
+    }
+
+    private static CkId<CkTypeId> CkOf(string rtId) => new(rtId.Replace("Test/", $"{Model}/"));
+
+    private static CkTypeGraph RootGraph(string rtId, params string[] derivedRtIds)
+    {
+        var name = NameAttr();
+        return new CkTypeGraph(CkOf(rtId), isAbstract: false, isFinal: false, isCollectionRoot: true, baseTypes: [],
+            derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null,
+            derivedTypes: derivedRtIds.Select(d => new CkGraphTypeInheritance(CkOf(d), CkOf(rtId), 0)).ToList(),
+            definedAttributes: [],
+            allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            enableChangeStreamPreAndPostImages: false, ownerAttributePath: "Name");
+    }
+
+    private static CkTypeGraph SubGraph(string rtId, string baseRtId)
+    {
+        var name = NameAttr();
+        return new CkTypeGraph(CkOf(rtId), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: [new CkGraphTypeInheritance(CkOf(rtId), CkOf(baseRtId), 0)],
+            derivedFromCkTypeId: CkOf(baseRtId), definingCollectionRootCkTypeId: CkOf(baseRtId), derivedTypes: [],
+            definedAttributes: [],
+            allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            enableChangeStreamPreAndPostImages: false, ownerAttributePath: "Name");
+    }
+
+    private static RtEntityTcDto WithEdge(RtEntityTcDto dto, OctoObjectId targetRtId, string targetType)
+    {
+        dto.Associations =
+        [
+            new RtAssociationTcDto { RoleId = RelatedRole, TargetRtId = targetRtId, TargetCkTypeId = Rt(targetType) }
+        ];
+        return dto;
     }
 
     private static RtEntityTcDto Dto(string ckType, string? name, OctoObjectId? rtId = null, string? createdBy = null)
@@ -354,18 +423,215 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     }
 
     [Fact]
-    public async Task CallerContextWithoutRoles_IsUnchanged_AndWarnsOncePerProtectedType()
+    public async Task CallerContextWithoutRoles_IntoProtectedTypes_IsRefused_FailClosed_AndWarnsOncePerProtectedType()
+    {
+        // AB#10108 abuse case 4: a producer or queue message without roles is judged as a caller without roles.
+        var h = new Harness();
+        h.YamlReturns(Dto(OwnedNoteType, Caller), Dto(OwnedNoteType, Caller), Dto(ClosedType, "x"));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Insert, WithoutRoles()));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        Assert.Equal(3, ex.Messages.Count);
+        h.NothingMayBeCommitted();
+        Assert.Equal(1, h.Warnings(OwnedNoteType));
+        Assert.Equal(1, h.Warnings(ClosedType));
+        Assert.True(h.Warnings("fail closed") >= 2);
+    }
+
+    [Fact]
+    public async Task CallerContextWithoutRoles_IntoTypeWithoutWritePolicy_IsWritten()
     {
         var h = new Harness();
-        h.YamlReturns(Dto(OwnedNoteType, OtherUser), Dto(OwnedNoteType, OtherUser), Dto(ClosedType, "x"));
+        h.YamlReturns(Dto(OpenNoteType, "x"));
 
         await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
             ImportStrategy.Insert, WithoutRoles());
 
-        Assert.Equal(3, h.Written.Count);
-        Assert.Equal(1, h.Warnings(OwnedNoteType));
-        Assert.Equal(1, h.Warnings(ClosedType));
-        Assert.True(h.Warnings(Caller) >= 2);
+        Assert.Single(h.Written);
+        Assert.Equal(0, h.Warnings("fail closed"));
+    }
+
+    // ---- AB#10108: association edges (an edge is a write of its origin) ----
+
+    [Fact]
+    public async Task OwnedOnlyCaller_EdgeFromAForeignRecord_IsRefused_NoEdgeWrittenOrDeleted()
+    {
+        // Abuse case 3: the file carries the foreign record only to hang an edge on it (owner value left as is).
+        var h = new Harness();
+        var foreignId = OctoObjectId.GenerateNewId();
+        var targetId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(foreignId, OtherUser);
+        h.StoreOwnedNote(targetId, Caller, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(OwnedNoteType, OtherUser, foreignId), targetId, OpenNoteType));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+        h.NoEdgeMayBeWrittenOrDeleted();
+    }
+
+    [Fact]
+    public async Task CallerWithoutWriteGrant_EdgeFromADeniedType_IsRefused_NoEdgeWrittenOrDeleted()
+    {
+        var h = new Harness();
+        var targetId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(targetId, Caller, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(ClosedType, "x"), targetId, OpenNoteType));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+        h.NoEdgeMayBeWrittenOrDeleted();
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_EdgeFromAnOwnRecord_IsWritten()
+    {
+        var h = new Harness();
+        var ownId = OctoObjectId.GenerateNewId();
+        var targetId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(ownId, Caller);
+        h.StoreOwnedNote(targetId, Caller, OpenNoteType);
+        h.YamlReturns(WithEdge(Dto(OwnedNoteType, Caller, ownId), targetId, OpenNoteType));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Single(h.Written);
+        var edge = Assert.Single(h.WrittenEdges);
+        Assert.Equal(ownId, edge.OriginRtId);
+        A.CallTo(() => h.Session.CommitTransactionAsync()).MustHaveHappenedOnceExactly();
+    }
+
+    [Theory]
+    [InlineData(ClosedType, null, false)] // Denied origin type
+    [InlineData(OwnedNoteType, OtherUser, false)] // foreign record under an owned-only grant
+    [InlineData(OwnedNoteType, null, false)] // owned-only origin without a stored record has no owner
+    [InlineData(OwnedNoteType, ForeignNoteType, false)] // origin stored as another type
+    [InlineData(OwnedNoteType, Caller, true)] // own record
+    public async Task Enforcer_EdgeWhoseOriginIsNotInTheBulk_IsJudgedAsAWriteOfTheOrigin(string originType,
+        string? storedOwnerOrType, bool allowed)
+    {
+        var h = new Harness();
+        var originId = OctoObjectId.GenerateNewId();
+        if (storedOwnerOrType == ForeignNoteType)
+        {
+            h.StoreOwnedNote(originId, Caller, ForeignNoteType);
+        }
+        else if (storedOwnerOrType != null)
+        {
+            h.StoreOwnedNote(originId, storedOwnerOrType, originType);
+        }
+
+        var enforcer = await ImportDataPolicyEnforcer.TryCreateAsync(h.Logger, h.CkCache, h.Resolver, null,
+            h.Repository, WithRoles(OwnedRole));
+        var edge = new RtAssociation
+        {
+            AssociationRoleId = RelatedRole, OriginRtId = originId, OriginCkTypeId = Rt(originType),
+            TargetRtId = OctoObjectId.GenerateNewId(), TargetCkTypeId = Rt(OpenNoteType)
+        };
+
+        var check = () => enforcer!.CheckAsync(h.Session, h.Repository, [], [edge]);
+
+        if (allowed)
+        {
+            await check();
+        }
+        else
+        {
+            var ex = await Assert.ThrowsAsync<ExchangeException>(check);
+            Assert.Equal(4973, ex.MessageNumber);
+        }
+    }
+
+    // ---- AB#10108: collection roots, derived types, batched reads ----
+
+    [Fact]
+    public async Task OwnedOnlyCaller_StoredDerivedRecordImportedUnderItsBaseType_IsAccepted()
+    {
+        var h = new Harness();
+        var ownId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(ownId, Caller, OwnedSubType);
+        h.YamlReturns(Dto(OwnedBaseType, Caller, ownId));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Single(h.Written);
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_StoredRecordWithoutCkTypeId_IsAccepted()
+    {
+        var h = new Harness();
+        var ownId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(ownId, Caller, OwnedBaseType);
+        h.Stored[0].CkTypeId = null;
+        h.YamlReturns(Dto(OwnedBaseType, Caller, ownId));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Single(h.Written);
+    }
+
+    [Fact]
+    public async Task Caller_CollectionHoldingOnlyTheImportedSubtree_CausesNoStoredRecordRead()
+    {
+        // Doc is a collection root whose only derived type is unprotected too: nothing to judge from the stored record.
+        var h = new Harness();
+        h.YamlReturns(Dto(DocType, "a"), Dto(DocType, "b"));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Equal(2, h.Written.Count);
+        h.NoStoredRecordWasRead();
+    }
+
+    [Fact]
+    public async Task Caller_StoredRecordOfAStricterDerivedType_ImportedUnderItsOpenBaseType_IsRefused()
+    {
+        // The stricter level of the imported and the stored derived type wins.
+        var h = new Harness();
+        var lockedId = OctoObjectId.GenerateNewId();
+        h.StoreOwnedNote(lockedId, OtherUser, LockedSubType);
+        h.YamlReturns(Dto(PlainBaseType, Caller, lockedId), Dto(PlainBaseType, Caller));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        Assert.Single(ex.Messages);
+        h.NothingMayBeCommitted();
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_StoredRecordsAreReadOncePerTypeAndBulk()
+    {
+        var h = new Harness();
+        var ids = Enumerable.Range(0, 5).Select(_ => OctoObjectId.GenerateNewId()).ToList();
+        foreach (var id in ids)
+        {
+            h.StoreOwnedNote(id, Caller);
+        }
+
+        h.YamlReturns(ids.Select(id => Dto(OwnedNoteType, Caller, id)).ToArray());
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Equal(5, h.Written.Count);
+        A.CallTo(() => h.Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+            A<IReadOnlyCollection<OctoObjectId>>._)).MustHaveHappenedOnceExactly();
+        A.CallTo(() => h.Repository.GetRtEntityByRtIdAsync(A<IOctoSession>._, A<RtEntityId>._))
+            .MustNotHaveHappened();
     }
 
     [Fact]

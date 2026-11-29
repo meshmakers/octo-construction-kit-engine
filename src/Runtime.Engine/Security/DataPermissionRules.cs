@@ -43,11 +43,17 @@ internal static class DataPermissionRules
     /// <summary>
     ///     Ownership predicate for owned-only grants (AB#4978): the owner is the value of the CK-declared
     ///     owner attribute path, or the stamped creator when the type declares none. Entities without an
-    ///     owner value are never owned (fail closed).
+    ///     owner value are never owned (fail closed). A stored entity without a CK type cannot be resolved along a declared
+    ///     owner attribute path, so it is never owned either (AB#10108; before, the path lookup threw).
     /// </summary>
     internal static bool IsOwnedBy(RtEntity entity, ICkCacheService ckCacheService, string tenantId,
         string? ownerAttributePath, RtSecurityContext securityContext)
     {
+        if (ownerAttributePath != null && entity.CkTypeId == null)
+        {
+            return false;
+        }
+
         var owner = ownerAttributePath == null
             ? entity.RtCreatedBy
             : entity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath) as string;
@@ -112,6 +118,17 @@ internal static class DataPermissionRules
 
         var owner = GetIncomingOwnerValue(payload, ownerAttributePath);
         return owner != null && owner == securityContext.SubjectId;
+    }
+
+    /// <summary>
+    ///     The refusal (message 4973) of a change to a stored entity that has no CK type under an owner-scoped grant on a
+    ///     type with a declared owner attribute: its owner cannot be judged, so it is never the caller's (AB#10108).
+    /// </summary>
+    internal static OperationMessage UntypedStoredEntityRefused(RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId)
+    {
+        return new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}", 4973,
+            $"Access denied: the stored entity '{ckTypeId.SemanticVersionedFullName}@{rtId}' has no CK type, so its " +
+            "owner cannot be judged; it cannot be changed under an owner-scoped data permission.");
     }
 
     internal static OperationMessage OwnerValueRefused(RtCkId<CkTypeId> ckTypeId, OctoObjectId? rtId,

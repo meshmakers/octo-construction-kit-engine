@@ -212,7 +212,9 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         return dto;
     }
 
-    private static readonly RtImportCallerContext User = RtImportCallerContext.UserInitiated("user-1");
+    // AB#10108: the caller holds the role the "rules" policy grants, so these tests see only the blueprint lock.
+    private static readonly RtImportCallerContext User =
+        RtImportCallerContext.UserInitiated("user-1", RtPrincipalKind.Interactive, ["Accountant"]);
 
     private const string Yamlct = ExchangeMimeTypes.MimeTypeYaml;
 
@@ -461,7 +463,7 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         var command = h.CreateCommand();
 
         await command.ImportAsCallerAsync(h.Repository, TempFile(), Yamlct, ImportStrategy.Upsert,
-            new RtImportCallerContext { SubjectId = "svc", EnforceBlueprintLock = false });
+            new RtImportCallerContext { SubjectId = "svc", EnforceBlueprintLock = false, Roles = ["Accountant"] });
 
         Assert.Equal("reapplied", Assert.Single(h.Written).GetAttributeValueOrDefault("Name"));
     }

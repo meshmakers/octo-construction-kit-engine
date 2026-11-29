@@ -531,6 +531,13 @@ internal static class DataPermissionWriteGuard
                 continue;
             }
 
+            if (ownerAttributePath != null && entity.CkTypeId == null)
+            {
+                // AB#10108: the owner path cannot be resolved without a stored type; refused with a clear reason.
+                operationResult.AddMessage(DataPermissionRules.UntypedStoredEntityRefused(ckTypeId, entity.RtId));
+                continue;
+            }
+
             // Rows without an owner value are not writable under an owned-only grant (fail closed).
             if (!DataPermissionRules.IsOwnedBy(entity, ckCacheService, runtimeRepository.TenantId,
                     ownerAttributePath, securityContext))

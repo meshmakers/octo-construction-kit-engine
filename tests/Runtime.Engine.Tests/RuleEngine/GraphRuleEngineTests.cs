@@ -602,7 +602,7 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
         SetupMultiplicity(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
             CurrentMultiplicity.Many);
-        SetupStoredEdgesOf(dataSource, origin, copies);
+        SetupStoredEdgesOf(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, copies);
 
         await engine.ValidateAsync(session, dataSource,
             [
@@ -614,6 +614,100 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         // The same message as for the delete of a single stored copy (cardinality violation on delete).
         Assert.True(operationResult.HasFatalErrors);
         Assert.Contains(operationResult.Messages, m => m.MessageNumber == 13);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOnTheManyValuedSideOfARole_MakesNoExtraRead()
+    {
+        // The inbound side of System/ParentChild is many-valued: a stored count of "Many" there is normal and must not
+        // cost the read of the stored edges.
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        SetupMultiplicity(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, copies);
+
+        await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.DoesNotContain(operationResult.Messages, m => m.MessageNumber == 13);
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
+            A<RtAssociationExtendedQueryOptions>._)).MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfPartOfTheStoredEdgesOfAToOneRole_IsNotRefused()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        var otherTarget = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target, otherTarget]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 1);
+        SetupMultiplicity(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
+            CurrentMultiplicity.Many);
+        // Stored: the edge to target and a second, different edge to otherTarget (inconsistent to-one data).
+        SetupStoredEdgesOf(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
+            [copies[0], CreateAssociation(origin, otherTarget, SystemCkIds.RtCkParentChildRoleId)]);
+
+        await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.DoesNotContain(operationResult.Messages, m => m.MessageNumber == 13);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfEveryStoredEdgeWithAReplacementCreate_IsNotRefused()
+    {
+        // Inconsistent to-one data: two different stored edges A and B. The batch deletes both and creates C, so one
+        // edge is left - valid, and not refused although every stored edge is deleted.
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var targetA = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        var targetB = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        var targetC = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, targetA, targetB, targetC]);
+        List<RtAssociation> stored =
+        [
+            CreateAssociation(origin, targetA, SystemCkIds.RtCkParentChildRoleId),
+            CreateAssociation(origin, targetB, SystemCkIds.RtCkParentChildRoleId)
+        ];
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtOriginTargetPair>>._,
+                A<RtAssociationBaseQueryOptions>._))
+            .Returns(stored);
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtOriginTargetPair>>._,
+                A<RtAssociationExtendedQueryOptions>._))
+            .Returns(stored);
+        SetupMultiplicity(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, stored);
+
+        var result = await engine.ValidateAsync(session, dataSource,
+            [EntityUpdateInfo<RtEntity>.CreateUpdate(origin.ToRtEntityId(), origin)],
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), targetA.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId),
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), targetB.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId),
+                AssociationUpdateInfo.CreateInsert(origin.ToRtEntityId(), targetC.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.DoesNotContain(operationResult.Messages, m => m.MessageNumber == 13);
+        Assert.Equal(2, result.RtAssociationsToDelete.Count);
+        Assert.Single(result.RtAssociationsToCreate);
     }
 
     [Fact]
@@ -763,7 +857,7 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
     }
 
     private static void SetupStoredEdgesOf(IRepositoryDataSource dataSource, RtEntity entity,
-        IReadOnlyList<RtAssociation> edges)
+        RtCkId<CkAssociationRoleId> roleId, GraphDirections direction, IReadOnlyList<RtAssociation> edges)
     {
         var resultSet = A.Fake<IResultSet<RtAssociation>>();
         A.CallTo(() => resultSet.Items).Returns(edges);
@@ -771,8 +865,10 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         IResultSet<RtAssociation>? outValue;
         A.CallTo(() => multipleOrigin.TryGetValue(entity.ToRtEntityId(), out outValue))
             .Returns(true).AssignsOutAndRefParameters(resultSet);
-        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
-                A<RtAssociationExtendedQueryOptions>._))
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._,
+                A<IEnumerable<RtEntityId>>.That.Matches(ids => ids.Contains(entity.ToRtEntityId())),
+                A<RtAssociationExtendedQueryOptions>.That.Matches(o =>
+                    o.Direction == direction && roleId.Equals(o.RoleId))))
             .Returns(multipleOrigin);
     }
 

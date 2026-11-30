@@ -80,8 +80,8 @@ stored document of the same association (origin, role, target) would keep a revo
   deduplication (`ITenantContext.DeduplicateRtAssociationsAsync`). `LocalDataSourceCollection` (dev-only local directory
   repository) has no such index.
 - A mandatory to-one role (multiplicity One) whose association is stored twice is guarded like one stored once: the
-  stored count says "Many", so the engine reads the stored edges of that role and refuses the delete (message 13,
-  cardinality violation on delete) when the batch deletes every copy without a replacement create.
+  stored count says "Many", so - when the batch creates no edge of that role - the engine reads the stored edges of
+  the role and refuses the delete (message 13, cardinality violation on delete) when the batch deletes all of them.
 
 ## Atomic update of one RecordArray item
 

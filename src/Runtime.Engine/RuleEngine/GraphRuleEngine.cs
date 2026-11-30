@@ -255,7 +255,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                     if (!isAnyOriginEntityBeingDeleted &&
                         multiplicity == MultiplicitiesDto.One &&
                         (currentMultiplicity == CurrentMultiplicity.One ||
-                         (currentMultiplicity == CurrentMultiplicity.Many &&
+                         (currentMultiplicity == CurrentMultiplicity.Many && createCount == 0 &&
                           await DeletesEveryStoredCopyAsync(session, repositoryDataSource, targetEntity.Key,
                               associationUpdateInfosByRoleId.Key, GraphDirections.Inbound, graphRuleEngineResult)
                               .ConfigureAwait(false))))
@@ -381,7 +381,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                     if (!isOriginEntityBeingDeleted &&
                         multiplicity == MultiplicitiesDto.One &&
                         (currentMultiplicity == CurrentMultiplicity.One ||
-                         (currentMultiplicity == CurrentMultiplicity.Many &&
+                         (currentMultiplicity == CurrentMultiplicity.Many && createCount == 0 &&
                           await DeletesEveryStoredCopyAsync(session, repositoryDataSource, originEntity.Key,
                               associationUpdateInfosByRoleId.Key, GraphDirections.Outbound, graphRuleEngineResult)
                               .ConfigureAwait(false))))
@@ -420,7 +420,8 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
     ///     Whether the batch deletes every stored document of a mandatory to-one role of <paramref name="entity" />.
     ///     The stored multiplicity counts documents, so an association stored twice counts as "Many"; deleting all its
     ///     copies must be refused like deleting a single stored one. Only asked for a to-one role whose stored count is
-    ///     "Many" (data that is already inconsistent), so the extra read stays off the normal write path.
+    ///     "Many" (data that is already inconsistent) and whose batch creates no replacement, so the extra read stays off
+    ///     the normal write path.
     /// </summary>
     private static async Task<bool> DeletesEveryStoredCopyAsync(IOctoSession session,
         IRepositoryDataSource repositoryDataSource, RtEntityId entity, RtCkId<CkAssociationRoleId> roleId,

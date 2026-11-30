@@ -37,13 +37,24 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var graphValidationResult = new GraphRuleEngineResult();
 
         var validatedAssociationUpdateInfoList = new List<AssociationUpdateInfo>();
+        // A batch that names the same create or delete twice is applied once: a create stores one copy, and the
+        // cardinality checks count it once.
+        var seenUpdates =
+            new HashSet<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId> RoleId,
+                AssociationModOptionsDto ModOption)>();
         foreach (var associationUpdateInfo in associationUpdateInfoList)
         {
             var associationRole =
                 ckCache.GetRtCkAssociationRole(repositoryDataSource.TenantId, associationUpdateInfo.RoleId);
+            var roleId = associationRole.CkRoleId.ToRtCkId();
+            if (!seenUpdates.Add((associationUpdateInfo.Origin, associationUpdateInfo.Target, roleId,
+                    associationUpdateInfo.ModOption)))
+            {
+                continue;
+            }
 
             validatedAssociationUpdateInfoList.Add(new AssociationUpdateInfo(associationUpdateInfo.Origin,
-                associationUpdateInfo.Target, associationRole.CkRoleId.ToRtCkId(), associationUpdateInfo.ModOption));
+                associationUpdateInfo.Target, roleId, associationUpdateInfo.ModOption));
         }
 
         // Validate if the associations are valid to be added/deleted based on the current database content
@@ -417,25 +428,34 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var foundAssociations = await repositoryDataSource.GetRtAssociationsAsync(session, pairs,
             RtAssociationBaseQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
 
-        // Build lookup for matching results back to requests
-        var foundLookup = new Dictionary<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId>? RoleId), RtAssociation>();
+        // Build lookup for matching results back to requests. An association can be stored more than once (written
+        // before the store enforced uniqueness): a delete removes every stored copy, otherwise the remaining copy
+        // keeps a revoked role or permission effective.
+        var foundLookup = new Dictionary<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId>? RoleId),
+            List<RtAssociation>>();
         foreach (var a in foundAssociations)
         {
             var key = (new RtEntityId(a.OriginCkTypeId, a.OriginRtId),
                 new RtEntityId(a.TargetCkTypeId, a.TargetRtId),
                 a.AssociationRoleId);
-            if (!foundLookup.ContainsKey(key))
+            if (!foundLookup.TryGetValue(key, out var copies))
             {
-                foundLookup[key] = a;
+                copies = [];
+                foundLookup[key] = copies;
             }
+
+            copies.Add(a);
         }
 
+        // Each stored copy is deleted once, also when two requests resolve to it.
+        var scheduled = new HashSet<OctoObjectId>();
         foreach (var d in deleteList)
         {
             var key = (d.Origin, d.Target, d.RoleId);
-            if (foundLookup.TryGetValue(key, out var rtAssociation))
+            if (foundLookup.TryGetValue(key, out var rtAssociations))
             {
-                graphRuleEngineResult.RtAssociationsToDelete.Add(rtAssociation);
+                graphRuleEngineResult.RtAssociationsToDelete.AddRange(
+                    rtAssociations.Where(a => scheduled.Add(a.AssociationId)));
             }
             else
             {
@@ -462,9 +482,11 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var rtAssociation = await repositoryDataSource.GetRtAssociationsAsync(session,
             rtOriginTargetPairs, RtAssociationExtendedQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
 
-        var rtAssociationDictionary = rtAssociation.ToDictionary(x => new RtOriginTargetPair(
+        // A set, not a dictionary: an association stored more than once must answer AssociationAlreadyExists,
+        // not fail with a duplicate key of the lookup.
+        var storedPairs = rtAssociation.Select(x => new RtOriginTargetPair(
             new RtEntityId(x.OriginCkTypeId, x.OriginRtId),
-            new RtEntityId(x.TargetCkTypeId, x.TargetRtId), x.AssociationRoleId!));
+            new RtEntityId(x.TargetCkTypeId, x.TargetRtId), x.AssociationRoleId!)).ToHashSet();
 
         foreach (var associationUpdateInfo in createAssociations)
         {
@@ -473,7 +495,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 new RtEntityId(associationUpdateInfo.Target.CkTypeId, associationUpdateInfo.Target.RtId),
                 associationUpdateInfo.RoleId);
 
-            if (rtAssociationDictionary.ContainsKey(rtOriginTargetPair))
+            if (storedPairs.Contains(rtOriginTargetPair))
             {
                 operationResult.AddMessage(MessageCodes.AssociationAlreadyExists(
                     originFileResolver.Resolve(repositoryDataSource.TenantId),

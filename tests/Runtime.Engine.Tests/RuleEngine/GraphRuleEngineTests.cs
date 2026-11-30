@@ -566,6 +566,91 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
 
     #endregion
 
+    #region Duplicated Association Tests
+
+    // Invariant: a revoked association has no remaining copy. An association stored more than once (written before
+    // the store enforced uniqueness) is deleted completely and a create of it is refused with AssociationAlreadyExists.
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfAnAssociationStoredTwice_DeletesBothCopies()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+
+        var result = await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.False(operationResult.HasErrors || operationResult.HasFatalErrors, operationResult.GetMessages());
+        Assert.Equal(copies.Select(c => c.AssociationId).Order(),
+            result.RtAssociationsToDelete.Select(a => a.AssociationId).Order());
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteNamedTwiceOfAnAssociationStoredThreeTimes_DeletesEachCopyOnce()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 3);
+        var delete = AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+            SystemCkIds.RtCkParentChildRoleId);
+
+        var result = await engine.ValidateAsync(session, dataSource, [delete, delete], originFileResolver,
+            operationResult);
+
+        Assert.False(operationResult.HasErrors || operationResult.HasFatalErrors, operationResult.GetMessages());
+        Assert.Equal(copies.Select(c => c.AssociationId).Order(),
+            result.RtAssociationsToDelete.Select(a => a.AssociationId).Order());
+    }
+
+    [Fact]
+    public async Task ValidateAsync_CreateOfAnAssociationStoredTwice_AnswersAssociationAlreadyExists()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+
+        var result = await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateInsert(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.Empty(result.RtAssociationsToCreate);
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 16);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_CreateNamedTwiceInOneBatch_CreatesOneAssociation()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        SetupEmptyAssociations(dataSource);
+        var create = AssociationUpdateInfo.CreateInsert(origin.ToRtEntityId(), target.ToRtEntityId(),
+            SystemCkIds.RtCkParentChildRoleId);
+
+        var result = await engine.ValidateAsync(session, dataSource, [create, create], originFileResolver,
+            operationResult);
+
+        Assert.Single(result.RtAssociationsToCreate);
+        Assert.False(operationResult.HasErrors || operationResult.HasFatalErrors, operationResult.GetMessages());
+    }
+
+    #endregion
+
     #region Helper Methods
 
     private (GraphRuleEngine engine, IOctoSession session, IRepositoryDataSource dataSource,
@@ -638,6 +723,19 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
             });
         A.CallTo(() => dataSource.GetRtCollection<RtEntity>(A<CkTypeGraph>._))
             .Returns(collection);
+    }
+
+    private static IReadOnlyList<RtAssociation> SetupStoredCopies(IRepositoryDataSource dataSource,
+        RtEntity origin, RtEntity target, RtCkId<CkAssociationRoleId> roleId, int count)
+    {
+        var copies = Enumerable.Range(0, count).Select(_ => CreateAssociation(origin, target, roleId)).ToList();
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtOriginTargetPair>>._,
+                A<RtAssociationBaseQueryOptions>._))
+            .Returns(copies);
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtOriginTargetPair>>._,
+                A<RtAssociationExtendedQueryOptions>._))
+            .Returns(copies);
+        return copies;
     }
 
     private static void SetupEmptyAssociations(IRepositoryDataSource dataSource)

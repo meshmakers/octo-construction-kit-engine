@@ -45,6 +45,14 @@ internal class DataSecurityFilterFactory(
             }
         }
 
+        // The classification denies reads of the document audit trail in a tenant with an enforced rule; no rule has to
+        // target the type, so the filter names it here.
+        if (RtDataAccessEvaluator.HasEnforcedRule(table))
+        {
+            enforcedConcrete.UnionWith(ExpandToConcreteTypeIds(tenantId,
+                DocumentAuditTrail.CkTypeId.SemanticVersionedFullName));
+        }
+
         var allowed = new HashSet<string>(StringComparer.Ordinal);
         var ownedOnly = new HashSet<string>(StringComparer.Ordinal);
         foreach (var concrete in enforcedConcrete)
@@ -61,20 +69,6 @@ internal class DataSecurityFilterFactory(
                 case RtDataAccessLevel.OwnedOnly:
                     ownedOnly.Add(concrete);
                     break;
-            }
-        }
-
-        // Entries of the document audit trail name documents a policy may hide, and the filter cannot judge the document
-        // of an entry. In a tenant that protects any type no caller reads entries directly, whatever the policies grant on
-        // the entry type; the trail of a document is read with a system session after its read permission was checked.
-        if (enforcedConcrete.Count > 0)
-        {
-            foreach (var concrete in ExpandToConcreteTypeIds(tenantId,
-                         DocumentAuditTrail.CkTypeId.SemanticVersionedFullName))
-            {
-                enforcedConcrete.Add(concrete);
-                allowed.Remove(concrete);
-                ownedOnly.Remove(concrete);
             }
         }
 

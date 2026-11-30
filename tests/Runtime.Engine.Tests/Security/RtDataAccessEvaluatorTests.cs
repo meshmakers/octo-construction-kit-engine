@@ -12,6 +12,35 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 /// </summary>
 public class RtDataAccessEvaluatorTests
 {
+    private const string AuditEntryType = "System/DocumentAuditEntry";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AuditTrail_WithAnEnforcedRule_IsNotReadable_AlsoWithAGrantOnTheTypeOrItsBase(bool ownedOnly)
+    {
+        var table = new RtDataPolicyTable(
+        [
+            new RtDataPolicyRule("all", new HashSet<string> { "System/Entity", AuditEntryType }, [RtDataAction.Read],
+                ownedOnly, AuditOnly: false, new HashSet<string> { "AccountingManagement" })
+        ]);
+
+        Assert.Equal(RtDataAccessLevel.Denied, RtDataAccessEvaluator.Classify(table, [AuditEntryType, "System/Entity"],
+            RtDataAction.Read, Management, includeAuditOnlyPolicies: false));
+        // a rule on another type is enough
+        Assert.Equal(RtDataAccessLevel.Denied, RtDataAccessEvaluator.Classify(AccountingTable(), [AuditEntryType],
+            RtDataAction.Read, Management, includeAuditOnlyPolicies: false));
+    }
+
+    [Fact]
+    public void AuditTrail_WithoutAnEnforcedRule_OrForSystem_StaysOpen()
+    {
+        Assert.Equal(RtDataAccessLevel.Open, RtDataAccessEvaluator.Classify(AccountingTable(auditOnly: true),
+            [AuditEntryType], RtDataAction.Read, Outsider, includeAuditOnlyPolicies: false));
+        Assert.Equal(RtDataAccessLevel.Open, RtDataAccessEvaluator.Classify(AccountingTable(), [AuditEntryType],
+            RtDataAction.Read, RtSecurityContext.System, includeAuditOnlyPolicies: false));
+    }
+
     private const string DocType = "Meshmakers.Accounting/UploadedDocument";
     private const string OpenType = "Meshmakers.Accounting/BankTransaction";
 

@@ -36,8 +36,22 @@ internal static class DataPermissionRules
             RtDataAccessEvaluator.Classify(policyTable, selfAndBase, RtDataAction.Write, securityContext, true),
             RtDataAccessEvaluator.Classify(policyTable, selfAndBase, RtDataAction.Delete, securityContext, true),
             RtDataAccessEvaluator.ClassifyBlueprintLockProtection(policyTable, selfAndBase, securityContext),
-            RtDataAccessEvaluator.Classify(policyTable, selfAndBase, RtDataAction.Read, securityContext, false),
-            RtDataAccessEvaluator.Classify(policyTable, selfAndBase, RtDataAction.Read, securityContext, true));
+            ClassifyReadForWrite(selfAndBase, policyTable, securityContext, false),
+            ClassifyReadForWrite(selfAndBase, policyTable, securityContext, true));
+    }
+
+    /// <summary>
+    ///     Read visibility as the write guard sees it. Entries of the document audit trail stay visible to it: the
+    ///     append-only lock refuses every write of one by its type alone, without reading the entry, so its answer tells
+    ///     nothing about a stored entry.
+    /// </summary>
+    private static RtDataAccessLevel ClassifyReadForWrite(IReadOnlyCollection<string> selfAndBase,
+        RtDataPolicyTable policyTable, RtSecurityContext securityContext, bool includeAuditOnlyPolicies)
+    {
+        return RtDataAccessEvaluator.IsAuditTrail(selfAndBase)
+            ? RtDataAccessLevel.Open
+            : RtDataAccessEvaluator.Classify(policyTable, selfAndBase, RtDataAction.Read, securityContext,
+                includeAuditOnlyPolicies);
     }
 
     /// <summary>

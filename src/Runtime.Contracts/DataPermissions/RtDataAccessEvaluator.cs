@@ -1,3 +1,5 @@
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+
 namespace Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 
 /// <summary>
@@ -5,7 +7,9 @@ namespace Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 ///     Semantics: a type is protected as soon as any considered rule targets it (directly or via a
 ///     base type the caller includes in <c>selfAndBaseCkTypeIds</c>); grants are additive; a
 ///     full-scope grant beats an owned-only grant; no matching grant on a protected type is denied.
-///     System contexts always classify as <see cref="RtDataAccessLevel.Open" />.
+///     System contexts always classify as <see cref="RtDataAccessLevel.Open" />. Reads of the document audit trail
+///     (<c>System/DocumentAuditEntry</c>) are denied as soon as an enforced rule exists, whatever is granted on the
+///     type: an entry names a document a rule may hide, and a type-level answer cannot judge that document.
 /// </summary>
 public static class RtDataAccessEvaluator
 {
@@ -30,6 +34,11 @@ public static class RtDataAccessEvaluator
         if (securityContext.IsSystem || !table.HasRules)
         {
             return RtDataAccessLevel.Open;
+        }
+
+        if (action == RtDataAction.Read && IsAuditTrail(selfAndBaseCkTypeIds) && HasEnforcedRule(table))
+        {
+            return RtDataAccessLevel.Denied;
         }
 
         var protectedByAny = false;
@@ -88,6 +97,13 @@ public static class RtDataAccessEvaluator
 
         return RtDataAccessLevel.Denied;
     }
+
+    /// <summary>Whether the type ids name the document audit trail (<c>System/DocumentAuditEntry</c>).</summary>
+    internal static bool IsAuditTrail(IReadOnlyCollection<string> selfAndBaseCkTypeIds) =>
+        selfAndBaseCkTypeIds.Contains(DocumentAuditTrail.CkTypeId.SemanticVersionedFullName);
+
+    /// <summary>Whether any rule of the table is enforced (not AuditOnly).</summary>
+    internal static bool HasEnforcedRule(RtDataPolicyTable table) => table.Rules.Any(r => !r.AuditOnly);
 
     /// <summary>
     ///     Classifies the blueprint-lock restriction (AB#6384) for a CK type. Pure, O(rules) and only when at

@@ -140,6 +140,20 @@ public class RtDataPermissionEvaluatorTests
             enableChangeStreamPreAndPostImages: false);
     }
 
+    [Theory]
+    [InlineData(RtDataAction.Read)]
+    [InlineData(RtDataAction.Write)]
+    [InlineData(RtDataAction.Delete)]
+    public async Task AnEntryOfTheDocumentAuditTrail_IsNotVisible_WithAnEnforcedPolicy(RtDataAction action)
+    {
+        var harness = new Harness(Table());
+        var entry = harness.Add("System/DocumentAuditEntry", "user-m");
+
+        Assert.Equal(RtDataPermissionDecision.NotVisible, (await harness.EvalAsync(Manager, entry, action)).Decision);
+        Assert.Equal(RtDataPermissionDecision.Allowed,
+            (await harness.EvalAsync(RtSecurityContext.System, entry, action)).Decision);
+    }
+
     private const RtDataPermissionDecision Ok = RtDataPermissionDecision.Allowed;
     private const RtDataPermissionDecision Hidden = RtDataPermissionDecision.NotVisible;
     private const RtDataPermissionDecision Refused = RtDataPermissionDecision.NotPermitted;

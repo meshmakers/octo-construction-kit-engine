@@ -1,5 +1,7 @@
 using FakeItEasy;
 
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
@@ -27,13 +29,17 @@ public class DataSecurityFilterFactoryTests
         new("rule", new HashSet<string> { target }, [RtDataAction.Read], ownedOnly, auditOnly,
             new HashSet<string> { "Reader" });
 
-    private static Task<RtDataSecurityQueryFilter?> CreateAsync(RtSecurityContext caller, params RtDataPolicyRule[] rules)
+    private static Task<RtDataSecurityQueryFilter?> CreateAsync(RtSecurityContext caller, params RtDataPolicyRule[] rules) =>
+        CreateAsync(A.Fake<ICkCacheService>(), caller, rules);
+
+    private static Task<RtDataSecurityQueryFilter?> CreateAsync(ICkCacheService ckCache, RtSecurityContext caller,
+        params RtDataPolicyRule[] rules)
     {
         var repository = A.Fake<IRuntimeRepository>();
         A.CallTo(() => repository.TenantId).Returns(Tenant);
         var resolver = A.Fake<IDataPermissionResolver>();
         A.CallTo(() => resolver.GetPolicyTableAsync(repository)).Returns(Task.FromResult(new RtDataPolicyTable(rules)));
-        return new DataSecurityFilterFactory(resolver, A.Fake<ICkCacheService>()).CreateAsync(repository, caller);
+        return new DataSecurityFilterFactory(resolver, ckCache).CreateAsync(repository, caller);
     }
 
     private static void AssertNoAuditEntries(RtDataSecurityQueryFilter? filter)
@@ -61,6 +67,45 @@ public class DataSecurityFilterFactoryTests
     {
         AssertNoAuditEntries(await CreateAsync(Reader, Rule(DocType), Rule(AuditEntryType, ownedOnly)));
     }
+
+    [Fact]
+    public async Task AGrantThroughABaseType_DoesNotOpenIt()
+    {
+        var entity = Graph("System-2.9.0/Entity-1", null, "System-2.9.0/DocumentAuditEntry-1");
+        var entry = Graph("System-2.9.0/DocumentAuditEntry-1", "System-2.9.0/Entity-1");
+        var ckCache = A.Fake<ICkCacheService>();
+        Register(ckCache, "System/Entity", entity);
+        Register(ckCache, AuditEntryType, entry);
+
+        AssertNoAuditEntries(await CreateAsync(ckCache, Reader, Rule("System/Entity")));
+    }
+
+    [Fact]
+    public void TheWriteGuard_KeepsEntriesVisible_SoTheAppendOnlyLockAnswers()
+    {
+        var access = DataPermissionRules.ClassifyType([AuditEntryType], new RtDataPolicyTable([Rule(DocType)]), Outsider);
+
+        Assert.Equal(RtDataAccessLevel.Open, access.EnforcedRead);
+    }
+
+    private static void Register(ICkCacheService ckCache, string rtId, CkTypeGraph graph)
+    {
+        CkTypeGraph? found = graph;
+        A.CallTo(() => ckCache.TryGetRtCkType(Tenant, new RtCkId<CkTypeId>(rtId), out found)).Returns(true)
+            .AssignsOutAndRefParameters(graph);
+        A.CallTo(() => ckCache.TryGetCkType(Tenant, graph.CkTypeId, out found)).Returns(true)
+            .AssignsOutAndRefParameters(graph);
+    }
+
+    private static CkTypeGraph Graph(string id, string? baseId, params string[] derived) =>
+        new(new CkId<CkTypeId>(id), isAbstract: false, isFinal: false, isCollectionRoot: false, baseTypes: [],
+            derivedFromCkTypeId: baseId == null ? null : new CkId<CkTypeId>(baseId), definingCollectionRootCkTypeId: null,
+            derivedTypes: derived.Select(d =>
+                new CkGraphTypeInheritance(new CkId<CkTypeId>(d), new CkId<CkTypeId>(id), 0)).ToList(),
+            definedAttributes: [],
+            allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), indexes: [],
+            associations: new CkGraphDirectedAssociations([]), description: "test",
+            enableChangeStreamPreAndPostImages: false);
 
     [Fact]
     public async Task ASystemSession_IsNotFiltered()

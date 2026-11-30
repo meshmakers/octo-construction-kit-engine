@@ -74,6 +74,18 @@ public static class CkEngineVersion
     /// </summary>
     public const string WriteAccessMinEngineVersion = "3.5.71";
 
+    /// <summary>
+    ///     The lowest engine version that enforces a multi-valued owner attribute (AB#9436): an <c>ownerAttributePath</c>
+    ///     whose terminal attribute is a StringArray. An older engine compares the owner value as a single string, so it
+    ///     would refuse every owner of such a record and, worse, would not apply the owner-set rule of owned-only writers
+    ///     (fail-open on the owner list). A model that declares such an owner path on any type carries this value as
+    ///     <c>minEngineVersion</c> and older engines refuse it with message 126. Models with String owner paths keep their
+    ///     other minimum and compile byte-identically. <b>Must equal the number of the release that first ships the
+    ///     rule</b> (the next patch after the last <c>r3.5.x</c> tag at merge time); raise it before merging when a release
+    ///     was cut in between.
+    /// </summary>
+    public const string MultiValuedOwnerMinEngineVersion = "3.5.88";
+
     private static readonly Version? RunningVersion = ReadRunningVersion(typeof(CkEngineVersion).Assembly);
 
     // Test seam (AB#6274): never set outside tests, so production always reads RunningVersion.

@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **Records with several owners: StringArray owner attributes (AB#9436).** `ownerAttributePath` may now end in a
+  StringArray attribute (an owner set); an owned-only grant reaches the record when the caller is in the list. New public
+  predicate `RtDataOwnership` (`Runtime.Contracts.DataPermissions`: `IsOwnedBy`, `ToOwnerSet`) and
+  `RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued`; `CkOwnerAttributePath` (`ConstructionKit.Contracts`)
+  resolves the terminal attribute. Under an owned-only Write grant the list cannot be changed (message 10106): an insert
+  lists exactly the caller, an update or replace keeps the stored set; the caller RT import applies the same rule. A
+  model that declares such an owner path carries `minEngineVersion` 3.5.88 (`CkEngineVersion.MultiValuedOwnerMinEngineVersion`,
+  raise before merging when a release was cut in between). String owner attributes are unchanged. The list is
+  maintained by CK method handlers with service rights; the engine does not derive it from associations. Docs:
+  `docs/data-permissions.md` "Owner sets". Tests: `OwnedOnlyOwnerSetTests`, `ImportRtModelCommandDataPolicyTests`,
+  `InheritanceResolverOwnerAttributeTests`.
+
 - **Runtime reads can name their caller (AB#9824).** New ambient scope `RuntimeReadScope`
   (`Runtime.Contracts.Repositories`, `AsyncLocal`): `BeginExecution(RuntimeReadExecution)` describes one execution
   (tenant, pipeline, data flow, execution id), `BeginNode(nodeType, nodePath)` the node inside it, `Suppress()` marks

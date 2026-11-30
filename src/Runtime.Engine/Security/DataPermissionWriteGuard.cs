@@ -70,6 +70,7 @@ internal static class DataPermissionWriteGuard
             var ownershipCheckIds = new List<OctoObjectId>();
             var ownerAttributePathResolved = false;
             string? ownerAttributePath = null;
+            var ownerSet = false;
 
             foreach (var item in typeGroup)
             {
@@ -96,14 +97,39 @@ internal static class DataPermissionWriteGuard
                             {
                                 ownerAttributePath = RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(
                                     ckCacheService, tenantId, typeGroup.Key);
+                                ownerSet = ownerAttributePath != null &&
+                                           RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued(ckCacheService,
+                                               tenantId, typeGroup.Key);
                                 ownerAttributePathResolved = true;
                             }
 
-                            if (!DataPermissionRules.IncomingOwnerIsCaller(item.ModOption, item.RtEntity,
-                                    ownerAttributePath, securityContext))
+                            bool allowed;
+                            if (ownerSet)
+                            {
+                                // AB#9436: an owner set may not change; an update or replace compares with the stored
+                                // set (the raw document, as the ownership check reads it).
+                                var stored = item.ModOption != EntityModOptions.Insert && item.RtId != null &&
+                                             DataPermissionRules.ChangeCarriesOwner(item.ModOption, item.RtEntity,
+                                                 ownerAttributePath!)
+                                    ? await storedEntities.GetAsync(typeGroup.Key, item.RtId.Value)
+                                        .ConfigureAwait(false)
+                                    : null;
+                                allowed = DataPermissionRules.IncomingOwnerSetIsAllowed(item.ModOption, item.RtEntity,
+                                    ownerAttributePath!,
+                                    DataPermissionRules.GetStoredOwnerSet(stored, ckCacheService, tenantId,
+                                        ownerAttributePath!),
+                                    securityContext);
+                            }
+                            else
+                            {
+                                allowed = DataPermissionRules.IncomingOwnerIsCaller(item.ModOption, item.RtEntity,
+                                    ownerAttributePath, securityContext);
+                            }
+
+                            if (!allowed)
                             {
                                 operationResult.AddMessage(DataPermissionRules.OwnerValueRefused(typeGroup.Key,
-                                    item.RtId ?? item.RtEntity?.RtId, ownerAttributePath!));
+                                    item.RtId ?? item.RtEntity?.RtId, ownerAttributePath!, ownerSet));
                             }
                         }
 

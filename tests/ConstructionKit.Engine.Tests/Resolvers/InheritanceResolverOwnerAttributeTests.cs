@@ -196,4 +196,56 @@ public class InheritanceResolverOwnerAttributeTests
         var message = Assert.Single(operationResult.Messages);
         Assert.Contains("Demo1", message.MessageText);
     }
+
+    // ---- AB#9436: multi-valued owner attribute (owner set) ----
+
+    private static CkCompiledModelRoot WithArrayOwner(AttributeValueTypesDto valueType)
+    {
+        var sampleModel = sampleData.sample1.Builder.Build();
+        sampleModel.Attributes!.Add(new() { AttributeId = "OwnerList", ValueType = valueType });
+        sampleModel.Types!.Single(t => t.TypeId.Name == "Demo1").Attributes!.Add(
+            new() { CkAttributeId = "sample1/OwnerList", AttributeName = "OwnerUserIds" });
+        sampleModel.Types!.Single(t => t.TypeId.Name == "Demo1").OwnerAttributePath = "OwnerUserIds";
+        return sampleModel;
+    }
+
+    [Fact]
+    public void OwnerAttribute_StringArrayTerminal_OK_AndInheritedAsAnOwnerSet()
+    {
+        OperationResult operationResult = new();
+        var modelGraph = Resolve(WithArrayOwner(AttributeValueTypesDto.StringArray), operationResult);
+
+        Assert.Empty(operationResult.Messages);
+        var demo3 = modelGraph.Types["sample1/Demo3"];
+        Assert.Equal("OwnerUserIds", demo3.OwnerAttributePath);
+        Assert.True(Contracts.DependencyGraph.CkOwnerAttributePath.IsMultiValued(demo3, "OwnerUserIds",
+            id => modelGraph.Records.TryGetValue(id, out var r) ? r : null));
+        Assert.True(Resolvers.Catalog.CatalogModelResolver.DeclaresMultiValuedOwner(
+            modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));
+    }
+
+    [Fact]
+    public void OwnerAttribute_StringTerminal_IsNoOwnerSet_AndRaisesNoEngineMinimum()
+    {
+        var sampleModel = sampleData.sample1.Builder.Build();
+        sampleModel.Types!.Single(t => t.TypeId.Name == "Demo1").OwnerAttributePath = "A";
+
+        OperationResult operationResult = new();
+        var modelGraph = Resolve(sampleModel, operationResult);
+
+        Assert.Empty(operationResult.Messages);
+        Assert.False(Resolvers.Catalog.CatalogModelResolver.DeclaresMultiValuedOwner(
+            modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));
+    }
+
+    [Fact]
+    public void OwnerAttribute_IntArrayTerminal_CompilerErrorMessage()
+    {
+        OperationResult operationResult = new();
+        Resolve(WithArrayOwner(AttributeValueTypesDto.IntArray), operationResult);
+
+        var message = Assert.Single(operationResult.Messages);
+        Assert.Equal(69, message.MessageNumber);
+        Assert.Contains("String or StringArray", message.MessageText);
+    }
 }

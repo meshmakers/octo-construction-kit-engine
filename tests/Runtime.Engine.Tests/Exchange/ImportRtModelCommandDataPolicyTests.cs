@@ -37,6 +37,7 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private const string OtherUser = "someone-else";
     private const string OwnedRole = "NoteOwner";
     private const string OwnedNoteType = "Test/OwnedNote";
+    private const string SharedNoteType = "Test/SharedNote"; // AB#9436: owner set (StringArray "Owners")
     private const string CreatorNoteType = "Test/CreatorNote";
     private const string ClosedType = "Test/Closed";
     private const string OpenNoteType = "Test/OpenNote";
@@ -74,7 +75,7 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private static RtDataPolicyTable Policies() =>
         new(
         [
-            new RtDataPolicyRule("owned", new HashSet<string> { OwnedNoteType, CreatorNoteType, OwnedBaseType },
+            new RtDataPolicyRule("owned", new HashSet<string> { OwnedNoteType, CreatorNoteType, OwnedBaseType, SharedNoteType },
                 [RtDataAction.Read, RtDataAction.Write], true, false, new HashSet<string> { OwnedRole }),
             new RtDataPolicyRule("closed", new HashSet<string> { ClosedType, LockedSubType },
                 [RtDataAction.Read, RtDataAction.Write], false, false, new HashSet<string> { "Admin" })
@@ -98,7 +99,8 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
                 OwnedGraph(OpenNoteType, null), OwnedGraph(ForeignNoteType, "Name"),
                 RootGraph(DocType, SubDocType), SubGraph(SubDocType, DocType),
                 RootGraph(OwnedBaseType, OwnedSubType), SubGraph(OwnedSubType, OwnedBaseType),
-                RootGraph(PlainBaseType, LockedSubType), SubGraph(LockedSubType, PlainBaseType)
+                RootGraph(PlainBaseType, LockedSubType), SubGraph(LockedSubType, PlainBaseType),
+                SharedGraph()
             };
             foreach (var graph in graphs)
             {
@@ -226,6 +228,13 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             Stored.Add(entity);
         }
 
+        public void StoreSharedNote(OctoObjectId rtId, params string[] owners)
+        {
+            var entity = new RtEntity(Rt(SharedNoteType), rtId) { RtCreatedBy = OtherUser };
+            entity.SetAttributeRawValue("Owners", owners.ToList());
+            Stored.Add(entity);
+        }
+
         public int Warnings(string containing) =>
             Logger.Entries.Count(entry => entry.Level == LogLevel.Warning && entry.Message.Contains(containing));
 
@@ -284,6 +293,94 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
             indexes: [], associations: associations ?? new CkGraphDirectedAssociations([]), description: "test",
             enableChangeStreamPreAndPostImages: false, ownerAttributePath: ownerAttributePath);
+    }
+
+    private static CkTypeGraph SharedGraph()
+    {
+        var name = NameAttr();
+        var ownersId = new CkId<CkAttributeId>($"{Model}/Owners");
+        var owners = new CkTypeAttributeGraph(ownersId,
+            new CkTypeAttributeDto { CkAttributeId = ownersId, AttributeName = "Owners", IsOptional = true },
+            new CkAttributeGraph(ownersId,
+                new CkAttributeDto { AttributeId = "Owners", ValueType = AttributeValueTypesDto.StringArray }));
+        return new CkTypeGraph(CkOf(SharedNoteType), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: [], derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null, derivedTypes: [],
+            definedAttributes: [],
+            allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>
+            {
+                [name.CkAttributeId] = name, [owners.CkAttributeId] = owners
+            },
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            enableChangeStreamPreAndPostImages: false, ownerAttributePath: "Owners");
+    }
+
+    private static RtEntityTcDto SharedDto(OctoObjectId? rtId, params string[] owners)
+    {
+        var dto = new RtEntityTcDto { RtId = rtId ?? OctoObjectId.GenerateNewId(), CkTypeId = Rt(SharedNoteType) };
+        dto.Attributes.Add(new RtAttributeTcDto
+        {
+            Id = new CkId<CkAttributeId>($"{Model}/Owners").ToRtCkId(), Value = owners.ToList()
+        });
+        return dto;
+    }
+
+    // ---- AB#9436: owner sets (StringArray owner attribute) through the caller import ----
+
+    [Fact]
+    public async Task OwnedOnlyCaller_ImportsNewRecordListingAnotherOwner_IsRefusedWith10106()
+    {
+        var h = new Harness();
+        h.YamlReturns(SharedDto(null, Caller, OtherUser));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Insert, WithRoles(OwnedRole)));
+
+        Assert.Equal(DataPermissionRules.OwnerValueMessageNumber, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_UpsertOfACoOwnedRecord_DroppingTheCoOwner_IsRefusedWith10106()
+    {
+        var h = new Harness();
+        var sharedId = OctoObjectId.GenerateNewId();
+        h.StoreSharedNote(sharedId, Caller, OtherUser);
+        h.YamlReturns(SharedDto(sharedId, Caller));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(DataPermissionRules.OwnerValueMessageNumber, ex.MessageNumber);
+        h.NothingMayBeCommitted();
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_UpsertOfACoOwnedRecord_KeepingTheOwnerSet_IsWritten()
+    {
+        var h = new Harness();
+        var sharedId = OctoObjectId.GenerateNewId();
+        h.StoreSharedNote(sharedId, Caller, OtherUser);
+        h.YamlReturns(SharedDto(sharedId, OtherUser, Caller), SharedDto(null, Caller));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, WithRoles(OwnedRole));
+
+        Assert.Equal(2, h.Written.Count);
+    }
+
+    [Fact]
+    public async Task OwnedOnlyCaller_UpsertOfARecordOwnedByOthersOnly_IsRefusedWith4973()
+    {
+        var h = new Harness();
+        var sharedId = OctoObjectId.GenerateNewId();
+        h.StoreSharedNote(sharedId, OtherUser);
+        h.YamlReturns(SharedDto(sharedId, OtherUser));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+
+        Assert.Equal(4973, ex.MessageNumber);
+        h.NothingMayBeCommitted();
     }
 
     private static CkId<CkTypeId> CkOf(string rtId) => new(rtId.Replace("Test/", $"{Model}/"));

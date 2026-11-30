@@ -1059,9 +1059,11 @@ internal class InheritanceResolver : IInheritanceResolver
 
     /// <summary>
     /// Validates the owner attribute path declared on a type (AB#4978): dot-separated segments
-    /// traverse single-valued Record attributes (RecordArray segments would make ownership
-    /// multi-valued and are rejected); the terminal segment must be of value type String — the
-    /// owned-only data-permission predicate compares its value against the caller's subject id.
+    /// traverse single-valued Record attributes (RecordArray segments are rejected); the terminal
+    /// segment must be of value type String (one owner) or StringArray (an owner set) — the
+    /// owned-only data-permission predicate matches when the caller's subject id is the value or an
+    /// element of it. A StringArray terminal raises the model's minEngineVersion
+    /// (<c>CkEngineVersion.MultiValuedOwnerMinEngineVersion</c>).
     /// Runs after attribute flattening so inherited attributes are visible; like display rules,
     /// errors are reported only at the declaring type. Associations are not traversable.
     /// </summary>
@@ -1093,11 +1095,11 @@ internal class InheritanceResolver : IInheritanceResolver
                         ownerAttributePath,
                         "the terminal attribute is a Secret attribute - secrets cannot be owner attributes"));
                 }
-                else if (attribute.ValueType != AttributeValueTypesDto.String)
+                else if (attribute.ValueType is not (AttributeValueTypesDto.String or AttributeValueTypesDto.StringArray))
                 {
                     operationResult.AddMessage(MessageCodes.OwnerAttributeInvalid(location, ckTypeId,
                         ownerAttributePath,
-                        $"the terminal attribute must be of value type String, but is {attribute.ValueType}"));
+                        $"the terminal attribute must be of value type String or StringArray, but is {attribute.ValueType}"));
                 }
 
                 return;

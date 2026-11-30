@@ -46,7 +46,7 @@ public class OwnedOnlyOwnerValueTests : HiddenOrMissingWriteFixture
     private static RtDataPolicyTable OwnerPolicies() =>
         new(
         [
-            // The Ordi shape: Read and Write on own records only.
+            // A clinic: Read and Write on own records only.
             new RtDataPolicyRule("owned", new HashSet<string> { NoteType, CardType },
                 [RtDataAction.Read, RtDataAction.Write, RtDataAction.Delete], true, false,
                 new HashSet<string> { OwnedRole }),

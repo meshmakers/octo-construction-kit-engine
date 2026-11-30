@@ -21,6 +21,20 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **Records with several owners: StringArray owner attributes (AB#9436).** `ownerAttributePath` may now end in a
+  StringArray attribute (an owner set); an owned-only grant reaches the record when the caller is in the list. New public
+  predicate `RtDataOwnership` (`Runtime.Contracts.DataPermissions`: `IsOwnedBy`, `ToOwnerSet`) and
+  `RtDataPermissionCkTypeHelper.GetOwnerAttributeKind` (`RtOwnerAttributeKind`: `CreatedBy`, `Single`, `Set`,
+  `Unresolved`); `CkOwnerAttributePath` (`ConstructionKit.Contracts`) resolves the terminal attribute. The declared
+  terminal decides the shape (a String owner is a string, an owner set is a list), and a declared path that does not
+  resolve owns nothing and refuses owner-scoped writes of the owner attribute (never the single-owner rule). Under an owned-only Write grant the list cannot be changed (message 10106): an insert
+  lists exactly the caller, an update or replace keeps the stored set; the caller RT import applies the same rule. A
+  model that declares such an owner path carries `minEngineVersion` 3.5.90 (`CkEngineVersion.MultiValuedOwnerMinEngineVersion`,
+  raise before merging when a release was cut in between). String owner attributes are unchanged. The list is
+  maintained by CK method handlers with service rights; the engine does not derive it from associations. Docs:
+  `docs/data-permissions.md` "Owner sets". Tests: `OwnedOnlyOwnerSetTests`, `ImportRtModelCommandDataPolicyTests`,
+  `InheritanceResolverOwnerAttributeTests`.
+
 - **Stable error codes of the released-document refusals (AB#9760).** `ReleasedDocumentLockedException.ErrorCode`
   `RELEASED_DOCUMENT_LOCKED` (with `MessageNumber` 168), `StornoRefusedException.ErrorCode` `STORNO_REFUSED` (messages
   169 to 172) and `DocumentAuditEntryAppendOnlyException.ErrorCode` `DOCUMENT_AUDIT_ENTRY_APPEND_ONLY` (with

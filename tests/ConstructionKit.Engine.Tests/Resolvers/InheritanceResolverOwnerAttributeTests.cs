@@ -3,6 +3,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
 using Meshmakers.Octo.ConstructionKit.Engine.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Engine.Resolvers;
+using Meshmakers.Octo.ConstructionKit.Engine.Resolvers.Catalog;
 using Meshmakers.Octo.ConstructionKit.Engine.Tests.sampleData.systemFake;
 using Microsoft.Extensions.Logging;
 
@@ -220,7 +221,7 @@ public class InheritanceResolverOwnerAttributeTests
         Assert.Equal("OwnerUserIds", demo3.OwnerAttributePath);
         Assert.True(Contracts.DependencyGraph.CkOwnerAttributePath.IsMultiValued(demo3, "OwnerUserIds",
             id => modelGraph.Records.TryGetValue(id, out var r) ? r : null));
-        Assert.True(Resolvers.Catalog.CatalogModelResolver.DeclaresMultiValuedOwner(
+        Assert.True(CatalogModelResolver.DeclaresMultiValuedOwner(
             modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));
     }
 
@@ -234,7 +235,7 @@ public class InheritanceResolverOwnerAttributeTests
         var modelGraph = Resolve(sampleModel, operationResult);
 
         Assert.Empty(operationResult.Messages);
-        Assert.False(Resolvers.Catalog.CatalogModelResolver.DeclaresMultiValuedOwner(
+        Assert.False(CatalogModelResolver.DeclaresMultiValuedOwner(
             modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));
     }
 

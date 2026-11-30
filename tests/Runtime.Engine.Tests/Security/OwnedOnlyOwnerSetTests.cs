@@ -254,7 +254,7 @@ public class OwnedOnlyOwnerSetTests : HiddenOrMissingWriteFixture
         var evaluator = Evaluator(out var repository);
 
         var verdict = await evaluator.EvaluateAsync(repository, RtSecurityContext.ForUser(subject, [OwnedRole]),
-            new RtEntityId(_patientTypeId, stored.RtId), RtDataAction.Write);
+            new RtEntityId(_patientTypeId, stored.RtId), RtDataAction.Write, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(expected, verdict.Decision);
     }
@@ -266,7 +266,7 @@ public class OwnedOnlyOwnerSetTests : HiddenOrMissingWriteFixture
         var evaluator = Evaluator(out var repository);
 
         var verdict = await evaluator.EvaluateAsync(repository, RtSecurityContext.ForUser("desk", [FullRole]),
-            new RtEntityId(_patientTypeId, stored.RtId), RtDataAction.Write);
+            new RtEntityId(_patientTypeId, stored.RtId), RtDataAction.Write, cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(RtDataPermissionDecision.Allowed, verdict.Decision);
     }

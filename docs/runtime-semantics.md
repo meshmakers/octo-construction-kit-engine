@@ -84,6 +84,8 @@ stored document of the same association (origin, role, target) would keep a revo
 - A mandatory to-one role (multiplicity One) whose association is stored twice is guarded like one stored once: the
   stored count says "Many", so - when the batch creates no edge of that role - the engine reads the stored edges of
   the role and refuses the delete (message 13, cardinality violation on delete) when the batch deletes all of them.
+  The check fails closed: when that read finds no stored edge although the count said "Many" (a concurrent delete or an
+  inconsistent read), the delete is refused as well. The read is unpaged, so it sees every stored copy.
   Edges removed by an entity delete in the same batch are not part of this check (as for a role stored once, an
   entity delete cascades without a cardinality check).
 

@@ -421,7 +421,9 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
     ///     The stored multiplicity counts documents, so an association stored twice counts as "Many"; deleting all its
     ///     copies must be refused like deleting a single stored one. Only asked for a to-one role whose stored count is
     ///     "Many" (data that is already inconsistent) and whose batch creates no replacement, so the extra read stays off
-    ///     the normal write path.
+    ///     the normal write path. The query is unpaged (no skip or take), so it sees every stored copy.
+    ///     Fails closed: when the follow-up read finds no stored edge although the count said "Many" (a concurrent
+    ///     delete or an inconsistent read), the delete is treated as removing every copy and refused.
     /// </summary>
     private static async Task<bool> DeletesEveryStoredCopyAsync(IOctoSession session,
         IRepositoryDataSource repositoryDataSource, RtEntityId entity, RtCkId<CkAssociationRoleId> roleId,
@@ -431,7 +433,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
             RtAssociationExtendedQueryOptions.Create(direction, roleId)).ConfigureAwait(false);
         if (!stored.TryGetValue(entity, out var resultSet) || !resultSet.Items.Any())
         {
-            return false;
+            return true;
         }
 
         var deleted = graphRuleEngineResult.RtAssociationsToDelete.Select(a => a.AssociationId).ToHashSet();

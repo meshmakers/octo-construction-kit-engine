@@ -1,6 +1,8 @@
 using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Models.System.Generated.System.v2;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
@@ -767,14 +769,133 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         Assert.False(operationResult.HasErrors || operationResult.HasFatalErrors, operationResult.GetMessages());
     }
 
+    [Fact]
+    public async Task ValidateAsync_DeleteOfADuplicatedAssociation_LeavesOtherEdgesOfTheOriginIntact()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        var otherTarget = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target, otherTarget]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        var otherEdge = CreateAssociation(origin, otherTarget, SystemCkIds.RtCkParentChildRoleId);
+        // The store answers the pair lookup with an unrelated edge of the same origin and role as well.
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtOriginTargetPair>>._,
+                A<RtAssociationBaseQueryOptions>._))
+            .Returns(copies.Append(otherEdge).ToList());
+
+        var result = await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.False(operationResult.HasErrors || operationResult.HasFatalErrors, operationResult.GetMessages());
+        Assert.Equal(copies.Select(c => c.AssociationId).Order(),
+            result.RtAssociationsToDelete.Select(a => a.AssociationId).Order());
+        Assert.DoesNotContain(result.RtAssociationsToDelete, a => a.AssociationId == otherEdge.AssociationId);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfEveryCopyOfAMandatoryToOneInboundAssociation_IsRefused()
+    {
+        // No shipped CK model has a mandatory to-one inbound role, so the target type's graph is given one here:
+        // the inbound side of System/ParentChild on Continent becomes multiplicity One.
+        var (engine, session, dataSource, operationResult, originFileResolver) =
+            CreateTestObjects(withMandatoryToOneInbound: (TestCkIds.RtCkContinentTypeId,
+                SystemCkIds.RtCkParentChildRoleId));
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        SetupMultiplicity(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, copies);
+
+        await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 13);
+        // The refusal comes from the inbound side: the stored edges of the target were read inbound.
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._,
+                A<IEnumerable<RtEntityId>>.That.Matches(ids => ids.Contains(target.ToRtEntityId())),
+                A<RtAssociationExtendedQueryOptions>.That.Matches(o => o.Direction == GraphDirections.Inbound)))
+            .MustHaveHappened();
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfEveryCopyOfAMandatoryToOneInboundAssociationWithAReplacement_IsNotRefused()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) =
+            CreateTestObjects(withMandatoryToOneInbound: (TestCkIds.RtCkContinentTypeId,
+                SystemCkIds.RtCkParentChildRoleId));
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var replacementOrigin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, replacementOrigin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        SetupMultiplicity(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, target, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Inbound, copies);
+
+        var result = await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId),
+                AssociationUpdateInfo.CreateInsert(replacementOrigin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.DoesNotContain(operationResult.Messages, m => m.MessageNumber == 13);
+        Assert.Equal(2, result.RtAssociationsToDelete.Count);
+        Assert.Single(result.RtAssociationsToCreate);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_DeleteOfAMandatoryToOneAssociationWhoseStoredEdgesReadEmpty_IsRefused()
+    {
+        // The stored count says "Many", but the follow-up read finds nothing (a concurrent delete or an inconsistent
+        // read): the guard fails closed and refuses like the delete of every copy.
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        SetupMultiplicity(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound, []);
+
+        await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        Assert.True(operationResult.HasFatalErrors);
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 13);
+    }
+
     #endregion
 
     #region Helper Methods
 
     private (GraphRuleEngine engine, IOctoSession session, IRepositoryDataSource dataSource,
-        OperationResult operationResult, IOriginFileResolver originFileResolver) CreateTestObjects()
+        OperationResult operationResult, IOriginFileResolver originFileResolver) CreateTestObjects(
+        (RtCkId<CkTypeId> TargetType, RtCkId<CkAssociationRoleId> RoleId)? withMandatoryToOneInbound = null)
     {
         var ckCacheService = fixture.GetCacheServiceAsync().Result;
+        if (withMandatoryToOneInbound is { } patch)
+        {
+            ckCacheService = WithMandatoryToOneInbound(ckCacheService, patch.TargetType, patch.RoleId);
+        }
+
         var engine = new GraphRuleEngine(ckCacheService);
         var session = A.Fake<IOctoSession>();
         var dataSource = A.Fake<IRepositoryDataSource>();
@@ -789,6 +910,33 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
                 CreateAssociation(origin, target, roleId));
 
         return (engine, session, dataSource, operationResult, originFileResolver);
+    }
+
+    /// <summary>
+    ///     The cache of the fixture, except that the inbound side of <paramref name="roleId" /> on
+    ///     <paramref name="targetType" /> has multiplicity One (a mandatory to-one inbound role).
+    /// </summary>
+    private ICkCacheService WithMandatoryToOneInbound(ICkCacheService inner, RtCkId<CkTypeId> targetType,
+        RtCkId<CkAssociationRoleId> roleId)
+    {
+        var graph = inner.GetRtCkType(fixture.TenantId, targetType);
+        var inbound = graph.Associations.In.All
+            .Select(a => a.CkRoleId.ToRtCkId() == roleId
+                ? new CkTypeAssociationGraph(a.NavigationPropertyName, MultiplicitiesDto.One, a.CkRoleId,
+                    a.OriginCkTypeId, a.TargetCkTypeId, a.TargetAttributes)
+                : a)
+            .ToList();
+        Assert.Contains(inbound, a => a.Multiplicity == MultiplicitiesDto.One);
+        var patched = new CkTypeGraph(graph.CkTypeId, graph.IsAbstract, graph.IsFinal, graph.IsCollectionRoot,
+            graph.BaseTypes, graph.DerivedFromCkTypeId, graph.DefiningCollectionRootCkTypeId, graph.DerivedTypes,
+            graph.DefinedAttributes, graph.AllAttributes, graph.Indexes,
+            new CkGraphDirectedAssociations(graph.Associations.DefinedAssociations,
+                new CkGraphAssociationInheritance(inbound, []), graph.Associations.Out),
+            graph.Description ?? string.Empty, graph.EnableChangeStreamPreAndPostImages);
+
+        var cache = A.Fake<ICkCacheService>(o => o.Wrapping(inner));
+        A.CallTo(() => cache.GetRtCkType(fixture.TenantId, targetType)).Returns(patched);
+        return cache;
     }
 
     private static RtEntity CreateEntity(RtCkId<CkTypeId> ckTypeId)

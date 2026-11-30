@@ -1,4 +1,6 @@
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
@@ -41,15 +43,107 @@ internal static class DataPermissionRules
     /// <summary>
     ///     Ownership predicate for owned-only grants (AB#4978): the owner is the value of the CK-declared
     ///     owner attribute path, or the stamped creator when the type declares none. Entities without an
-    ///     owner value are never owned (fail closed).
+    ///     owner value are never owned (fail closed). A stored entity without a CK type cannot be resolved along a declared
+    ///     owner attribute path, so it is never owned either (AB#10108; before, the path lookup threw).
     /// </summary>
     internal static bool IsOwnedBy(RtEntity entity, ICkCacheService ckCacheService, string tenantId,
         string? ownerAttributePath, RtSecurityContext securityContext)
     {
+        if (ownerAttributePath != null && entity.CkTypeId == null)
+        {
+            return false;
+        }
+
         var owner = ownerAttributePath == null
             ? entity.RtCreatedBy
             : entity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath) as string;
         return owner != null && owner == securityContext.SubjectId;
+    }
+
+    /// <summary>
+    ///     Message number of the refusal of an owner value that is not the caller under an owned-only Write grant
+    ///     Distinct from 4973 (missing grant, or the stored owner is not the caller).
+    /// </summary>
+    internal const int OwnerValueMessageNumber = 10106;
+
+    /// <summary>
+    ///     True when a change of an entity carries the owner attribute: an insert and a replace always do
+    ///     (a replace rewrites the whole document, so an omitted owner is removed); an update only when its payload
+    ///     contains the top-level attribute of <paramref name="ownerAttributePath" /> (for <c>Owner.UserId</c> the
+    ///     <c>Owner</c> record, which an update writes as a whole).
+    /// </summary>
+    internal static bool ChangeCarriesOwner(EntityModOptions modOption, RtEntity? payload, string ownerAttributePath)
+    {
+        if (modOption is EntityModOptions.Insert or EntityModOptions.Replace)
+        {
+            return true;
+        }
+
+        return payload != null && payload.Attributes.ContainsKey(OwnerPathSegments(ownerAttributePath)[0]);
+    }
+
+    /// <summary>
+    ///     The owner value a change writes: the string at <paramref name="ownerAttributePath" /> of the
+    ///     incoming entity, walked over its own attributes and nested records without the CK cache (the compiler
+    ///     admits only a single-valued String terminal reached through records). A missing segment, a value
+    ///     of another shape or a missing payload yields null, which is never the caller (fail closed).
+    /// </summary>
+    internal static string? GetIncomingOwnerValue(RtTypeWithAttributes? payload, string ownerAttributePath)
+    {
+        object? current = payload;
+        foreach (var segment in OwnerPathSegments(ownerAttributePath))
+        {
+            if (current is not RtTypeWithAttributes withAttributes ||
+                !withAttributes.Attributes.TryGetValue(segment, out current))
+            {
+                return null;
+            }
+        }
+
+        return current as string;
+    }
+
+    /// <summary>
+    ///     The new-owner rule of an owned-only Write grant: a change that carries the owner attribute must
+    ///     name the caller as owner. Types without a declared owner attribute (owner = <c>RtCreatedBy</c>) pass here;
+    ///     the write funnel stamps the creator server-side.
+    /// </summary>
+    internal static bool IncomingOwnerIsCaller(EntityModOptions modOption, RtEntity? payload,
+        string? ownerAttributePath, RtSecurityContext securityContext)
+    {
+        if (ownerAttributePath == null || !ChangeCarriesOwner(modOption, payload, ownerAttributePath))
+        {
+            return true;
+        }
+
+        var owner = GetIncomingOwnerValue(payload, ownerAttributePath);
+        return owner != null && owner == securityContext.SubjectId;
+    }
+
+    /// <summary>
+    ///     The refusal (message 4973) of a change to a stored entity that has no CK type under an owner-scoped grant on a
+    ///     type with a declared owner attribute: its owner cannot be judged, so it is never the caller's (AB#10108).
+    /// </summary>
+    internal static OperationMessage UntypedStoredEntityRefused(RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId)
+    {
+        return new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}", 4973,
+            $"Access denied: the stored entity '{ckTypeId.SemanticVersionedFullName}@{rtId}' has no CK type, so its " +
+            "owner cannot be judged; it cannot be changed under an owner-scoped data permission.");
+    }
+
+    internal static OperationMessage OwnerValueRefused(RtCkId<CkTypeId> ckTypeId, OctoObjectId? rtId,
+        string ownerAttributePath)
+    {
+        return new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}", OwnerValueMessageNumber,
+            $"Access denied: the owner-scoped data permission 'Write' on '{ckTypeId.SemanticVersionedFullName}' " +
+            $"only allows the caller as owner; '{ownerAttributePath}' must name the caller and cannot be changed " +
+            "to another subject.");
+    }
+
+    private static string[] OwnerPathSegments(string ownerAttributePath)
+    {
+        return ownerAttributePath.Split('.', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(segment => segment.ToPascalCase()).ToArray();
     }
 
     internal static Task PublishWriteAuditAsync(IAuditEventSink? auditEventSink, string tenantId,

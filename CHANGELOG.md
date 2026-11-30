@@ -127,6 +127,36 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   thrown as `ReleasedDocumentLockedException`) for a number a caller supplies on a range that numbers on release. Tests:
   `ReleasedDocumentSharedCollectionTests`, `NumberRangeReleaseLockTests`.
 
+- **Security: an owner-scoped writer can no longer set the owner of a record to another subject (AB#10106).** Under an
+  owned-only (`PolicyScope` OwnedOnly) Write grant on a type with a declared `ownerAttributePath`, the write guard
+  (`DataPermissionWriteGuard`) checked only the owner of the stored record, never the owner value the change writes: an
+  insert could plant a record in another user's scope and an update or replace could move an own record there. Now an
+  insert, a replace and an update that carries the owner attribute must name the caller as owner (a missing value is
+  refused); otherwise the whole change set is rejected with the new message **10106**. Full-scope grants, system
+  sessions (blueprint seeds, pipelines, CK method handlers with service rights) and AuditOnly policies are unchanged.
+  **Compatibility:** clients that create owned-only records without the owner attribute, or with another owner, are now
+  refused; set the owner to the caller. Tests: `OwnedOnlyOwnerValueTests`.
+- **Security: a caller RT import without roles fails closed; association edges and stored derived types are checked
+  (AB#10108).** `ImportAsCallerAsync` with `RtImportCallerContext.Roles == null` now judges the caller as a caller
+  without roles: every type with an enforced write policy is refused (4973) instead of being imported
+  unchecked with a warning. An association edge counts as a write of its origin (an edge at an origin outside the bulk is
+  refused when the caller may not write that origin); a stored record of a derived type is judged by the stricter access
+  of the imported and the stored type. The stored records are read in one raw multi-id read per type and bulk
+  (new `IRuntimeRepository.GetRawRtEntitiesByRtIdAsync`, implemented in `RuntimeRepositoryBase`) and only where a
+  decision needs them. **Compatibility:** producers must pass the caller's roles (asset-repo `ImportRt` and bot-services
+  do with AB#10108; `ImportRtCommandRequest.InitiatedByRoleNames` in octo-common-services); a queued import without roles
+  into a protected type now fails. A stored record without `ckTypeId` under an owned-only grant on a type with a
+  declared owner attribute no longer makes the write funnel throw a `PersistenceException`: a change is refused with
+  4973 (owned-only Write) or answered as not found (owned-only Read). Tests: `ImportRtModelCommandDataPolicyTests`,
+  `OwnedOnlyOwnerValueTests`.
+- **RT import with the caller's roles applies the caller's data-permission write rules (AB#10106).** New optional
+  `RtImportCallerContext.Roles` (`UserInitiated(subject, principalKind, roles)`). When set, `ImportAsCallerAsync` refuses,
+  per bulk and before anything of it is written (the transaction is aborted), a type the caller may not write (4973),
+  a record stored as another type of the collection or, under an owned-only grant, a stored (also archived) record of another owner (4973) and an owner value that is not the caller (10106;
+  for a type without owner attribute a foreign `RtCreatedBy`, a missing one is stamped with the caller); one
+  `ExchangeException` lists every offender. When `Roles` is null (the producers do not pass roles yet) the import is
+  unchanged and logs a warning per protected type; the producers and the fail-closed switch follow in AB#10108. Tests:
+  `ImportRtModelCommandDataPolicyTests`.
 - **A replace no longer looks like a new entity to the pre-document modifications (AB#6209).** `BulkRtMutation` copied
   the target key's `RtId` and `CkTypeId` into the replace payload only after the `IPreDocumentModification<RtEntity>`
   pipeline had run. A replace whose payload carried an empty or another `RtId` (for example an entity from

@@ -86,6 +86,73 @@ the classification):
   differential test against the real repository is `DataPermissionEvaluatorDifferentialTests` in
   engine-mongodb.
 
+## Owner value under an owned-only grant
+
+The ownership predicate decides which stored records an owned-only grant reaches. A write must also not **change**
+whose scope a record is in, so under an enforced owned-only Write grant on a type with a declared `ownerAttributePath`
+the owner value the change writes must be the caller:
+
+| Change | Rule |
+|--------|------|
+| Insert | the value at the owner path must equal the caller's subject id; a missing value is refused |
+| Replace | the same (a replace rewrites the whole document, so an omitted owner would be removed) |
+| Update | only when the payload carries the owner path's top-level attribute (for `Owner.UserId` the `Owner` record, which an update writes as a whole); then the same rule |
+| Delete | no owner value |
+
+The stored owner is checked as before (`CheckOwnershipAsync`, message 4973). A refused owner value is message
+**10106** (`DataPermissionRules.OwnerValueMessageNumber`): `Access denied: the owner-scoped data permission 'Write' on
+'<type>' only allows the caller as owner; '<ownerAttributePath>' must name the caller and cannot be changed to another
+subject.` The whole change set is rejected. The incoming value is read from the payload itself
+(`DataPermissionRules.GetIncomingOwnerValue`: the attributes along the dotted path, nested records included, without the
+CK cache; anything but a string is no owner). Types without a declared owner attribute are owned by `RtCreatedBy`,
+which the write funnel stamps on insert and keeps on replace, so the rule has nothing to check there. Unchanged:
+full-scope Write grants, system sessions (blueprint seeds, pipelines, CK method handlers running with service rights,
+which may maintain an owner attribute from server-side data), AuditOnly policies, tenants without policies. A declared
+write channel (`RtSecurityContext.WriteChannel`) does not bypass the rule.
+
+**RT import, user path.** The import runs on a system session, so the funnel never sees the caller. When
+`RtImportCallerContext.Roles` is set, `ImportDataPolicyEnforcer` applies the same rules to every bulk before it is
+written: a type the caller may not write is refused (4973); the bulk write replaces by id within the collection root
+(Insert replaces an archived record too), so the stored record is read raw by id (any stored type, archived included):
+a record stored as a type outside the imported type's subtree is refused for every caller type (4973, read only when the
+collection holds such types); under an owned-only grant a stored record whose owner, judged with the owner path of its
+own stored type, is not the caller is refused (4973), and the owner value of the record as it will be written (after the caller-path preserve
+pass) must be the caller (10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one
+is stamped with the caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so
+nothing of the file is committed. AuditOnly policies publish one write-violation event per type.
+
+AB#10108 completes the import path:
+
+- **Roles from the producers.** The asset repository's `ImportRt` route puts the caller's roles (the same mapping as the
+  export caller) into `ImportRtCommandRequest.InitiatedByRoleNames` (octo-common-services); bot-services passes them into
+  `RtImportCallerContext.Roles`. An empty list is a caller without roles.
+- **Fail closed without roles.** A caller import whose context carries no roles (`Roles == null`: an older producer, an
+  old queued job) is judged as a caller **without roles**: every type with an enforced write policy is refused
+  (4973), never imported as a system import; one warning per protected type names the subject and the type.
+  Types without a write policy are unchanged.
+- **Association edges.** An edge is a write of its origin, as in the funnel. The edges an import creates, and the
+  to-one edges it replaces (`ReplaceToOneAssociationsAsync` deletes them), start at entities of the same bulk, which are
+  decided first; the check runs before anything of the bulk is written or deleted. An edge whose origin is not part of
+  the bulk is refused when the caller may not write that origin: Denied type, a record stored as another type, or under
+  an owned-only grant a record of another owner or no stored record at all (4973).
+- **Stored derived type.** A stored record of a derived type is judged by the stricter of the imported type's and the
+  stored type's access (Open < Allowed < OwnedOnly < Denied), so an import under a base type cannot overwrite a record its
+  own derived type protects.
+- **Batched read.** The stored records are read with `IRuntimeRepository.GetRawRtEntitiesByRtIdAsync` (raw by id within
+  the collection, any stored type and state), once per type and bulk in chunks of 500 ids, and only where a decision
+  needs them: an owned-only grant, a collection that holds types outside the imported type's subtree, or a derived type
+  with stricter access. A type alone in its collection subtree with no stricter derived type is not read.
+- **Stored record without a CK type (also the write funnel).** A stored record without `ckTypeId` cannot be resolved
+  along a declared owner attribute path; `DataPermissionRules.IsOwnedBy` then answers "not owned" (before, the path
+  lookup threw). The write funnel refuses a change of such a record under an owned-only Write grant with message 4973
+  ("the stored entity has no CK type, so its owner cannot be judged") and answers not found under an owned-only Read
+  grant. The caller import judges such a record as the imported type.
+
+Tests: `OwnedOnlyOwnerValueTests` (real write funnel: insert, update, replace, nested path, change set, write channel,
+system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with roles and without roles
+(fail closed), association edges, stored derived types, records without type, batched reads, YAML and JSON bulks, system
+path).
+
 ## Type write restriction (`writeAccess`)
 
 A CK type can restrict **who may write** its runtime entities: create, update, replace, delete, and change

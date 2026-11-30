@@ -80,6 +80,9 @@ internal class ImportRtModelCommand(
 
     // AB#6392: only set while a user-initiated import runs on a tenant with an opted-in policy.
     private ImportBlueprintLockEnforcer? _lockEnforcer;
+
+    // Only set while a user-initiated import runs on a tenant with data policies.
+    private ImportDataPolicyEnforcer? _dataPolicyEnforcer;
     private RtImportBlueprintLockSummary _blueprintLockSummary = RtImportBlueprintLockSummary.Empty;
 
     /// <summary>
@@ -111,6 +114,7 @@ internal class ImportRtModelCommand(
         _archiveFormulaChanges.Clear();
         _archiveLifecycle = null;
         _lockEnforcer = null;
+        _dataPolicyEnforcer = null;
         _callerImport = false;
         _blueprintLockSummary = RtImportBlueprintLockSummary.Empty;
     }
@@ -250,6 +254,9 @@ internal class ImportRtModelCommand(
 
             // AB#6392: zero cost unless a user-initiated import meets a tenant with an opted-in policy.
             _lockEnforcer = await ImportBlueprintLockEnforcer.TryCreateAsync(logger, cacheService,
+                dataPermissionResolver, auditEventSink, runtimeRepository, caller).ConfigureAwait(false);
+            // The caller's data-permission write rules, applied to every bulk before it is written.
+            _dataPolicyEnforcer = await ImportDataPolicyEnforcer.TryCreateAsync(logger, cacheService,
                 dataPermissionResolver, auditEventSink, runtimeRepository, caller).ConfigureAwait(false);
 
             await using (var stream = File.OpenRead(filePath))
@@ -639,6 +646,14 @@ internal class ImportRtModelCommand(
         logger.LogInformation("{EntityCount} entities (total imports of {Count}) imported", _importEntityQueue.Count,
             _entityImportIds.Count);
         await ReportMandatoryViolationsAsync(runtimeRepository.TenantId).ConfigureAwait(false);
+        if (_dataPolicyEnforcer != null)
+        {
+            // The caller's data-permission write rules, on the entities and association edges as they will be written
+            // (after the preserve pass and attribute assignment), before anything of the bulk is written or replaced.
+            await _dataPolicyEnforcer.CheckAsync(session, runtimeRepository, _importEntityQueue.ToArray(),
+                _importAssociationQueue.ToArray()).ConfigureAwait(false);
+        }
+
         await ImportToDatabase(session, runtimeRepository, importStrategy).ConfigureAwait(false);
     }
 

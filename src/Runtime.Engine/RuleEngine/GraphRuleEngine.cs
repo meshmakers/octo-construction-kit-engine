@@ -111,11 +111,11 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
             .ConfigureAwait(false);
 
         await ValidateOrigin(session, repositoryDataSource, associationUpdateInfoList, originEntities, targetEntities,
-                originFileResolver, entityUpdateInfoList,
+                originFileResolver, entityUpdateInfoList, graphRuleEngineResult,
                 operationResult)
             .ConfigureAwait(false);
         await ValidateTarget(session, repositoryDataSource, associationUpdateInfoList, originEntities, targetEntities,
-                originFileResolver, entityUpdateInfoList,
+                originFileResolver, entityUpdateInfoList, graphRuleEngineResult,
                 operationResult)
             .ConfigureAwait(false);
 
@@ -167,7 +167,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         Dictionary<RtEntityId, RtEntity> originEntities, Dictionary<RtEntityId, RtEntity> targetEntities,
         IOriginFileResolver originFileResolver, IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
-        OperationResult operationResult)
+        GraphRuleEngineResult graphRuleEngineResult, OperationResult operationResult)
     {
         // Get the current multiplicity of the associations
         var targetRoles = associationUpdateInfoList.Select(s => Tuple.Create(s.Target, s.RoleId)).Distinct();
@@ -253,8 +253,12 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                             e.RtId == assoc.Origin.RtId));
 
                     if (!isAnyOriginEntityBeingDeleted &&
-                        currentMultiplicity == CurrentMultiplicity.One &&
-                        multiplicity == MultiplicitiesDto.One)
+                        multiplicity == MultiplicitiesDto.One &&
+                        (currentMultiplicity == CurrentMultiplicity.One ||
+                         (currentMultiplicity == CurrentMultiplicity.Many &&
+                          await DeletesEveryStoredCopyAsync(session, repositoryDataSource, targetEntity.Key,
+                              associationUpdateInfosByRoleId.Key, GraphDirections.Inbound, graphRuleEngineResult)
+                              .ConfigureAwait(false))))
                     {
                         operationResult.AddMessage(MessageCodes.AssociationCardinalityViolationOnDelete(
                             originFileResolver.Resolve(repositoryDataSource.TenantId), repositoryDataSource.TenantId,
@@ -291,7 +295,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         Dictionary<RtEntityId, RtEntity> originEntities, Dictionary<RtEntityId, RtEntity> targetEntities,
         IOriginFileResolver originFileResolver, IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
-        OperationResult operationResult)
+        GraphRuleEngineResult graphRuleEngineResult, OperationResult operationResult)
     {
         // Get the current multiplicity of the associations
         var originRoles = associationUpdateInfoList.Select(s => Tuple.Create(s.Origin, s.RoleId)).Distinct();
@@ -375,8 +379,12 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                         e.RtId == originEntity.Key.RtId);
 
                     if (!isOriginEntityBeingDeleted &&
-                        currentMultiplicity == CurrentMultiplicity.One &&
-                        multiplicity == MultiplicitiesDto.One)
+                        multiplicity == MultiplicitiesDto.One &&
+                        (currentMultiplicity == CurrentMultiplicity.One ||
+                         (currentMultiplicity == CurrentMultiplicity.Many &&
+                          await DeletesEveryStoredCopyAsync(session, repositoryDataSource, originEntity.Key,
+                              associationUpdateInfosByRoleId.Key, GraphDirections.Outbound, graphRuleEngineResult)
+                              .ConfigureAwait(false))))
                     {
                         operationResult.AddMessage(MessageCodes.AssociationCardinalityViolationOnDelete(
                             originFileResolver.Resolve(repositoryDataSource.TenantId), repositoryDataSource.TenantId,
@@ -406,6 +414,27 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 }
             }
         }
+    }
+
+    /// <summary>
+    ///     Whether the batch deletes every stored document of a mandatory to-one role of <paramref name="entity" />.
+    ///     The stored multiplicity counts documents, so an association stored twice counts as "Many"; deleting all its
+    ///     copies must be refused like deleting a single stored one. Only asked for a to-one role whose stored count is
+    ///     "Many" (data that is already inconsistent), so the extra read stays off the normal write path.
+    /// </summary>
+    private static async Task<bool> DeletesEveryStoredCopyAsync(IOctoSession session,
+        IRepositoryDataSource repositoryDataSource, RtEntityId entity, RtCkId<CkAssociationRoleId> roleId,
+        GraphDirections direction, GraphRuleEngineResult graphRuleEngineResult)
+    {
+        var stored = await repositoryDataSource.GetRtAssociationsAsync(session, [entity],
+            RtAssociationExtendedQueryOptions.Create(direction, roleId)).ConfigureAwait(false);
+        if (!stored.TryGetValue(entity, out var resultSet) || !resultSet.Items.Any())
+        {
+            return false;
+        }
+
+        var deleted = graphRuleEngineResult.RtAssociationsToDelete.Select(a => a.AssociationId).ToHashSet();
+        return resultSet.Items.All(a => deleted.Contains(a.AssociationId));
     }
 
     /// <summary>

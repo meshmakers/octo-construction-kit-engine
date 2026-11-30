@@ -593,6 +593,30 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
     }
 
     [Fact]
+    public async Task ValidateAsync_DeleteOfEveryCopyOfAMandatoryToOneAssociation_IsRefusedLikeASingleCopy()
+    {
+        var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+        var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+        var target = CreateEntity(TestCkIds.RtCkContinentTypeId);
+        SetupEntityRetrieval(dataSource, [origin, target]);
+        var copies = SetupStoredCopies(dataSource, origin, target, SystemCkIds.RtCkParentChildRoleId, 2);
+        SetupMultiplicity(dataSource, origin, SystemCkIds.RtCkParentChildRoleId, GraphDirections.Outbound,
+            CurrentMultiplicity.Many);
+        SetupStoredEdgesOf(dataSource, origin, copies);
+
+        await engine.ValidateAsync(session, dataSource,
+            [
+                AssociationUpdateInfo.CreateDelete(origin.ToRtEntityId(), target.ToRtEntityId(),
+                    SystemCkIds.RtCkParentChildRoleId)
+            ],
+            originFileResolver, operationResult);
+
+        // The same message as for the delete of a single stored copy (cardinality violation on delete).
+        Assert.True(operationResult.HasFatalErrors);
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 13);
+    }
+
+    [Fact]
     public async Task ValidateAsync_DeleteNamedTwiceOfAnAssociationStoredThreeTimes_DeletesEachCopyOnce()
     {
         var (engine, session, dataSource, operationResult, originFileResolver) = CreateTestObjects();
@@ -736,6 +760,20 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
                 A<RtAssociationExtendedQueryOptions>._))
             .Returns(copies);
         return copies;
+    }
+
+    private static void SetupStoredEdgesOf(IRepositoryDataSource dataSource, RtEntity entity,
+        IReadOnlyList<RtAssociation> edges)
+    {
+        var resultSet = A.Fake<IResultSet<RtAssociation>>();
+        A.CallTo(() => resultSet.Items).Returns(edges);
+        var multipleOrigin = A.Fake<IMultipleOriginResultSet<RtAssociation>>();
+        IResultSet<RtAssociation>? outValue;
+        A.CallTo(() => multipleOrigin.TryGetValue(entity.ToRtEntityId(), out outValue))
+            .Returns(true).AssignsOutAndRefParameters(resultSet);
+        A.CallTo(() => dataSource.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
+                A<RtAssociationExtendedQueryOptions>._))
+            .Returns(multipleOrigin);
     }
 
     private static void SetupEmptyAssociations(IRepositoryDataSource dataSource)

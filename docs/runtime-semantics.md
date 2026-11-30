@@ -79,9 +79,9 @@ stored document of the same association (origin, role, target) would keep a revo
   either `BulkInsertStrategies` value. Duplicates written before the index existed are removed by its explicit
   deduplication (`ITenantContext.DeduplicateRtAssociationsAsync`). `LocalDataSourceCollection` (dev-only local directory
   repository) has no such index.
-- Known limit: a to-one role (multiplicity One) whose association is stored twice loses both copies on a delete without a
-  replacement create; the cardinality check counts the copies as "Many" and does not refuse it. Only data that is
-  already corrupt is affected.
+- A mandatory to-one role (multiplicity One) whose association is stored twice is guarded like one stored once: the
+  stored count says "Many", so the engine reads the stored edges of that role and refuses the delete (message 13,
+  cardinality violation on delete) when the batch deletes every copy without a replacement create.
 
 ## Atomic update of one RecordArray item
 

@@ -198,7 +198,7 @@ public class InheritanceResolverOwnerAttributeTests
         Assert.Contains("Demo1", message.MessageText);
     }
 
-    // ---- AB#9436: multi-valued owner attribute (owner set) ----
+    // ---- Multi-valued owner attribute (owner set) ----
 
     private static CkCompiledModelRoot WithArrayOwner(AttributeValueTypesDto valueType)
     {
@@ -220,6 +220,29 @@ public class InheritanceResolverOwnerAttributeTests
         var demo3 = modelGraph.Types["sample1/Demo3"];
         Assert.Equal("OwnerUserIds", demo3.OwnerAttributePath);
         Assert.True(Contracts.DependencyGraph.CkOwnerAttributePath.IsMultiValued(demo3, "OwnerUserIds",
+            id => modelGraph.Records.TryGetValue(id, out var r) ? r : null));
+        Assert.True(CatalogModelResolver.DeclaresMultiValuedOwner(
+            modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));
+    }
+
+    [Fact]
+    public void OwnerAttribute_StringArrayTerminalInARecord_OK_AndRaisesTheEngineMinimum()
+    {
+        var sampleModel = sampleData.sample1.Builder.Build();
+        sampleModel.Attributes!.Add(new() { AttributeId = "TherapistList", ValueType = AttributeValueTypesDto.StringArray });
+        sampleModel.Records!.Single(r => r.RecordId.Name == "Record1").Attributes!.Add(
+            new() { CkAttributeId = "sample1/TherapistList", AttributeName = "TherapistIds" });
+        var demo1 = sampleModel.Types!.Single(t => t.TypeId.Name == "Demo1");
+        demo1.Attributes!.Add(new() { CkAttributeId = "sample1/Record1", AttributeName = "Care" });
+        demo1.OwnerAttributePath = "Care.TherapistIds";
+
+        OperationResult operationResult = new();
+        var modelGraph = Resolve(sampleModel, operationResult);
+
+        Assert.Empty(operationResult.Messages);
+        var demo3 = modelGraph.Types["sample1/Demo3"];
+        Assert.Equal("Care.TherapistIds", demo3.OwnerAttributePath);
+        Assert.True(Contracts.DependencyGraph.CkOwnerAttributePath.IsMultiValued(demo3, "Care.TherapistIds",
             id => modelGraph.Records.TryGetValue(id, out var r) ? r : null));
         Assert.True(CatalogModelResolver.DeclaresMultiValuedOwner(
             modelGraph.Types["sample1/Demo1"].CkTypeId.ModelId, modelGraph));

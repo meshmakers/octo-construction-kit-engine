@@ -1,4 +1,5 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
@@ -23,7 +24,7 @@ namespace Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 ///     Per owned-only type the CK-model-declared owner attribute path (AB#4978). Types without an
 ///     entry use the default ownership predicate (server-stamped rtCreatedBy); types with an entry
 ///     compare the value at the String- or StringArray-terminated path (Record segments allowed) against
-///     <paramref name="SubjectId" />; a StringArray (owner set, AB#9436) matches when any element is the subject.
+///     <paramref name="SubjectId" />; a StringArray (owner set) matches when any element is the subject.
 /// </param>
 public sealed record RtDataSecurityQueryFilter(
     IReadOnlyCollection<string> ProtectedCkTypeIds,
@@ -136,25 +137,48 @@ public static class RtDataPermissionCkTypeHelper
     }
 
     /// <summary>
-    ///     True when the effective owner attribute of the type ends in a StringArray attribute (AB#9436): the
-    ///     entity has an owner set, every element owns it. False for a String owner attribute, for ownership by
-    ///     rtCreatedBy and when the type or the path cannot be resolved in the tenant's CK cache (then the single-owner
-    ///     rule applies, which never accepts a list as owner value: fail closed).
+    ///     How the type declares the owner of its records: <see cref="RtOwnerAttributeKind.CreatedBy" />
+    ///     without a declared owner attribute or when the type is unknown in the tenant's CK cache (as
+    ///     <see cref="GetEffectiveOwnerAttributePath" />), <see cref="RtOwnerAttributeKind.Single" /> for a String
+    ///     terminal, <see cref="RtOwnerAttributeKind.Set" /> for a StringArray terminal and
+    ///     <see cref="RtOwnerAttributeKind.Unresolved" /> when the declared path does not resolve to either (fail
+    ///     closed: no owner, no owner-scoped write of the owner attribute).
     /// </summary>
     /// <param name="ckCacheService">The CK cache</param>
     /// <param name="tenantId">The tenant id</param>
     /// <param name="rtCkTypeId">The runtime type id</param>
-    public static bool IsOwnerAttributeMultiValued(ICkCacheService ckCacheService, string tenantId,
+    public static RtOwnerAttributeKind GetOwnerAttributeKind(ICkCacheService ckCacheService, string tenantId,
         RtCkId<CkTypeId> rtCkTypeId)
     {
         if (!ckCacheService.TryGetRtCkType(tenantId, rtCkTypeId, out var graph) || graph == null ||
             string.IsNullOrWhiteSpace(graph.OwnerAttributePath))
         {
-            return false;
+            return RtOwnerAttributeKind.CreatedBy;
         }
 
-        return CkOwnerAttributePath.IsMultiValued(graph, graph.OwnerAttributePath!,
+        return GetOwnerAttributeKind(ckCacheService, tenantId, graph, graph.OwnerAttributePath!);
+    }
+
+    /// <summary>
+    ///     The kind of the terminal of <paramref name="ownerAttributePath" /> on <paramref name="type" />:
+    ///     <see cref="RtOwnerAttributeKind.Single" /> (String), <see cref="RtOwnerAttributeKind.Set" /> (StringArray),
+    ///     otherwise <see cref="RtOwnerAttributeKind.Unresolved" /> (a missing segment or record, another value type).
+    /// </summary>
+    /// <param name="ckCacheService">The CK cache (resolves the records the path walks)</param>
+    /// <param name="tenantId">The tenant id</param>
+    /// <param name="type">The type the path starts at</param>
+    /// <param name="ownerAttributePath">The owner attribute path</param>
+    public static RtOwnerAttributeKind GetOwnerAttributeKind(ICkCacheService ckCacheService, string tenantId,
+        CkTypeWithAttributesGraph type, string ownerAttributePath)
+    {
+        var terminal = CkOwnerAttributePath.ResolveTerminal(type, ownerAttributePath,
             recordId => ckCacheService.TryGetCkRecord(tenantId, recordId, out var record) ? record : null);
+        return terminal?.ValueType switch
+        {
+            AttributeValueTypesDto.String => RtOwnerAttributeKind.Single,
+            AttributeValueTypesDto.StringArray => RtOwnerAttributeKind.Set,
+            _ => RtOwnerAttributeKind.Unresolved
+        };
     }
 
     /// <summary>

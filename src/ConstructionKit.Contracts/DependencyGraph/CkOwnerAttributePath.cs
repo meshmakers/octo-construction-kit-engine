@@ -5,7 +5,7 @@ namespace Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 /// <summary>
 ///     Resolves a type's owner attribute path (<c>ownerAttributePath</c>, AB#4978) to its terminal attribute: the
 ///     dot-separated segments walk single-valued Record attributes, the last segment names the owner attribute. The
-///     compiler admits a String terminal (one owner) or, since AB#9436, a StringArray terminal (an owner set, every
+///     compiler admits a String terminal (one owner) or, a StringArray terminal (an owner set, every
 ///     element owns the record). Used by the compiler (minimum engine version) and the runtime (owner-value rules).
 /// </summary>
 public static class CkOwnerAttributePath

@@ -153,17 +153,35 @@ system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller
 (fail closed), association edges, stored derived types, records without type, batched reads, YAML and JSON bulks, system
 path).
 
-## Owner sets: several owners per record (AB#9436)
+## Owner sets: several owners per record
 
 A type may declare an `ownerAttributePath` whose terminal attribute is a **StringArray** (the path may still walk
 single-valued records, e.g. `OwnerUserIds` or `Care.TherapistIds`). The record is then owned by **every subject in the
 list**: an owned-only grant reaches it when the caller's subject id is an element (`RtDataOwnership.IsOwnedBy`, public in
 `Runtime.Contracts.DataPermissions`, used by the write funnel, the evaluator and the asset repository's large binary
-download). An empty list, a missing value or a list with a non-string element is owned by nobody (fail closed). The read
+download). An empty list, a missing value or a list with a non-string element is owned by nobody on these paths (fail closed; the read filter: see the known limitation below). The read
 filter is unchanged: the renderer writes one equality on the stored field, which MongoDB matches when any element of the
 array equals the subject, and the implicit owner index becomes a multikey index. Every read path that uses the filter
 (GraphQL queries, counts, navigation, deep-graph and query exports on a caller-scoped session) and the CK method gateway
 (`CkMethodTargetAccessChecker` -> `IRtDataPermissionEvaluator` after loading the target) follow the owner set.
+
+**The declared terminal decides, and an unresolved path owns nothing.**
+`RtDataPermissionCkTypeHelper.GetOwnerAttributeKind` classifies a type as `CreatedBy` (no owner path, or a type the CK
+cache does not know), `Single` (String terminal), `Set` (StringArray terminal) or `Unresolved` (a declared path whose
+segment, record or terminal value type cannot be resolved in the CK cache). `RtDataOwnership.IsOwnedBy` reads the value
+by that kind: under `Single` only a string is an owner (a stored list is no owner, as before owner sets), under `Set`
+only a list is an owner set (a stored single string is no owner), under `Unresolved` nobody owns the record. The write
+funnel and the caller import never fall back to the single-owner rule for an `Unresolved` path: an owner-scoped change
+that carries the owner attribute is refused (10106), and an update of a stored record answers not found (the ownership
+check fails). Tests: `OwnedOnlyOwnerSetTests` (`GetOwnerAttributeKind_FollowsTheDeclaredTerminal`, the nested path
+`Care.TherapistIds`, the unresolved path, both wrong shapes).
+
+**Known limitation: values only a trusted writer can store.** The read filter is one MongoDB equality and does not know
+the declared shape. A list stored under a String owner attribute, a single string stored under a StringArray, or a list
+with a `null` element such as `[T1, null]` is matched for the string elements by queries and counts, while the by-id
+paths (write funnel, evaluator and CK method gateway, large binary download) treat it as owned by nobody. Owner-scoped
+writers cannot store these shapes (the owner-set rule refuses them); only a full-scope grant or a system session can,
+and the subjects a query then shows the record to are subjects named in the value.
 
 **The owner set cannot be changed by an owner-scoped writer.** Under an enforced owned-only Write grant
 (`DataPermissionRules.IncomingOwnerSetIsAllowed`, message **10106**, text `... cannot change the owner list '<path>'; a
@@ -180,7 +198,7 @@ Whether the caller is in the stored list is the ownership check (4973 / not foun
 and system sessions may write any list.
 
 **Who maintains the list.** The engine does not derive the list from associations. Keeping it current is the duty of
-the CK method that changes the relation (for Ordi: assigning a therapist to a patient): its handler runs with service
+the CK method that changes the relation (in a clinic app: assigning a therapist to a patient): its handler runs with service
 rights, reads the links (for example `TreatedBy`) and the linked accounts, and writes the list from that server-side
 data, never from a caller parameter. A generic association write that relinks records without that method leaves the
 list unchanged, so the newly linked user does not see the record until the method runs (stale but fail closed). Give
@@ -192,7 +210,7 @@ callers are kept from changing it by the owner-set rule above.
 attribute on any type carries `minEngineVersion` `CkEngineVersion.MultiValuedOwnerMinEngineVersion` (3.5.90), so an older
 engine refuses it with message 126 instead of comparing the list as a single string.
 
-**Migrating from a single owner field** (the Ordi go-live workaround: a String `OwnerUserId` kept current by CK methods):
+**Migrating from a single owner field** (an app that started with a String `OwnerUserId` kept current by CK methods):
 
 1. Add a StringArray attribute (e.g. `OwnerUserIds`) to the type and switch `ownerAttributePath` to it in a new CK model
    version (a minor version: `ownerAttributePath` changes are classified by the semver classifier; the model now needs

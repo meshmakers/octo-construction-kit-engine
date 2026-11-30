@@ -43,7 +43,7 @@ internal static class DataPermissionRules
     /// <summary>
     ///     Ownership predicate for owned-only grants (AB#4978): the owner is the value of the CK-declared
     ///     owner attribute path, or the stamped creator when the type declares none; a StringArray owner attribute is an
-    ///     owner set and every element owns the entity (AB#9436, <see cref="RtDataOwnership" />). Entities without an
+    ///     owner set and every element owns the entity (<see cref="RtDataOwnership" />). Entities without an
     ///     owner value are never owned (fail closed). A stored entity without a CK type cannot be resolved along a declared
     ///     owner attribute path, so it is never owned either (AB#10108; before, the path lookup threw).
     /// </summary>
@@ -79,7 +79,7 @@ internal static class DataPermissionRules
     /// <summary>
     ///     The owner value a change writes: the string at <paramref name="ownerAttributePath" /> of the
     ///     incoming entity, walked over its own attributes and nested records without the CK cache (the compiler
-    ///     admits only a single-valued String terminal reached through records). A missing segment, a value
+    ///     admits a String or StringArray terminal reached through records; this is the String rule). A missing segment, a value
     ///     of another shape or a missing payload yields null, which is never the caller (fail closed).
     /// </summary>
     internal static string? GetIncomingOwnerValue(RtTypeWithAttributes? payload, string ownerAttributePath)
@@ -88,7 +88,7 @@ internal static class DataPermissionRules
     }
 
     /// <summary>
-    ///     The owner set a change writes to a StringArray owner attribute (AB#9436): the list at
+    ///     The owner set a change writes to a StringArray owner attribute: the list at
     ///     <paramref name="ownerAttributePath" /> of the incoming entity, as a set. A single string, a list with a
     ///     non-string element, a missing segment or a missing payload yields null, which never passes (fail closed).
     /// </summary>
@@ -130,7 +130,7 @@ internal static class DataPermissionRules
     }
 
     /// <summary>
-    ///     The owner-set rule of an owned-only Write grant on a type with a StringArray owner attribute (AB#9436): a
+    ///     The owner-set rule of an owned-only Write grant on a type with a StringArray owner attribute: a
     ///     change that carries the owner attribute may not change the owner set. On insert (or when there is no stored
     ///     owner set to keep) the incoming set must be exactly {caller}; on update or replace it must equal the stored
     ///     set, order and duplicates ignored. Whether the caller is in the stored set is the ownership check's concern.

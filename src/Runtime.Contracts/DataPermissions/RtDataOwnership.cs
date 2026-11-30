@@ -1,11 +1,12 @@
 using System.Collections;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 namespace Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 
 /// <summary>
-///     The ownership predicate of owned-only data permissions (AB#4978, owner sets AB#9436), shared by the engine's
+///     The ownership predicate of owned-only data permissions (AB#4978, owner sets), shared by the engine's
 ///     write funnel and permission evaluator and by services that check ownership themselves (large binary download).
 ///     The owner of an entity is the value of the CK-declared owner attribute path, or the server-stamped creator when
 ///     the type declares none. A String owner attribute holds one owner; a StringArray owner attribute holds an owner
@@ -50,9 +51,11 @@ public static class RtDataOwnership
 
     /// <summary>
     ///     True when <paramref name="subjectId" /> owns <paramref name="entity" />: it is the stamped creator (no
-    ///     declared owner attribute), or it is the value or an element of the value at
-    ///     <paramref name="ownerAttributePath" />. An entity without an owner value, a stored entity without a CK type
-    ///     under a declared owner path and a missing subject are never owned (fail closed).
+    ///     declared owner attribute), the string at a String owner attribute, or an element of the list at a
+    ///     StringArray owner attribute (<see cref="RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(ICkCacheService, string, CkTypeWithAttributesGraph, string)" />).
+    ///     An entity without an owner value or with a value of the other shape, a stored entity without a CK type (or
+    ///     with a type the CK cache does not know) under a declared owner path, a path that does not resolve to a String
+    ///     or StringArray terminal and a missing subject are never owned (fail closed).
     /// </summary>
     /// <param name="entity">The stored entity</param>
     /// <param name="ckCacheService">The CK cache (resolves the owner path)</param>
@@ -76,12 +79,24 @@ public static class RtDataOwnership
             return entity.RtCreatedBy != null && entity.RtCreatedBy == subjectId;
         }
 
-        if (entity.CkTypeId == null)
+        if (entity.CkTypeId == null || !ckCacheService.TryGetRtCkType(tenantId, entity.CkTypeId, out var type) ||
+            type == null)
         {
             return false;
         }
 
-        var owners = ToOwnerSet(entity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath));
-        return owners != null && owners.Contains(subjectId);
+        // The declared value type decides the shape: a String owner attribute holds one owner (a stored list is no
+        // owner), a StringArray owner attribute holds an owner set (a stored single string is no owner set). A path
+        // that does not resolve to either owns nothing; it never falls back to another rule (fail closed).
+        var kind = RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(ckCacheService, tenantId, type,
+            ownerAttributePath);
+        var value = entity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath);
+        return kind switch
+        {
+            RtOwnerAttributeKind.Single => value is string owner && owner == subjectId,
+            RtOwnerAttributeKind.Set => value is not string && ToOwnerSet(value) is { } owners &&
+                                        owners.Contains(subjectId),
+            _ => false
+        };
     }
 }

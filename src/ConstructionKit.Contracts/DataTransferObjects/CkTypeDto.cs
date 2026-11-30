@@ -87,8 +87,8 @@ public class CkTypeDto : CkTypeWithAttributesDto
     ///     ownership is the server-stamped rtCreatedBy. Inherited along the derivedFromCkTypeId chain;
     ///     a derived type may override it (nearest declared path wins). Dot-separated segments traverse
     ///     single-valued Record attributes (RecordArray segments are rejected); the terminal segment must be
-    ///     of value type String (one owner) or StringArray (an owner set: every element owns the entity,
-    ///     AB#9436, raises the model's minEngineVersion). Associations are not traversable.
+    ///     of value type String (one owner) or StringArray (an owner set: every element owns the entity;
+    ///     raises the model's minEngineVersion). Associations are not traversable.
     /// </summary>
     [YamlMember(DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
     public string? OwnerAttributePath { get; set; }

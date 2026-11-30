@@ -37,7 +37,7 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     private const string OtherUser = "someone-else";
     private const string OwnedRole = "NoteOwner";
     private const string OwnedNoteType = "Test/OwnedNote";
-    private const string SharedNoteType = "Test/SharedNote"; // AB#9436: owner set (StringArray "Owners")
+    private const string SharedNoteType = "Test/SharedNote"; // Owner set (StringArray "Owners")
     private const string CreatorNoteType = "Test/CreatorNote";
     private const string ClosedType = "Test/Closed";
     private const string OpenNoteType = "Test/OpenNote";
@@ -324,7 +324,7 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         return dto;
     }
 
-    // ---- AB#9436: owner sets (StringArray owner attribute) through the caller import ----
+    // ---- Owner sets (StringArray owner attribute) through the caller import ----
 
     [Fact]
     public async Task OwnedOnlyCaller_ImportsNewRecordListingAnotherOwner_IsRefusedWith10106()

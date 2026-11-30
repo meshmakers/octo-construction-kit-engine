@@ -13,7 +13,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 
 /// <summary>
-///     AB#9436: a multi-valued owner attribute (an <c>ownerAttributePath</c> ending in a StringArray) is an owner set;
+///     A multi-valued owner attribute (an <c>ownerAttributePath</c> ending in a StringArray) is an owner set;
 ///     every element owns the record. One test per abuse case of the invariant (work item comment), on the real write
 ///     funnel (data-permission guard, BulkRtMutation, entity rule engine) over an in-memory collection and on the public
 ///     permission evaluator the CK method gateway uses: each owner sees and writes the record, nobody else with an
@@ -31,7 +31,14 @@ public class OwnedOnlyOwnerSetTests : HiddenOrMissingWriteFixture
     private const string T2 = "therapist-2";
     private const string T3 = "therapist-3";
 
+    private const string CaredPatientType = "Test/CaredPatient";
+    private const string BrokenPatientType = "Test/BrokenPatient";
+    private const string NestedOwnerPath = "Care.TherapistIds";
+
     private readonly RtCkId<CkTypeId> _patientTypeId;
+    private readonly RtCkId<CkTypeId> _caredPatientTypeId;
+    private readonly RtCkId<CkTypeId> _brokenPatientTypeId;
+    private readonly RtCkId<CkRecordId> _careRecordId;
 
     public OwnedOnlyOwnerSetTests()
     {
@@ -45,16 +52,56 @@ public class OwnedOnlyOwnerSetTests : HiddenOrMissingWriteFixture
             ownerAttributePath: OwnersAttribute);
         RegisterGraph(patientGraph);
         _patientTypeId = patientGraph.CkTypeId.ToRtCkId();
+
+        // A nested owner set: the owner path walks the single-valued record Care to its StringArray TherapistIds.
+        var careRecord = new CkRecordGraph(new CkId<CkRecordId>("Test-1.0.0/Care"), false, false, [], null, [], [],
+            new[] { SecretTestModel.Attr("TherapistIds", AttributeValueTypesDto.StringArray) }
+                .ToDictionary(a => a.CkAttributeId, a => a), "Care");
+        RegisterRecord(careRecord);
+        _careRecordId = careRecord.CkRecordId.ToRtCkId();
+        var caredGraph = PatientGraphWithCare("CaredPatient", careRecord.CkRecordId);
+        RegisterGraph(caredGraph);
+        _caredPatientTypeId = caredGraph.CkTypeId.ToRtCkId();
+
+        // The same declared path whose record the CK cache does not know: the terminal cannot be resolved.
+        var brokenGraph = PatientGraphWithCare("BrokenPatient", new CkId<CkRecordId>("Test-1.0.0/UnknownCare"));
+        RegisterGraph(brokenGraph);
+        _brokenPatientTypeId = brokenGraph.CkTypeId.ToRtCkId();
+    }
+
+    private static CkTypeGraph PatientGraphWithCare(string name, CkId<CkRecordId> careRecordId) =>
+        new(new CkId<CkTypeId>($"Test-1.0.0/{name}"), false, false, true, [], null, null, [], [],
+            new[]
+            {
+                SecretTestModel.Attr("Name", AttributeValueTypesDto.String),
+                SecretTestModel.Attr("Care", AttributeValueTypesDto.Record, recordId: careRecordId)
+            }.ToDictionary(a => a.CkAttributeId, a => a), [], new CkGraphDirectedAssociations([]), name, false,
+            ownerAttributePath: NestedOwnerPath);
+
+    private void RegisterRecord(CkRecordGraph record)
+    {
+        CkRecordGraph? ignored;
+        var rtId = record.CkRecordId.ToRtCkId();
+        A.CallTo(() => Model.Cache.TryGetRtCkRecord(SecretTestModel.TenantId,
+                A<RtCkId<CkRecordId>>.That.Matches(id => id != null && id.FullName == rtId.FullName), out ignored))
+            .Returns(true).AssignsOutAndRefParameters(record);
+        A.CallTo(() => Model.Cache.TryGetCkRecord(SecretTestModel.TenantId,
+                A<CkId<CkRecordId>>.That.Matches(id => id != null && id.FullName == record.CkRecordId.FullName),
+                out ignored))
+            .Returns(true).AssignsOutAndRefParameters(record);
+        A.CallTo(() => Model.Cache.GetRtCkRecord(SecretTestModel.TenantId,
+                A<RtCkId<CkRecordId>>.That.Matches(id => id != null && id.FullName == rtId.FullName)))
+            .Returns(record);
     }
 
     private static RtDataPolicyTable Policies() =>
         new(
         [
-            // The Ordi shape: therapists read and write the patients they treat, the front desk reads and writes all.
-            new RtDataPolicyRule("owned", new HashSet<string> { PatientType },
+            // A clinic: therapists read and write the patients they treat, the front desk reads and writes all.
+            new RtDataPolicyRule("owned", new HashSet<string> { PatientType, CaredPatientType, BrokenPatientType },
                 [RtDataAction.Read, RtDataAction.Write, RtDataAction.Delete], true, false,
                 new HashSet<string> { OwnedRole }),
-            new RtDataPolicyRule("full", new HashSet<string> { PatientType },
+            new RtDataPolicyRule("full", new HashSet<string> { PatientType, CaredPatientType, BrokenPatientType },
                 [RtDataAction.Read, RtDataAction.Write, RtDataAction.Delete], false, false,
                 new HashSet<string> { FullRole })
         ]);
@@ -320,12 +367,145 @@ public class OwnedOnlyOwnerSetTests : HiddenOrMissingWriteFixture
     }
 
     [Fact]
-    public void IsOwnerAttributeMultiValued_FollowsTheDeclaredValueType()
+    public void GetOwnerAttributeKind_FollowsTheDeclaredTerminal()
     {
-        Assert.True(RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued(Model.Cache, SecretTestModel.TenantId,
-            _patientTypeId));
-        Assert.False(RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued(Model.Cache, SecretTestModel.TenantId,
-            new RtCkId<CkTypeId>("Test/Unknown")));
+        Assert.Equal(RtOwnerAttributeKind.Set, Kind(_patientTypeId));
+        Assert.Equal(RtOwnerAttributeKind.Set, Kind(_caredPatientTypeId));
+        Assert.Equal(RtOwnerAttributeKind.Unresolved, Kind(_brokenPatientTypeId));
+        Assert.Equal(RtOwnerAttributeKind.CreatedBy, Kind(new RtCkId<CkTypeId>("Test/Unknown")));
+        Assert.Equal(RtOwnerAttributeKind.Single, RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(Model.Cache,
+            SecretTestModel.TenantId, Model.Config, "Name"));
+        Assert.Equal(RtOwnerAttributeKind.Unresolved, RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(Model.Cache,
+            SecretTestModel.TenantId, Model.Config, "Settings.Timeout"));
+    }
+
+    // ---- Shape: the declared value type decides, a value of the other shape is no owner ----
+
+    [Fact]
+    public void IsOwnedBy_ASingleStringStoredUnderAStringArrayOwner_IsOwnedByNobody()
+    {
+        var stored = Patient(OctoObjectId.GenerateNewId(), T1);
+
+        Assert.False(DataPermissionRules.IsOwnedBy(stored, Model.Cache, SecretTestModel.TenantId, OwnersAttribute,
+            RtSecurityContext.ForUser(T1, [OwnedRole])));
+    }
+
+    [Fact]
+    public void IsOwnedBy_AListStoredUnderAStringOwner_IsOwnedByNobody()
+    {
+        var single = new CkTypeGraph(new CkId<CkTypeId>("Test-1.0.0/Ticket"), false, false, true, [], null, null,
+            [], [],
+            new[] { SecretTestModel.Attr("AssigneeId", AttributeValueTypesDto.String) }
+                .ToDictionary(a => a.CkAttributeId, a => a), [], new CkGraphDirectedAssociations([]), "Ticket", false,
+            ownerAttributePath: "AssigneeId");
+        RegisterGraph(single);
+        var ticket = new RtEntity(single.CkTypeId.ToRtCkId(), OctoObjectId.GenerateNewId());
+        ticket.SetAttributeRawValue("AssigneeId", new List<string> { T1 });
+        var assigned = new RtEntity(single.CkTypeId.ToRtCkId(), OctoObjectId.GenerateNewId());
+        assigned.SetAttributeRawValue("AssigneeId", T1);
+        var caller = RtSecurityContext.ForUser(T1, [OwnedRole]);
+
+        Assert.False(DataPermissionRules.IsOwnedBy(ticket, Model.Cache, SecretTestModel.TenantId, "AssigneeId",
+            caller));
+        Assert.True(DataPermissionRules.IsOwnedBy(assigned, Model.Cache, SecretTestModel.TenantId, "AssigneeId",
+            caller));
+    }
+
+    // ---- A nested owner set (Care.TherapistIds) ----
+
+    [Theory]
+    [InlineData(T1, true)]
+    [InlineData(T2, true)]
+    [InlineData(T3, false)]
+    public void NestedOwnerSet_IsOwnedBy_IsMembershipInTheStoredList(string subject, bool expected)
+    {
+        var stored = CaredPatient(_caredPatientTypeId, new List<string> { T1, T2 });
+
+        Assert.Equal(expected, DataPermissionRules.IsOwnedBy(stored, Model.Cache, SecretTestModel.TenantId,
+            NestedOwnerPath, RtSecurityContext.ForUser(subject, [OwnedRole])));
+    }
+
+    [Fact]
+    public async Task NestedOwnerSet_InsertListingAnotherOwner_OrASingleString_IsRefused()
+    {
+        foreach (var owners in new object?[] { new List<string> { T1, T2 }, T1, null })
+        {
+            Fake.ClearRecordedCalls(Collection);
+            var answer = await AnswerOfAsync(() => ApplyAsync(Repository(Policies()), Therapist(T1),
+                [EntityUpdateInfo<RtEntity>.CreateInsert(CaredPatient(_caredPatientTypeId, owners))]), default);
+
+            AssertOwnerValueRefused(answer);
+            AssertNothingWritten();
+        }
+    }
+
+    [Fact]
+    public async Task NestedOwnerSet_InsertListingOnlyTheCaller_IsWritten()
+    {
+        await ApplyAsync(Repository(Policies()), Therapist(T1),
+            [EntityUpdateInfo<RtEntity>.CreateInsert(CaredPatient(_caredPatientTypeId, new List<string> { T1 }))]);
+
+        Assert.NotEmpty(Writes());
+    }
+
+    [Fact]
+    public async Task NestedOwnerSet_UpdateReplacingTheListWithASingleString_IsRefusedAndTheRecordIsUnchanged()
+    {
+        var stored = CaredPatient(_caredPatientTypeId, new List<string> { T1, T2 });
+        stored.RtCreatedBy = "front-desk";
+        StoredEntities[stored.RtId] = stored;
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(Repository(Policies()), Therapist(T1),
+            [Update(CaredPatient(_caredPatientTypeId, T1, stored.RtId))]), stored.RtId);
+
+        AssertOwnerValueRefused(answer);
+        AssertNothingWritten();
+    }
+
+    // ---- A declared owner path that does not resolve fails closed ----
+
+    [Fact]
+    public async Task UnresolvedOwnerPath_InsertNamingTheCaller_IsRefused_NeverTheSingleOwnerRule()
+    {
+        foreach (var owners in new object?[] { T1, new List<string> { T1 } })
+        {
+            Fake.ClearRecordedCalls(Collection);
+            var answer = await AnswerOfAsync(() => ApplyAsync(Repository(Policies()), Therapist(T1),
+                [EntityUpdateInfo<RtEntity>.CreateInsert(CaredPatient(_brokenPatientTypeId, owners))]), default);
+
+            AssertOwnerValueRefused(answer);
+            AssertNothingWritten();
+        }
+    }
+
+    [Fact]
+    public async Task UnresolvedOwnerPath_StoredRecord_IsOwnedByNobody_AndAnUpdateIsNotFound()
+    {
+        var stored = CaredPatient(_brokenPatientTypeId, T1);
+        stored.RtCreatedBy = "front-desk";
+        StoredEntities[stored.RtId] = stored;
+
+        Assert.False(DataPermissionRules.IsOwnedBy(stored, Model.Cache, SecretTestModel.TenantId, NestedOwnerPath,
+            RtSecurityContext.ForUser(T1, [OwnedRole])));
+        var nameOnly = new RtEntity(_brokenPatientTypeId, stored.RtId);
+        nameOnly.SetAttributeRawValue("Name", "renamed");
+        var answer = await AnswerOfAsync(() => ApplyAsync(Repository(Policies()), Therapist(T1), [Update(nameOnly)]),
+            stored.RtId);
+
+        AssertNotFound(answer);
+        AssertNothingWritten();
+    }
+
+    private RtOwnerAttributeKind Kind(RtCkId<CkTypeId> typeId) =>
+        RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(Model.Cache, SecretTestModel.TenantId, typeId);
+
+    private RtEntity CaredPatient(RtCkId<CkTypeId> typeId, object? therapistIds, OctoObjectId? rtId = null)
+    {
+        var entity = new RtEntity(typeId, rtId ?? OctoObjectId.GenerateNewId());
+        entity.SetAttributeRawValue("Name", "patient");
+        entity.SetAttributeRawValue("Care",
+            new RtRecord(_careRecordId, new Dictionary<string, object?> { ["TherapistIds"] = therapistIds }));
+        return entity;
     }
 
     private RtDataPermissionEvaluator Evaluator(out IRuntimeRepository repository)

@@ -75,7 +75,7 @@ public static class CkEngineVersion
     public const string WriteAccessMinEngineVersion = "3.5.71";
 
     /// <summary>
-    ///     The lowest engine version that enforces a multi-valued owner attribute (AB#9436): an <c>ownerAttributePath</c>
+    ///     The lowest engine version that enforces a multi-valued owner attribute: an <c>ownerAttributePath</c>
     ///     whose terminal attribute is a StringArray. An older engine compares the owner value as a single string, so it
     ///     would refuse every owner of such a record and, worse, would not apply the owner-set rule of owned-only writers
     ///     (fail-open on the owner list). A model that declares such an owner path on any type carries this value as

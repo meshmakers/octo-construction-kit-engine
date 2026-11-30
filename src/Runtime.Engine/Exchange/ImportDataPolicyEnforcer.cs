@@ -228,21 +228,26 @@ internal sealed class ImportDataPolicyEnforcer
 
         if (ownerAttributePath != null)
         {
-            // An import writes the whole document (Replace semantics). AB#9436: a StringArray owner attribute is an
+            // An import writes the whole document (Replace semantics). A StringArray owner attribute is an
             // owner set; the import may not change it (a new record lists only the caller, a stored one keeps its set).
-            var ownerSet = RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued(_ckCacheService, _tenantId,
-                ckTypeId);
-            var allowed = ownerSet
-                ? DataPermissionRules.IncomingOwnerSetIsAllowed(EntityModOptions.Replace, entity, ownerAttributePath,
+            // A declared path that does not resolve to a String or StringArray terminal refuses every import of the
+            // type under the owned-only grant (an import always carries the owner attribute; fail closed).
+            var ownerKind = RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(_ckCacheService, _tenantId, ckTypeId);
+            var allowed = ownerKind switch
+            {
+                RtOwnerAttributeKind.Set => DataPermissionRules.IncomingOwnerSetIsAllowed(EntityModOptions.Replace,
+                    entity, ownerAttributePath,
                     DataPermissionRules.GetStoredOwnerSet(storedEntity, _ckCacheService, _tenantId,
                         ownerAttributePath),
-                    _securityContext)
-                : DataPermissionRules.IncomingOwnerIsCaller(EntityModOptions.Replace, entity, ownerAttributePath,
-                    _securityContext);
+                    _securityContext),
+                RtOwnerAttributeKind.Single => DataPermissionRules.IncomingOwnerIsCaller(EntityModOptions.Replace,
+                    entity, ownerAttributePath, _securityContext),
+                _ => false
+            };
             if (!allowed)
             {
                 offenders.Add(DataPermissionRules.OwnerValueRefused(ckTypeId, entity.RtId, ownerAttributePath,
-                    ownerSet));
+                    ownerKind == RtOwnerAttributeKind.Set));
             }
 
             return;

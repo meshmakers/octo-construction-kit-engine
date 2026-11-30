@@ -70,7 +70,7 @@ internal static class DataPermissionWriteGuard
             var ownershipCheckIds = new List<OctoObjectId>();
             var ownerAttributePathResolved = false;
             string? ownerAttributePath = null;
-            var ownerSet = false;
+            var ownerKind = RtOwnerAttributeKind.CreatedBy;
 
             foreach (var item in typeGroup)
             {
@@ -97,16 +97,25 @@ internal static class DataPermissionWriteGuard
                             {
                                 ownerAttributePath = RtDataPermissionCkTypeHelper.GetEffectiveOwnerAttributePath(
                                     ckCacheService, tenantId, typeGroup.Key);
-                                ownerSet = ownerAttributePath != null &&
-                                           RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued(ckCacheService,
-                                               tenantId, typeGroup.Key);
+                                ownerKind = ownerAttributePath == null
+                                    ? RtOwnerAttributeKind.CreatedBy
+                                    : RtDataPermissionCkTypeHelper.GetOwnerAttributeKind(ckCacheService, tenantId,
+                                        typeGroup.Key);
                                 ownerAttributePathResolved = true;
                             }
 
                             bool allowed;
-                            if (ownerSet)
+                            if (ownerKind == RtOwnerAttributeKind.Unresolved)
                             {
-                                // AB#9436: an owner set may not change; an update or replace compares with the stored
+                                // A declared owner path that does not resolve to a String or StringArray terminal:
+                                // no owner-scoped write may carry the owner attribute (fail closed, never the
+                                // single-owner rule).
+                                allowed = !DataPermissionRules.ChangeCarriesOwner(item.ModOption, item.RtEntity,
+                                    ownerAttributePath!);
+                            }
+                            else if (ownerKind == RtOwnerAttributeKind.Set)
+                            {
+                                // An owner set may not change; an update or replace compares with the stored
                                 // set (the raw document, as the ownership check reads it).
                                 var stored = item.ModOption != EntityModOptions.Insert && item.RtId != null &&
                                              DataPermissionRules.ChangeCarriesOwner(item.ModOption, item.RtEntity,
@@ -129,7 +138,8 @@ internal static class DataPermissionWriteGuard
                             if (!allowed)
                             {
                                 operationResult.AddMessage(DataPermissionRules.OwnerValueRefused(typeGroup.Key,
-                                    item.RtId ?? item.RtEntity?.RtId, ownerAttributePath!, ownerSet));
+                                    item.RtId ?? item.RtEntity?.RtId, ownerAttributePath!,
+                                    ownerKind == RtOwnerAttributeKind.Set));
                             }
                         }
 

@@ -116,7 +116,7 @@ internal class CatalogModelResolver : ModelResolver, ICatalogModelResolver
         // so does a model whose dependencies need it — an older engine could not resolve them, so the model goes to
         // ck-models/v3 as well (CkCatalogLayout.RequiresV3 follows MinEngineVersion).
         var required = new List<string?> { CkEngineVersion.GetRequiredMinEngineVersion(compiledModel) };
-        // AB#9436: a type of this model that declares a StringArray owner attribute needs an engine with the owner-set
+        // A type of this model that declares a StringArray owner attribute needs an engine with the owner-set
         // rules. Resolved on the graph, because the owner attribute may come from a base type of another model.
         if (DeclaresMultiValuedOwner(compileCandidate.ModelId, modelGraph))
         {
@@ -380,7 +380,7 @@ internal class CatalogModelResolver : ModelResolver, ICatalogModelResolver
 
     /// <summary>
     ///     True when a type of the model <paramref name="modelId" /> declares an owner attribute path whose terminal
-    ///     attribute is a StringArray (AB#9436). Inherited declarations are covered by the declaring model's own
+    ///     attribute is a StringArray. Inherited declarations are covered by the declaring model's own
     ///     <c>minEngineVersion</c>, which a dependent model takes over through its dependencies.
     /// </summary>
     internal static bool DeclaresMultiValuedOwner(CkModelId modelId, CkModelGraph modelGraph)

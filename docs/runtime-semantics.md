@@ -74,10 +74,14 @@ stored document of the same association (origin, role, target) would keep a revo
   twice.
 - A batch that names the same create or delete twice is applied once: one copy is stored, and the cardinality checks
   count it once.
-- The store enforces uniqueness: `octo-construction-kit-engine-mongodb` holds a unique index on the active association
-  documents and skips stored associations in a bulk import with either `BulkInsertStrategies` value. Duplicates written
-  before the index existed are removed by its explicit deduplication (`ITenantContext.DeduplicateRtAssociationsAsync`).
-  `LocalDataSourceCollection` (dev-only local directory repository) has no such index.
+- The store enforces uniqueness from the `octo-construction-kit-engine-mongodb` release that ships with this change
+  (its CHANGELOG): a unique index on the active association documents, and a bulk import skips stored associations with
+  either `BulkInsertStrategies` value. Duplicates written before the index existed are removed by its explicit
+  deduplication (`ITenantContext.DeduplicateRtAssociationsAsync`). `LocalDataSourceCollection` (dev-only local directory
+  repository) has no such index.
+- Known limit: a to-one role (multiplicity One) whose association is stored twice loses both copies on a delete without a
+  replacement create; the cardinality check counts the copies as "Many" and does not refuse it. Only data that is
+  already corrupt is affected.
 
 ## Atomic update of one RecordArray item
 

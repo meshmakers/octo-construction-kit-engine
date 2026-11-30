@@ -84,7 +84,7 @@ public static class CkEngineVersion
     ///     rule</b> (the next patch after the last <c>r3.5.x</c> tag at merge time); raise it before merging when a release
     ///     was cut in between.
     /// </summary>
-    public const string MultiValuedOwnerMinEngineVersion = "3.5.88";
+    public const string MultiValuedOwnerMinEngineVersion = "3.5.90";
 
     private static readonly Version? RunningVersion = ReadRunningVersion(typeof(CkEngineVersion).Assembly);
 

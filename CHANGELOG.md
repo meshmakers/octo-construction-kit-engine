@@ -27,7 +27,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `RtDataPermissionCkTypeHelper.IsOwnerAttributeMultiValued`; `CkOwnerAttributePath` (`ConstructionKit.Contracts`)
   resolves the terminal attribute. Under an owned-only Write grant the list cannot be changed (message 10106): an insert
   lists exactly the caller, an update or replace keeps the stored set; the caller RT import applies the same rule. A
-  model that declares such an owner path carries `minEngineVersion` 3.5.88 (`CkEngineVersion.MultiValuedOwnerMinEngineVersion`,
+  model that declares such an owner path carries `minEngineVersion` 3.5.90 (`CkEngineVersion.MultiValuedOwnerMinEngineVersion`,
   raise before merging when a release was cut in between). String owner attributes are unchanged. The list is
   maintained by CK method handlers with service rights; the engine does not derive it from associations. Docs:
   `docs/data-permissions.md` "Owner sets". Tests: `OwnedOnlyOwnerSetTests`, `ImportRtModelCommandDataPolicyTests`,

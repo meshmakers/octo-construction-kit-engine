@@ -189,14 +189,14 @@ same pipeline). The owner attribute itself cannot be `Hidden` or `MethodOnly` (c
 callers are kept from changing it by the owner-set rule above.
 
 **Compatibility.** Additive: String owner attributes behave exactly as before. A model that declares a StringArray owner
-attribute on any type carries `minEngineVersion` `CkEngineVersion.MultiValuedOwnerMinEngineVersion` (3.5.88), so an older
+attribute on any type carries `minEngineVersion` `CkEngineVersion.MultiValuedOwnerMinEngineVersion` (3.5.90), so an older
 engine refuses it with message 126 instead of comparing the list as a single string.
 
 **Migrating from a single owner field** (the Ordi go-live workaround: a String `OwnerUserId` kept current by CK methods):
 
 1. Add a StringArray attribute (e.g. `OwnerUserIds`) to the type and switch `ownerAttributePath` to it in a new CK model
    version (a minor version: `ownerAttributePath` changes are classified by the semver classifier; the model now needs
-   engine 3.5.88). Keep the old String attribute for one version.
+   engine 3.5.90). Keep the old String attribute for one version.
 2. Let the maintenance method write the list instead of the single value.
 3. Backfill once with the maintenance method (system session) for every record: the list from the current links, or
    `[OwnerUserId]` where the links are not modelled yet. Until the backfill ran, a record without a list is visible to

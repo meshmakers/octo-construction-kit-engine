@@ -69,6 +69,8 @@ stored document of the same association (origin, role, target) would keep a revo
 
 - `ApplyChanges` with `AssociationModOptionsDto.Delete` deletes **every** stored document of the association, not only
   the first one (`GraphRuleEngine.ValidateAssociationsToDelete`). An entity delete removed every copy before.
+  Exception: `LocalRepositoryDataSource` (dev-only local directory repository) looks up one stored copy per
+  association, so a duplicate there loses only one copy per delete; no service uses it.
 - A create of an association that is already stored (once or more) answers `AssociationAlreadyExists` (message 16,
   thrown as `RuntimeRepositoryException`); it no longer fails with an `ArgumentException` when the association is stored
   twice.
@@ -82,6 +84,8 @@ stored document of the same association (origin, role, target) would keep a revo
 - A mandatory to-one role (multiplicity One) whose association is stored twice is guarded like one stored once: the
   stored count says "Many", so - when the batch creates no edge of that role - the engine reads the stored edges of
   the role and refuses the delete (message 13, cardinality violation on delete) when the batch deletes all of them.
+  Edges removed by an entity delete in the same batch are not part of this check (as for a role stored once, an
+  entity delete cascades without a cardinality check).
 
 ## Atomic update of one RecordArray item
 

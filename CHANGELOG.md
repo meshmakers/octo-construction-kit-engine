@@ -7,6 +7,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Fixed
+
+- **A delete of an association removes every stored copy (AB#10148, security).** An association (origin, role, target)
+  stored more than once - written before the store enforced uniqueness - lost only one copy on
+  `ApplyChanges(... AssociationModOptionsDto.Delete)`, so the remaining copy kept a revoked role or data permission
+  effective. `GraphRuleEngine` now deletes every stored document of the association. A create of an association stored
+  twice answers `AssociationAlreadyExists` instead of an `ArgumentException` from a duplicate dictionary key, and a
+  batch that names the same create or delete twice applies it once. Deleting every copy of a mandatory to-one
+  association is refused like deleting a single stored one (cardinality violation on delete). The check fails closed when the read of the stored edges comes back empty. No interface, CK model or data change; the unique
+  index and the deduplication of existing duplicates are in `octo-construction-kit-engine-mongodb`. Covered by
+  `GraphRuleEngineTests` (region "Duplicated Association Tests") and engine-mongodb `AssociationDuplicateTests`.
+
 ### Added
 
 - **Stable error codes of the released-document refusals (AB#9760).** `ReleasedDocumentLockedException.ErrorCode`

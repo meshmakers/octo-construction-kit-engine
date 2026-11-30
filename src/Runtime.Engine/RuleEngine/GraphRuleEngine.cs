@@ -37,13 +37,24 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var graphValidationResult = new GraphRuleEngineResult();
 
         var validatedAssociationUpdateInfoList = new List<AssociationUpdateInfo>();
+        // A batch that names the same create or delete twice is applied once: a create stores one copy, and the
+        // cardinality checks count it once.
+        var seenUpdates =
+            new HashSet<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId> RoleId,
+                AssociationModOptionsDto ModOption)>();
         foreach (var associationUpdateInfo in associationUpdateInfoList)
         {
             var associationRole =
                 ckCache.GetRtCkAssociationRole(repositoryDataSource.TenantId, associationUpdateInfo.RoleId);
+            var roleId = associationRole.CkRoleId.ToRtCkId();
+            if (!seenUpdates.Add((associationUpdateInfo.Origin, associationUpdateInfo.Target, roleId,
+                    associationUpdateInfo.ModOption)))
+            {
+                continue;
+            }
 
             validatedAssociationUpdateInfoList.Add(new AssociationUpdateInfo(associationUpdateInfo.Origin,
-                associationUpdateInfo.Target, associationRole.CkRoleId.ToRtCkId(), associationUpdateInfo.ModOption));
+                associationUpdateInfo.Target, roleId, associationUpdateInfo.ModOption));
         }
 
         // Validate if the associations are valid to be added/deleted based on the current database content
@@ -100,11 +111,11 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
             .ConfigureAwait(false);
 
         await ValidateOrigin(session, repositoryDataSource, associationUpdateInfoList, originEntities, targetEntities,
-                originFileResolver, entityUpdateInfoList,
+                originFileResolver, entityUpdateInfoList, graphRuleEngineResult,
                 operationResult)
             .ConfigureAwait(false);
         await ValidateTarget(session, repositoryDataSource, associationUpdateInfoList, originEntities, targetEntities,
-                originFileResolver, entityUpdateInfoList,
+                originFileResolver, entityUpdateInfoList, graphRuleEngineResult,
                 operationResult)
             .ConfigureAwait(false);
 
@@ -156,7 +167,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         Dictionary<RtEntityId, RtEntity> originEntities, Dictionary<RtEntityId, RtEntity> targetEntities,
         IOriginFileResolver originFileResolver, IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
-        OperationResult operationResult)
+        GraphRuleEngineResult graphRuleEngineResult, OperationResult operationResult)
     {
         // Get the current multiplicity of the associations
         var targetRoles = associationUpdateInfoList.Select(s => Tuple.Create(s.Target, s.RoleId)).Distinct();
@@ -242,8 +253,12 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                             e.RtId == assoc.Origin.RtId));
 
                     if (!isAnyOriginEntityBeingDeleted &&
-                        currentMultiplicity == CurrentMultiplicity.One &&
-                        multiplicity == MultiplicitiesDto.One)
+                        multiplicity == MultiplicitiesDto.One &&
+                        (currentMultiplicity == CurrentMultiplicity.One ||
+                         (currentMultiplicity == CurrentMultiplicity.Many && createCount == 0 &&
+                          await DeletesEveryStoredCopyAsync(session, repositoryDataSource, targetEntity.Key,
+                              associationUpdateInfosByRoleId.Key, GraphDirections.Inbound, graphRuleEngineResult)
+                              .ConfigureAwait(false))))
                     {
                         operationResult.AddMessage(MessageCodes.AssociationCardinalityViolationOnDelete(
                             originFileResolver.Resolve(repositoryDataSource.TenantId), repositoryDataSource.TenantId,
@@ -280,7 +295,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         Dictionary<RtEntityId, RtEntity> originEntities, Dictionary<RtEntityId, RtEntity> targetEntities,
         IOriginFileResolver originFileResolver, IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
-        OperationResult operationResult)
+        GraphRuleEngineResult graphRuleEngineResult, OperationResult operationResult)
     {
         // Get the current multiplicity of the associations
         var originRoles = associationUpdateInfoList.Select(s => Tuple.Create(s.Origin, s.RoleId)).Distinct();
@@ -364,8 +379,12 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                         e.RtId == originEntity.Key.RtId);
 
                     if (!isOriginEntityBeingDeleted &&
-                        currentMultiplicity == CurrentMultiplicity.One &&
-                        multiplicity == MultiplicitiesDto.One)
+                        multiplicity == MultiplicitiesDto.One &&
+                        (currentMultiplicity == CurrentMultiplicity.One ||
+                         (currentMultiplicity == CurrentMultiplicity.Many && createCount == 0 &&
+                          await DeletesEveryStoredCopyAsync(session, repositoryDataSource, originEntity.Key,
+                              associationUpdateInfosByRoleId.Key, GraphDirections.Outbound, graphRuleEngineResult)
+                              .ConfigureAwait(false))))
                     {
                         operationResult.AddMessage(MessageCodes.AssociationCardinalityViolationOnDelete(
                             originFileResolver.Resolve(repositoryDataSource.TenantId), repositoryDataSource.TenantId,
@@ -398,6 +417,30 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
     }
 
     /// <summary>
+    ///     Whether the batch deletes every stored document of a mandatory to-one role of <paramref name="entity" />.
+    ///     The stored multiplicity counts documents, so an association stored twice counts as "Many"; deleting all its
+    ///     copies must be refused like deleting a single stored one. Only asked for a to-one role whose stored count is
+    ///     "Many" (data that is already inconsistent) and whose batch creates no replacement, so the extra read stays off
+    ///     the normal write path. The query is unpaged (no skip or take), so it sees every stored copy.
+    ///     Fails closed: when the follow-up read finds no stored edge although the count said "Many" (a concurrent
+    ///     delete or an inconsistent read), the delete is treated as removing every copy and refused.
+    /// </summary>
+    private static async Task<bool> DeletesEveryStoredCopyAsync(IOctoSession session,
+        IRepositoryDataSource repositoryDataSource, RtEntityId entity, RtCkId<CkAssociationRoleId> roleId,
+        GraphDirections direction, GraphRuleEngineResult graphRuleEngineResult)
+    {
+        var stored = await repositoryDataSource.GetRtAssociationsAsync(session, [entity],
+            RtAssociationExtendedQueryOptions.Create(direction, roleId)).ConfigureAwait(false);
+        if (!stored.TryGetValue(entity, out var resultSet) || !resultSet.Items.Any())
+        {
+            return true;
+        }
+
+        var deleted = graphRuleEngineResult.RtAssociationsToDelete.Select(a => a.AssociationId).ToHashSet();
+        return resultSet.Items.All(a => deleted.Contains(a.AssociationId));
+    }
+
+    /// <summary>
     /// This method validates the associations to be deleted. It checks if the association exists in the database.
     /// </summary>
     private async Task ValidateAssociationsToDelete(IOctoSession session, IRepositoryDataSource repositoryDataSource,
@@ -417,25 +460,34 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var foundAssociations = await repositoryDataSource.GetRtAssociationsAsync(session, pairs,
             RtAssociationBaseQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
 
-        // Build lookup for matching results back to requests
-        var foundLookup = new Dictionary<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId>? RoleId), RtAssociation>();
+        // Build lookup for matching results back to requests. An association can be stored more than once (written
+        // before the store enforced uniqueness): a delete removes every stored copy, otherwise the remaining copy
+        // keeps a revoked role or permission effective.
+        var foundLookup = new Dictionary<(RtEntityId Origin, RtEntityId Target, RtCkId<CkAssociationRoleId>? RoleId),
+            List<RtAssociation>>();
         foreach (var a in foundAssociations)
         {
             var key = (new RtEntityId(a.OriginCkTypeId, a.OriginRtId),
                 new RtEntityId(a.TargetCkTypeId, a.TargetRtId),
                 a.AssociationRoleId);
-            if (!foundLookup.ContainsKey(key))
+            if (!foundLookup.TryGetValue(key, out var copies))
             {
-                foundLookup[key] = a;
+                copies = [];
+                foundLookup[key] = copies;
             }
+
+            copies.Add(a);
         }
 
+        // Each stored copy is deleted once, also when two requests resolve to it.
+        var scheduled = new HashSet<OctoObjectId>();
         foreach (var d in deleteList)
         {
             var key = (d.Origin, d.Target, d.RoleId);
-            if (foundLookup.TryGetValue(key, out var rtAssociation))
+            if (foundLookup.TryGetValue(key, out var rtAssociations))
             {
-                graphRuleEngineResult.RtAssociationsToDelete.Add(rtAssociation);
+                graphRuleEngineResult.RtAssociationsToDelete.AddRange(
+                    rtAssociations.Where(a => scheduled.Add(a.AssociationId)));
             }
             else
             {
@@ -462,9 +514,11 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
         var rtAssociation = await repositoryDataSource.GetRtAssociationsAsync(session,
             rtOriginTargetPairs, RtAssociationExtendedQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
 
-        var rtAssociationDictionary = rtAssociation.ToDictionary(x => new RtOriginTargetPair(
+        // A set, not a dictionary: an association stored more than once must answer AssociationAlreadyExists,
+        // not fail with a duplicate key of the lookup.
+        var storedPairs = rtAssociation.Select(x => new RtOriginTargetPair(
             new RtEntityId(x.OriginCkTypeId, x.OriginRtId),
-            new RtEntityId(x.TargetCkTypeId, x.TargetRtId), x.AssociationRoleId!));
+            new RtEntityId(x.TargetCkTypeId, x.TargetRtId), x.AssociationRoleId!)).ToHashSet();
 
         foreach (var associationUpdateInfo in createAssociations)
         {
@@ -473,7 +527,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 new RtEntityId(associationUpdateInfo.Target.CkTypeId, associationUpdateInfo.Target.RtId),
                 associationUpdateInfo.RoleId);
 
-            if (rtAssociationDictionary.ContainsKey(rtOriginTargetPair))
+            if (storedPairs.Contains(rtOriginTargetPair))
             {
                 operationResult.AddMessage(MessageCodes.AssociationAlreadyExists(
                     originFileResolver.Resolve(repositoryDataSource.TenantId),

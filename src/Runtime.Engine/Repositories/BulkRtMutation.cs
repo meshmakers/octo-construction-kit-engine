@@ -19,7 +19,8 @@ internal class BulkRtMutation(
     IGraphRuleEngine graphRuleEngine,
     IEnumerable<IPreDocumentModification<RtEntity>> preDocumentModifications,
     ISecretWriteNormalizer secretWriteNormalizer,
-    IEnumerable<IPreDocumentUpdateValidation<RtEntity>>? preDocumentUpdateValidations = null)
+    IEnumerable<IPreDocumentUpdateValidation<RtEntity>>? preDocumentUpdateValidations = null,
+    IEnumerable<IPreDocumentUpdateModification<RtEntity>>? preDocumentUpdateModifications = null)
     : IBulkRtMutation
 {
     private readonly List<IPreDocumentModification<RtEntity>> _preDocumentModifications =
@@ -27,6 +28,9 @@ internal class BulkRtMutation(
 
     private readonly List<IPreDocumentUpdateValidation<RtEntity>> _preDocumentUpdateValidations =
         preDocumentUpdateValidations?.ToList() ?? [];
+
+    private readonly List<IPreDocumentUpdateModification<RtEntity>> _preDocumentUpdateModifications =
+        preDocumentUpdateModifications?.ToList() ?? [];
 
     /// <inheritdoc />
     public ISecretWriteNormalizer SecretWriteNormalizer => secretWriteNormalizer;
@@ -75,17 +79,66 @@ internal class BulkRtMutation(
             await options.BeforeApplyAsync().ConfigureAwait(false);
         }
 
+        // Released documents are locked for every write of the batch: before anything is written, after the write
+        // funnel answered a target the caller may not see as missing. Not a hook and not skipped by any option or
+        // identity: a batch that changes a released document is refused as a whole.
+        var stornoReleases = await ReleasedDocumentLock.CheckMutationAsync(session, repositoryDataSource,
+            ckCacheService, entityValidatorResult, graphValidationResult, options).ConfigureAwait(false);
+
+        // The updates a guard or a missing record-array item skipped: a storno they would release stays a draft.
+        var skippedUpdates = new HashSet<RtEntityId>();
         await ApplyRtEntityChangesAsync(session, repositoryDataSource, ckCacheService, entityValidatorResult, options,
-                callerResult)
+                callerResult, skippedUpdates)
             .ConfigureAwait(false);
         await ApplyRtAssociationChangesAsync(session, repositoryDataSource, graphValidationResult)
             .ConfigureAwait(false);
+
+        await WriteStornoAuditEntriesAsync(session, repositoryDataSource, ckCacheService,
+                ReleasedDocumentLock.WithoutSkipped(session, repositoryDataSource, ckCacheService, stornoReleases,
+                    skippedUpdates))
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     The <c>Storno</c> entries of the document audit trail (design note 1.5): for every storno the batch released,
+    ///     one entry on the original and one on the storno, each referencing the other. Written in the session of the
+    ///     batch, after its writes, so inside a transaction an abort leaves none; past the write funnel, because the
+    ///     append-only lock refuses every insert of an audit entry that does not come from the engine.
+    /// </summary>
+    private static async Task WriteStornoAuditEntriesAsync(IOctoSession session,
+        IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
+        IReadOnlyList<ReleasedDocumentLock.StornoRelease> stornoReleases)
+    {
+        if (stornoReleases.Count == 0 ||
+            !DocumentAuditTrail.TryGetGraph(ckCacheService, repositoryDataSource.TenantId, out var auditGraph))
+        {
+            return;
+        }
+
+        var caller = session.GetSecurityContext();
+        var utcNow = DateTime.UtcNow;
+        var entries = new List<RtEntity>(stornoReleases.Count * 2);
+        foreach (var release in stornoReleases)
+        {
+            entries.Add(DocumentAuditTrail.CreateEntry(auditGraph, caller, release.Original,
+                DocumentAuditTrail.StornoAction, utcNow, new Dictionary<string, object?>
+                {
+                    [DocumentAuditTrail.ReferenceRtIdAttribute] = release.Storno.RtId.ToString()
+                }));
+            entries.Add(DocumentAuditTrail.CreateEntry(auditGraph, caller, release.Storno,
+                DocumentAuditTrail.StornoAction, utcNow, new Dictionary<string, object?>
+                {
+                    [DocumentAuditTrail.ReferenceRtIdAttribute] = release.Original.RtId.ToString()
+                }));
+        }
+
+        await DocumentAuditTrail.InsertAsync(session, repositoryDataSource, auditGraph, entries).ConfigureAwait(false);
     }
 
     private async Task ApplyRtEntityChangesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
         ICkCacheService ckCacheService,
         EntityRuleEngineResult<RtEntity> entityRuleEngineResult, BulkRtMutationOptions options,
-        OperationResult callerResult)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         // AB#9755: partial updates are checked before anything of the batch is written (deletes included), so a
         // refused update leaves the whole batch unwritten.
@@ -100,10 +153,14 @@ internal class BulkRtMutation(
 
         if (entityRuleEngineResult.RtEntitiesToUpdate.Any())
         {
+            // E.g. the number of a document the update releases, written in the same statement.
+            await ModifyUpdatesAsync(session, repositoryDataSource, entityRuleEngineResult.RtEntitiesToUpdate, options)
+                .ConfigureAwait(false);
+
             await UpdateRtEntities(session, repositoryDataSource, ckCacheService,
                 entityRuleEngineResult.RtEntitiesToUpdate, entityRuleEngineResult.UpdateGuards,
                 entityRuleEngineResult.RecordArrayItemUpdates, entityRuleEngineResult.ExpectedRtVersions,
-                callerResult)
+                callerResult, skippedUpdates)
                 .ConfigureAwait(false);
         }
 
@@ -135,6 +192,38 @@ internal class BulkRtMutation(
             return;
         }
 
+        var partialEntities = ToPartialEntities(rtEntitiesToUpdate);
+        foreach (var validation in _preDocumentUpdateValidations)
+        {
+            await validation.RunAsync(session, repositoryDataSource, partialEntities).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    ///     Runs the <see cref="IPreDocumentUpdateModification{TDocument}" /> hooks over the partial updates,
+    ///     after the validations and before the write: what they set on a partial document is written in the same
+    ///     statement. Skipped like the other modifications when they are disabled (restore, raw import).
+    /// </summary>
+    private async Task ModifyUpdatesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
+        IReadOnlyDictionary<RtEntityId, RtEntity> rtEntitiesToUpdate, BulkRtMutationOptions options)
+    {
+        if (_preDocumentUpdateModifications.Count == 0 || rtEntitiesToUpdate.Count == 0 ||
+            options.DisablePreDocumentModifications)
+        {
+            return;
+        }
+
+        var partialEntities = ToPartialEntities(rtEntitiesToUpdate);
+        foreach (var modification in _preDocumentUpdateModifications)
+        {
+            await modification.ModifyUpdatesAsync(session, repositoryDataSource, partialEntities)
+                .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The partial documents of the updates, each with the <c>RtId</c> and <c>CkTypeId</c> of its target key.</summary>
+    private static List<RtEntity> ToPartialEntities(IReadOnlyDictionary<RtEntityId, RtEntity> rtEntitiesToUpdate)
+    {
         var partialEntities = new List<RtEntity>(rtEntitiesToUpdate.Count);
         foreach (var (rtEntityId, rtEntity) in rtEntitiesToUpdate)
         {
@@ -143,10 +232,7 @@ internal class BulkRtMutation(
             partialEntities.Add(rtEntity);
         }
 
-        foreach (var validation in _preDocumentUpdateValidations)
-        {
-            await validation.RunAsync(session, repositoryDataSource, partialEntities).ConfigureAwait(false);
-        }
+        return partialEntities;
     }
 
     private async Task InsertRtEntitiesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
@@ -249,7 +335,7 @@ internal class BulkRtMutation(
         IReadOnlyDictionary<RtEntityId, AttributeNewerThanGuard> updateGuards,
         IReadOnlyDictionary<RtEntityId, IReadOnlyList<RtRecordArrayItemUpdate>> recordArrayItemUpdates,
         IReadOnlyDictionary<RtEntityId, ulong> expectedRtVersions,
-        OperationResult callerResult)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         foreach (var rtEntityGrouping in rtEntities.GroupBy(x => x.Key.CkTypeId))
         {
@@ -260,7 +346,7 @@ internal class BulkRtMutation(
 
             await UpdateRtEntitiesByCkId(session, repositoryDataSource, ckCacheService,
                 rtEntityGrouping.Key, rtEntityGrouping, updateGuards, recordArrayItemUpdates, expectedRtVersions,
-                callerResult)
+                callerResult, skippedUpdates)
                 .ConfigureAwait(false);
         }
     }
@@ -271,7 +357,7 @@ internal class BulkRtMutation(
         IReadOnlyDictionary<RtEntityId, AttributeNewerThanGuard> updateGuards,
         IReadOnlyDictionary<RtEntityId, IReadOnlyList<RtRecordArrayItemUpdate>> recordArrayItemUpdates,
         IReadOnlyDictionary<RtEntityId, ulong> expectedRtVersions,
-        OperationResult callerResult)
+        OperationResult callerResult, HashSet<RtEntityId> skippedUpdates)
     {
         var ckTypeGraph = ckCacheService.GetRtCkType(repositoryDataSource.TenantId, ckTypeId);
         var collection = repositoryDataSource.GetRtCollection<RtEntity>(ckTypeGraph);
@@ -384,6 +470,7 @@ internal class BulkRtMutation(
                     .ConfigureAwait(false);
                 if (!written)
                 {
+                    skippedUpdates.Add(keyValuePair.Key);
                     callerResult.AddMessage(MessageCodes.RecordArrayItemNotMatched(
                         null, repositoryDataSource.TenantId, keyValuePair.Key.CkTypeId, keyValuePair.Key.RtId,
                         string.Join(", ", itemUpdates.Select(u => u.AttributeName).Distinct())));
@@ -391,8 +478,11 @@ internal class BulkRtMutation(
             }
             else if (updateGuards.TryGetValue(keyValuePair.Key, out var guard))
             {
-                await collection.UpdateOneIfGuardMatchesAsync(session, keyValuePair.Value, guard)
-                    .ConfigureAwait(false);
+                if (!await collection.UpdateOneIfGuardMatchesAsync(session, keyValuePair.Value, guard)
+                        .ConfigureAwait(false))
+                {
+                    skippedUpdates.Add(keyValuePair.Key);
+                }
             }
             else if (expectedRtVersions.TryGetValue(keyValuePair.Key, out var expectedRtVersion))
             {

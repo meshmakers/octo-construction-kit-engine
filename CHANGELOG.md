@@ -7,6 +7,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Fixed
+
+- **A delete of an association removes every stored copy (AB#10148, security).** An association (origin, role, target)
+  stored more than once - written before the store enforced uniqueness - lost only one copy on
+  `ApplyChanges(... AssociationModOptionsDto.Delete)`, so the remaining copy kept a revoked role or data permission
+  effective. `GraphRuleEngine` now deletes every stored document of the association. A create of an association stored
+  twice answers `AssociationAlreadyExists` instead of an `ArgumentException` from a duplicate dictionary key, and a
+  batch that names the same create or delete twice applies it once. Deleting every copy of a mandatory to-one
+  association is refused like deleting a single stored one (cardinality violation on delete). The check fails closed when the read of the stored edges comes back empty. No interface, CK model or data change; the unique
+  index and the deduplication of existing duplicates are in `octo-construction-kit-engine-mongodb`. Covered by
+  `GraphRuleEngineTests` (region "Duplicated Association Tests") and engine-mongodb `AssociationDuplicateTests`.
+
 ### Added
 
 - **Records with several owners: StringArray owner attributes (AB#9436).** `ownerAttributePath` may now end in a
@@ -21,6 +33,63 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `docs/data-permissions.md` "Owner sets". Tests: `OwnedOnlyOwnerSetTests`, `ImportRtModelCommandDataPolicyTests`,
   `InheritanceResolverOwnerAttributeTests`.
 
+- **Stable error codes of the released-document refusals (AB#9760).** `ReleasedDocumentLockedException.ErrorCode`
+  `RELEASED_DOCUMENT_LOCKED` (with `MessageNumber` 168), `StornoRefusedException.ErrorCode` `STORNO_REFUSED` (messages
+  169 to 172) and `DocumentAuditEntryAppendOnlyException.ErrorCode` `DOCUMENT_AUDIT_ENTRY_APPEND_ONLY` (with
+  `MessageNumber` 173) are the one source of the code every API answers (asset repository GraphQL, mesh adapter
+  pipeline nodes). The exception message now starts with the code (`RELEASED_DOCUMENT_LOCKED: Released documents ...`),
+  so a caller that only sees the message - the job status of an asynchronous RT import - sees the code too. Tests:
+  `LockRefusalErrorCodeTests`.
+- **Document audit trail (AB#9762).** The engine writes the `System/DocumentAuditEntry` entries of a document itself:
+  `Storno` - one entry on the original and one on the storno, `ReferenceRtId` crosswise - after the writes of a
+  `BulkRtMutation` batch that releases a storno, in the session (and transaction) of the batch; the `Release` entry
+  comes from the number modifier of engine-mongodb. Entries carry the caller's subject (a client's id for a
+  client-credentials caller, none for a system session) and the UTC time; `Denied` entries no longer put the session's
+  write channel into `Source` (the engine does not know the API path, so `Source` stays empty). Entries are append-only
+  and only the engine creates them (design note D9): the write funnel and the bulk import refuse every insert, update,
+  replace, delete and archive of an entry and an import of a new or changed one with the new
+  `DocumentAuditEntryAppendOnlyException` (`Runtime.Contracts.Repositories`, message 173), whatever the options and the
+  identity, system sessions included; an import of the stored content is a no-op. Consequence: `importrt` does not
+  carry audit entries into another tenant; a tenant restore (mongorestore and attach) does. Tests:
+  `DocumentAuditEntryLockTests`, `DocumentAuditTrailTests`, `StornoRulesTests`, `ReleasedDocumentDeniedAuditTests`.
+- **Storno rules (AB#9761).** A storno is a document with an outbound `System/Cancels` association to the original it
+  cancels; the original is not written and stays locked. The write funnel and the association import refuse a batch
+  with the new `StornoRefusedException` (`Runtime.Contracts.Repositories`) when a `Cancels` association is created to
+  a document that is not released (message 169, design note D7), to a storno (171), or from a type that is neither
+  the type the original's range configures in `Release.StornoCkTypeId` nor derived from it (172), and when an original would have a second released
+  storno (170, D6; a second storno may exist as a draft, its release is refused). `NumberRangeRelease` exposes
+  `StornoCkTypeId`. The RT import passes the refusal on unwrapped. Tests: `StornoRulesTests`.
+- **Released documents are locked (AB#9759).** A document whose stored state is one of the `ReleasedValues` of its
+  number range (`System/AutoIncrement.Release`, design note D8) can no longer be changed or deleted by any write path:
+  `BulkRtMutation` (every insert, update, replace, delete, archive and association change by id, by filter and in
+  `ApplyChanges`, whatever the options and the identity, System sessions included) and the bulk import
+  (`BulkInsertRtEntitiesAsync`: `importrt`, blueprint seed install and re-apply; `BulkRtAssociationsAsync`,
+  `DeleteRtAssociationsByIdAsync`) refuse the whole batch with the new `ReleasedDocumentLockedException`
+  (`Runtime.Contracts.Repositories`, engine message 168 `RtReleasedDocumentLocked`; the RT import passes it on
+  unwrapped) and write one `System/DocumentAuditEntry` with `Action = Denied` per refused document outside the
+  transaction. Only the range's `ChangeableAttributes` may change (never the number; the state only to another released
+  value); an attribute written with its stored value is no change; outbound associations are locked, inbound ones are
+  not. An import that carries the stored content is a no-op (not written); an import of a document the tenant does not
+  hold yet keeps the number of the file. Once a range has handed out its first number its release configuration is
+  locked too (design note D11): removing `Release`, changing `StateAttribute` or `StornoCkTypeId`, removing a released
+  value, adding a changeable attribute and deleting the range are refused the same way (`NumberRangeReleaseLock`);
+  adding a released value and removing a changeable attribute stay allowed. Drafts and ranges without `Release` behave
+  as before. Behaviour change for
+  callers that edited released documents: such writes now fail with message 168. Tests: `ReleasedDocumentLockTests`,
+  `ReleasedDocumentImportLockTests`, `ReleasedDocumentDeniedAuditTests`, `RtAttributeValueEqualityTests`.
+- **Partial updates can be modified before they are written (AB#9758).** New hook
+  `IPreDocumentUpdateModification<RtEntity>` (`Runtime.Contracts.Repositories`, method `ModifyUpdatesAsync`):
+  `BulkRtMutation` hands it the partial entities of a batch's updates (with `RtId` and `CkTypeId`) after the
+  `IPreDocumentUpdateValidation` hooks and before the write; attributes it sets on them are written in the same update
+  statement. `IPreDocumentModification` (insert and replace) is unchanged. `BulkRtMutation` takes the hooks as a new
+  optional constructor parameter; skipped, like the other modifications, when `DisablePreDocumentModifications` is set;
+  without a registered implementation nothing changes. engine-mongodb uses it to number a document when an update
+  releases it. Implementers of the engine interfaces: nothing to change. Tests: `BulkRtMutationUpdateModificationTests`.
+- **`NumberRangeRelease` reads the release configuration of a number range (AB#9758).** `Runtime.Contracts.Repositories`:
+  `TryCreate` reads `System/AutoIncrement.Release` (null when absent, an error when `StateAttribute` or `ReleasedValues`
+  is missing) and `IsReleased` tells whether a state value is in `ReleasedValues` (an enum value by the name of its CK
+  enum value, a string as it is, case-sensitive) - the one rule of design note D8 for the numbering on release and the
+  lock of released documents. Tests: `NumberRangeReleaseTests`.
 - **Runtime reads can name their caller (AB#9824).** New ambient scope `RuntimeReadScope`
   (`Runtime.Contracts.Repositories`, `AsyncLocal`): `BeginExecution(RuntimeReadExecution)` describes one execution
   (tenant, pipeline, data flow, execution id), `BeginNode(nodeType, nodePath)` the node inside it, `Suppress()` marks
@@ -52,6 +121,35 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   A draft with an error still ends `octo-bpm publish` with a non-zero exit code (exit code -100, nothing published).
 
 ### Fixed
+
+- **Released documents: import, archive and storno audit (AB#9759, AB#9761, AB#9762, design note D10, D11).** An RT
+  import of a new released document writes its outbound associations in the same import (same session) instead of
+  refusing them; a document released before the import keeps its associations locked. A replace or import that sets
+  `rtArchivedDateTime` on a released document, or leaves out its stored one or a stored state `Archived`, is refused
+  (`rtState`), as a partial update that sets it already was. A numbered range
+  whose stored `Release` cannot be read is not deleted or renamed and keeps a `Release` (fail closed). A refusal names
+  each document once per operation, with all its refused changes. The lock tells two documents of one id in
+  different collections apart, so an entity of another collection with the id of a released document never hides it. A guarded update that is skipped writes no `Storno`
+  audit entry. Tests: `ReleasedDocumentImportLockTests`, `ReleasedDocumentLockTests`, `NumberRangeReleaseLockTests`,
+  `StornoRulesTests`.
+- **The released-document lock judges the stored type and every range write (AB#9759, AB#9760, design note D11, D13).**
+  A replace or import that names a sibling type with the id of a released document is refused (`ckTypeId`); the storno
+  rules judge the storno and the original by their stored type, so an update that names a sibling type cannot release a
+  second storno and a `Cancels` association cannot name the configured storno type for a document of another type. A
+  range with `Release` never shares its name with another range (stored with or without `Release`, or in the same
+  batch), and an insert or import of a range without an id meets the name and fiscal-year rules like one with an id.
+  Record-array item updates of `Periods` are judged on the resulting range, so they cannot lower a period counter or put
+  a fiscal year in twice. Tests: `ReleasedDocumentSharedCollectionTests`, `NumberRangeReleaseLockTests`.
+
+- **The released-document lock can no longer be stepped around (AB#9759, design note D13).** The lock takes the
+  numbered types and their ranges from the subtree of the collection root and judges a target by its stored type, so an
+  update, delete, import or association change that names a sibling type with the id of a released document is refused
+  like one that names its own type (tenants without data policies and system sessions included). A write to a numbered
+  range that moves a counter back (a lower `CurrentValue`, a lower or removed period, a `StartValue` above the next
+  number, or anything after which it has not numbered any more) and a change or removal of its `RtWellKnownName` (update, replace, import) are refused with message 168. New
+  `ReleasedDocumentNumberRefusal` (`Runtime.Engine.Repositories`, message 174 `RtReleasedDocumentNumberSupplied`,
+  thrown as `ReleasedDocumentLockedException`) for a number a caller supplies on a range that numbers on release. Tests:
+  `ReleasedDocumentSharedCollectionTests`, `NumberRangeReleaseLockTests`.
 
 - **Security: an owner-scoped writer can no longer set the owner of a record to another subject (AB#10106).** Under an
   owned-only (`PolicyScope` OwnedOnly) Write grant on a type with a declared `ownerAttributePath`, the write guard

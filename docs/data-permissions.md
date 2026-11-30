@@ -14,7 +14,7 @@ System context and bypasses everything. The rules live in exactly one place:
 | Piece | Where | Role |
 |-------|-------|------|
 | `RtDataAccessEvaluator.Classify` | `Runtime.Contracts/DataPermissions` | pure classification Open / Allowed / OwnedOnly / Denied per type (+ base types) and action; AuditOnly view |
-| `DataSecurityFilterFactory` | `Runtime.Engine/Security` | read filter: classifies with the evaluator, the query renders the ownership predicate; denied reads behave as not found |
+| `DataSecurityFilterFactory` | `Runtime.Engine/Security` | read filter: classifies with the evaluator, the query renders the ownership predicate; denied reads behave as not found. In a tenant with an enforced policy it hides `System/DocumentAuditEntry` from every caller, whatever the policies grant: an entry names a document the filter cannot judge |
 | `DataPermissionRules` | `Runtime.Engine/Security` (internal) | shared by guard and evaluator: type classification, ownership predicate (`RtCreatedBy` or `CkType.ownerAttributePath`, fail closed), audit events |
 | `DataPermissionWriteGuard` | `Runtime.Engine/Security` (internal) | the write/delete funnel in `RuntimeRepositoryBase`: read visibility first, then batch write/delete checks per change set, atomic rejection, blueprint lock |
 | `TypeWriteAccessGuard` | `Runtime.Engine/Security` (internal) | model-declared type write restriction (`writeAccess`: principal kinds and in-process channels), checked for every non-system session before the policy guard, on tenants with and without policies; message 144 (see "Type write restriction" below) |

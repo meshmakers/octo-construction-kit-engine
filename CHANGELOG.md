@@ -98,6 +98,12 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: entries of the document audit trail are no longer readable past the document (AB#9762, design note D9).**
+  In a tenant with an enforced data policy the read filter (`DataSecurityFilterFactory`) hides `System/DocumentAuditEntry`
+  from every caller session, whatever the policies grant on the entry type; before, a caller without read permission on a
+  document could read its entries through a generic query of the type. `documentAuditTrail` of the asset repository is
+  unchanged: it reads with a system session after it checked the document. **Compatibility:** in such a tenant generic
+  queries and exports of a caller return no audit entries. Tests: `DataSecurityFilterFactoryTests`.
 - **Released documents: import, archive and storno audit (AB#9759, AB#9761, AB#9762, design note D10, D11).** An RT
   import of a new released document writes its outbound associations in the same import (same session) instead of
   refusing them; a document released before the import keeps its associations locked. A replace or import that sets

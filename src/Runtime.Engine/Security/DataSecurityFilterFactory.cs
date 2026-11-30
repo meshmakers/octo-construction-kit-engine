@@ -64,6 +64,20 @@ internal class DataSecurityFilterFactory(
             }
         }
 
+        // Entries of the document audit trail name documents a policy may hide, and the filter cannot judge the document
+        // of an entry. In a tenant that protects any type no caller reads entries directly, whatever the policies grant on
+        // the entry type; the trail of a document is read with a system session after its read permission was checked.
+        if (enforcedConcrete.Count > 0)
+        {
+            foreach (var concrete in ExpandToConcreteTypeIds(tenantId,
+                         DocumentAuditTrail.CkTypeId.SemanticVersionedFullName))
+            {
+                enforcedConcrete.Add(concrete);
+                allowed.Remove(concrete);
+                ownedOnly.Remove(concrete);
+            }
+        }
+
         // Types where only audit policies would restrict the caller: access stays open, reads get logged.
         var auditDenied = new HashSet<string>(StringComparer.Ordinal);
         foreach (var concrete in auditConcrete)

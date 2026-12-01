@@ -944,7 +944,14 @@ public sealed partial class ArchiveLifecycleService : IArchiveLifecycleService
                 new("outcome", "failed"));
             activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
 
-            _logger.LogError(ex,
+            // No archive id and no engine message at Warning or above: a caller of the archive fallback path must not
+            // learn a target id through the service logs, and a CrateDB message may name the table (derived from the
+            // id). The id and the exception go to Debug; the archive's status reason and the trace keep the diagnosis.
+            _logger.LogError(
+                "Provisioning the CrateDB table of an archive failed (was {FromStatus}, {ExceptionType}); the archive id " +
+                "and the engine message are logged at Debug and kept in the archive's status reason and the trace",
+                snapshot.Status, ex.GetType().Name);
+            _logger.LogDebug(ex,
                 "Failed to provision Crate table for archive {ArchiveRtId} (was {FromStatus})",
                 snapshot.RtId, snapshot.Status);
 
@@ -973,7 +980,11 @@ public sealed partial class ArchiveLifecycleService : IArchiveLifecycleService
             }
             catch (Exception bookkeepingEx)
             {
-                _logger.LogError(bookkeepingEx,
+                _logger.LogError(
+                    "Recording the Failed status of an archive after an activation error failed ({ExceptionType}); the " +
+                    "archive id and the error are logged at Debug",
+                    bookkeepingEx.GetType().Name);
+                _logger.LogDebug(bookkeepingEx,
                     "Failed to record Failed status for archive {ArchiveRtId} after activation error",
                     snapshot.RtId);
             }

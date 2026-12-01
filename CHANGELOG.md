@@ -124,6 +124,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **A failed archive activation logs no archive id at Warning or above (AB#9350).** When the CrateDB table provisioning
+  of an archive fails (activate, retry activation, column reconciliation of an activated archive), and when recording
+  the `Failed` status afterwards fails too, `ArchiveLifecycleService` now writes an Error line with the previous status
+  and the exception type only; the archive id and the exception (whose CrateDB message may name the table) go to a
+  Debug line. Behaviour is unchanged: `ArchiveActivationFailedException` is thrown and the archive goes to `Failed` with
+  its status reason. Operators who searched Dash0 for the id at ERROR level find it in the status reason, the audit
+  event, the trace (`archive.activate`) or at Debug. Rule and lines: `docs/archive-lifecycle-logging.md`. Tests:
+  `ArchiveLifecycleServiceLoggingTests`.
 - **Released documents: import, archive and storno audit (AB#9759, AB#9761, AB#9762, design note D10, D11).** An RT
   import of a new released document writes its outbound associations in the same import (same session) instead of
   refusing them; a document released before the import keeps its associations locked. A replace or import that sets

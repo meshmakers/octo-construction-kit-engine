@@ -15,7 +15,7 @@ System context and bypasses everything. The rules live in exactly one place:
 |-------|-------|------|
 | `RtDataAccessEvaluator.Classify` | `Runtime.Contracts/DataPermissions` | pure classification Open / Allowed / OwnedOnly / Denied per type (+ base types) and action; AuditOnly view |
 | `DataSecurityFilterFactory` | `Runtime.Engine/Security` | read filter: classifies with the evaluator, the query renders the ownership predicate; denied reads behave as not found |
-| `DataPermissionRules` | `Runtime.Engine/Security` (internal) | shared by guard and evaluator: type classification, ownership predicate (`RtCreatedBy` or `CkType.ownerAttributePath`, fail closed), audit events |
+| `DataPermissionRules` | `Runtime.Engine/Security` (internal) | shared by guard and evaluator: type classification, ownership predicate (`RtCreatedBy` or `CkType.ownerAttributePath`, String or StringArray owner set via `RtDataOwnership`, fail closed), owner-value and owner-set rules, audit events |
 | `DataPermissionWriteGuard` | `Runtime.Engine/Security` (internal) | the write/delete funnel in `RuntimeRepositoryBase`: read visibility first, then batch write/delete checks per change set, atomic rejection, blueprint lock |
 | `TypeWriteAccessGuard` | `Runtime.Engine/Security` (internal) | model-declared type write restriction (`writeAccess`: principal kinds and in-process channels), checked for every non-system session before the policy guard, on tenants with and without policies; message 144 (see "Type write restriction" below) |
 | `IRtDataPermissionEvaluator` | `Runtime.Contracts/DataPermissions` (impl. `RtDataPermissionEvaluator`, registered singleton) | **the public question** "may this caller read / write / delete this entity (or type)?" |
@@ -152,6 +152,80 @@ Tests: `OwnedOnlyOwnerValueTests` (real write funnel: insert, update, replace, n
 system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with roles and without roles
 (fail closed), association edges, stored derived types, records without type, batched reads, YAML and JSON bulks, system
 path).
+
+## Owner sets: several owners per record
+
+A type may declare an `ownerAttributePath` whose terminal attribute is a **StringArray** (the path may still walk
+single-valued records, e.g. `OwnerUserIds` or `Care.TherapistIds`). The record is then owned by **every subject in the
+list**: an owned-only grant reaches it when the caller's subject id is an element (`RtDataOwnership.IsOwnedBy`, public in
+`Runtime.Contracts.DataPermissions`, used by the write funnel, the evaluator and the asset repository's large binary
+download). An empty list, a missing value or a list with a non-string element is owned by nobody on these paths (fail closed; the read filter: see the known limitation below). The read
+filter is unchanged: the renderer writes one equality on the stored field, which MongoDB matches when any element of the
+array equals the subject, and the implicit owner index becomes a multikey index. Every read path that uses the filter
+(GraphQL queries, counts, navigation, deep-graph and query exports on a caller-scoped session) and the CK method gateway
+(`CkMethodTargetAccessChecker` -> `IRtDataPermissionEvaluator` after loading the target) follow the owner set.
+
+**The declared terminal decides, and an unresolved path owns nothing.**
+`RtDataPermissionCkTypeHelper.GetOwnerAttributeKind` classifies a type as `CreatedBy` (no owner path, or a type the CK
+cache does not know), `Single` (String terminal), `Set` (StringArray terminal) or `Unresolved` (a declared path whose
+segment, record or terminal value type cannot be resolved in the CK cache). `RtDataOwnership.IsOwnedBy` reads the value
+by that kind: under `Single` only a string is an owner (a stored list is no owner, as before owner sets), under `Set`
+only a list is an owner set (a stored single string is no owner), under `Unresolved` nobody owns the record. The write
+funnel and the caller import never fall back to the single-owner rule for an `Unresolved` path: an owner-scoped change
+that carries the owner attribute is refused (10106), and an update of a stored record answers not found (the ownership
+check fails). Tests: `OwnedOnlyOwnerSetTests` (`GetOwnerAttributeKind_FollowsTheDeclaredTerminal`, the nested path
+`Care.TherapistIds`, the unresolved path, both wrong shapes).
+
+**Known limitation: values only a trusted writer can store.** The read filter is one MongoDB equality and does not know
+the declared shape. A list stored under a String owner attribute, a single string stored under a StringArray, or a list
+with a `null` element such as `[T1, null]` is matched for the string elements by queries and counts, while the by-id
+paths (write funnel, evaluator and CK method gateway, large binary download) treat it as owned by nobody. Owner-scoped
+writers cannot store these shapes (the owner-set rule refuses them); only a full-scope grant or a system session can,
+and the subjects a query then shows the record to are subjects named in the value.
+
+**The owner set cannot be changed by an owner-scoped writer.** Under an enforced owned-only Write grant
+(`DataPermissionRules.IncomingOwnerSetIsAllowed`, message **10106**, text `... cannot change the owner list '<path>'; a
+new entity must list only the caller, a change must keep the stored owners.`):
+
+| Change | Rule |
+|--------|------|
+| Insert | the list must contain exactly the caller (duplicates ignored); a missing list, a single string, another subject are refused |
+| Update | only when the payload carries the owner attribute; then the list must equal the stored list as a set (order and duplicates ignored) |
+| Replace | always carries the list; it must equal the stored list (a replace without a stored record: exactly the caller) |
+| RT import (caller path) | as Replace, against the stored record read by the import |
+
+Whether the caller is in the stored list is the ownership check (4973 / not found), as before. Full-scope Write grants
+and system sessions may write any list.
+
+**Who maintains the list.** The engine does not derive the list from associations. Keeping it current is the duty of
+the CK method that changes the relation (in a clinic app: assigning a therapist to a patient): its handler runs with service
+rights, reads the links (for example `TreatedBy`) and the linked accounts, and writes the list from that server-side
+data, never from a caller parameter. A generic association write that relinks records without that method leaves the
+list unchanged, so the newly linked user does not see the record until the method runs (stale but fail closed). Give
+the relation's generic association writes only to roles that also call the maintenance method (or run it from the
+same pipeline). The owner attribute itself cannot be `Hidden` or `MethodOnly` (compiler message 105); owner-scoped
+callers are kept from changing it by the owner-set rule above.
+
+**Compatibility.** Additive: String owner attributes behave exactly as before. A model that declares a StringArray owner
+attribute on any type carries `minEngineVersion` `CkEngineVersion.MultiValuedOwnerMinEngineVersion` (3.5.90), so an older
+engine refuses it with message 126 instead of comparing the list as a single string.
+
+**Migrating from a single owner field** (an app that started with a String `OwnerUserId` kept current by CK methods):
+
+1. Add a StringArray attribute (e.g. `OwnerUserIds`) to the type and switch `ownerAttributePath` to it in a new CK model
+   version (a minor version: `ownerAttributePath` changes are classified by the semver classifier; the model now needs
+   engine 3.5.90). Keep the old String attribute for one version.
+2. Let the maintenance method write the list instead of the single value.
+3. Backfill once with the maintenance method (system session) for every record: the list from the current links, or
+   `[OwnerUserId]` where the links are not modelled yet. Until the backfill ran, a record without a list is visible to
+   nobody with an owner-scoped grant (fail closed); run it in the same deployment as the model update.
+4. Remove the old String attribute in the next model version. No platform data migration is needed.
+
+Tests: `OwnedOnlyOwnerSetTests` (write funnel: co-owner write, stranger not found, insert/update/replace of the list,
+full scope, system session, write channel, evaluator), `ImportRtModelCommandDataPolicyTests` (owner sets on the caller
+import), `InheritanceResolverOwnerAttributeTests` (StringArray accepted, IntArray refused, engine minimum),
+engine-mongodb `OwnerSetEnforcementTests` (real MongoDB: reads by type, id and count, navigation, writes, relink and the
+maintenance pattern), asset-repo `OwnerSetDataPermissionTests` (GraphQL query, create and update, method gateway).
 
 ## Type write restriction (`writeAccess`)
 

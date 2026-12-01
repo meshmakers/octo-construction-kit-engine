@@ -62,6 +62,33 @@ runtime entity and its associations only get `RtState = Archived`, the document 
   (details and tests there, section "Re-importing an archived entity"). `LocalDataSourceCollection` (dev-only local
   directory repository) still treats every existing id as taken.
 
+## An association is stored once; a delete removes every copy
+
+Invariant: a revoked association has no remaining copy. Roles and data permissions are evaluated as sets, so a second
+stored document of the same association (origin, role, target) would keep a revoked role or permission effective.
+
+- `ApplyChanges` with `AssociationModOptionsDto.Delete` deletes **every** stored document of the association, not only
+  the first one (`GraphRuleEngine.ValidateAssociationsToDelete`). An entity delete removed every copy before.
+  Exception: `LocalRepositoryDataSource` (dev-only local directory repository) looks up one stored copy per
+  association, so a duplicate there loses only one copy per delete; no service uses it.
+- A create of an association that is already stored (once or more) answers `AssociationAlreadyExists` (message 16,
+  thrown as `RuntimeRepositoryException`); it no longer fails with an `ArgumentException` when the association is stored
+  twice.
+- A batch that names the same create or delete twice is applied once: one copy is stored, and the cardinality checks
+  count it once.
+- The store enforces uniqueness from the `octo-construction-kit-engine-mongodb` release that ships with this change
+  (its CHANGELOG): a unique index on the active association documents, and a bulk import skips stored associations with
+  either `BulkInsertStrategies` value. Duplicates written before the index existed are removed by its explicit
+  deduplication (`ITenantContext.DeduplicateRtAssociationsAsync`). `LocalDataSourceCollection` (dev-only local directory
+  repository) has no such index.
+- A mandatory to-one role (multiplicity One) whose association is stored twice is guarded like one stored once: the
+  stored count says "Many", so - when the batch creates no edge of that role - the engine reads the stored edges of
+  the role and refuses the delete (message 13, cardinality violation on delete) when the batch deletes all of them.
+  The check fails closed: when that read finds no stored edge although the count said "Many" (a concurrent delete or an
+  inconsistent read), the delete is refused as well. The read is unpaged, so it sees every stored copy.
+  Edges removed by an entity delete in the same batch are not part of this check (as for a role stored once, an
+  entity delete cascades without a cardinality check).
+
 ## Atomic update of one RecordArray item
 
 Problem: pipelines that read an entity, change one item of a `RecordArray` in memory and write the whole array back lose

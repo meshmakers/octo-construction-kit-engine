@@ -42,22 +42,16 @@ internal static class DataPermissionRules
 
     /// <summary>
     ///     Ownership predicate for owned-only grants (AB#4978): the owner is the value of the CK-declared
-    ///     owner attribute path, or the stamped creator when the type declares none. Entities without an
+    ///     owner attribute path, or the stamped creator when the type declares none; a StringArray owner attribute is an
+    ///     owner set and every element owns the entity (<see cref="RtDataOwnership" />). Entities without an
     ///     owner value are never owned (fail closed). A stored entity without a CK type cannot be resolved along a declared
     ///     owner attribute path, so it is never owned either (AB#10108; before, the path lookup threw).
     /// </summary>
     internal static bool IsOwnedBy(RtEntity entity, ICkCacheService ckCacheService, string tenantId,
         string? ownerAttributePath, RtSecurityContext securityContext)
     {
-        if (ownerAttributePath != null && entity.CkTypeId == null)
-        {
-            return false;
-        }
-
-        var owner = ownerAttributePath == null
-            ? entity.RtCreatedBy
-            : entity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath) as string;
-        return owner != null && owner == securityContext.SubjectId;
+        return RtDataOwnership.IsOwnedBy(entity, ckCacheService, tenantId, ownerAttributePath,
+            securityContext.SubjectId);
     }
 
     /// <summary>
@@ -85,10 +79,26 @@ internal static class DataPermissionRules
     /// <summary>
     ///     The owner value a change writes: the string at <paramref name="ownerAttributePath" /> of the
     ///     incoming entity, walked over its own attributes and nested records without the CK cache (the compiler
-    ///     admits only a single-valued String terminal reached through records). A missing segment, a value
+    ///     admits a String or StringArray terminal reached through records; this is the String rule). A missing segment, a value
     ///     of another shape or a missing payload yields null, which is never the caller (fail closed).
     /// </summary>
     internal static string? GetIncomingOwnerValue(RtTypeWithAttributes? payload, string ownerAttributePath)
+    {
+        return GetIncomingRawValue(payload, ownerAttributePath) as string;
+    }
+
+    /// <summary>
+    ///     The owner set a change writes to a StringArray owner attribute: the list at
+    ///     <paramref name="ownerAttributePath" /> of the incoming entity, as a set. A single string, a list with a
+    ///     non-string element, a missing segment or a missing payload yields null, which never passes (fail closed).
+    /// </summary>
+    internal static IReadOnlySet<string>? GetIncomingOwnerSet(RtTypeWithAttributes? payload, string ownerAttributePath)
+    {
+        var value = GetIncomingRawValue(payload, ownerAttributePath);
+        return value is string ? null : RtDataOwnership.ToOwnerSet(value);
+    }
+
+    private static object? GetIncomingRawValue(RtTypeWithAttributes? payload, string ownerAttributePath)
     {
         object? current = payload;
         foreach (var segment in OwnerPathSegments(ownerAttributePath))
@@ -100,7 +110,51 @@ internal static class DataPermissionRules
             }
         }
 
-        return current as string;
+        return current;
+    }
+
+    /// <summary>
+    ///     The stored owner set of an entity under a StringArray owner attribute, or null when there is no stored entity,
+    ///     it has no CK type or no owner value.
+    /// </summary>
+    internal static IReadOnlySet<string>? GetStoredOwnerSet(RtEntity? storedEntity, ICkCacheService ckCacheService,
+        string tenantId, string ownerAttributePath)
+    {
+        if (storedEntity?.CkTypeId == null)
+        {
+            return null;
+        }
+
+        return RtDataOwnership.ToOwnerSet(
+            storedEntity.GetAttributeValueByAccessPath(ckCacheService, tenantId, ownerAttributePath));
+    }
+
+    /// <summary>
+    ///     The owner-set rule of an owned-only Write grant on a type with a StringArray owner attribute: a
+    ///     change that carries the owner attribute may not change the owner set. On insert (or when there is no stored
+    ///     owner set to keep) the incoming set must be exactly {caller}; on update or replace it must equal the stored
+    ///     set, order and duplicates ignored. Whether the caller is in the stored set is the ownership check's concern.
+    /// </summary>
+    internal static bool IncomingOwnerSetIsAllowed(EntityModOptions modOption, RtEntity? payload,
+        string ownerAttributePath, IReadOnlySet<string>? storedOwners, RtSecurityContext securityContext)
+    {
+        if (!ChangeCarriesOwner(modOption, payload, ownerAttributePath))
+        {
+            return true;
+        }
+
+        var incoming = GetIncomingOwnerSet(payload, ownerAttributePath);
+        if (incoming == null || securityContext.SubjectId == null)
+        {
+            return false;
+        }
+
+        if (modOption == EntityModOptions.Insert || storedOwners == null)
+        {
+            return incoming.Count == 1 && incoming.Contains(securityContext.SubjectId);
+        }
+
+        return incoming.SetEquals(storedOwners);
     }
 
     /// <summary>
@@ -132,12 +186,16 @@ internal static class DataPermissionRules
     }
 
     internal static OperationMessage OwnerValueRefused(RtCkId<CkTypeId> ckTypeId, OctoObjectId? rtId,
-        string ownerAttributePath)
+        string ownerAttributePath, bool ownerSet = false)
     {
         return new OperationMessage(MessageLevel.Error, $"{ckTypeId}@{rtId}", OwnerValueMessageNumber,
-            $"Access denied: the owner-scoped data permission 'Write' on '{ckTypeId.SemanticVersionedFullName}' " +
-            $"only allows the caller as owner; '{ownerAttributePath}' must name the caller and cannot be changed " +
-            "to another subject.");
+            ownerSet
+                ? $"Access denied: the owner-scoped data permission 'Write' on '{ckTypeId.SemanticVersionedFullName}' " +
+                  $"cannot change the owner list '{ownerAttributePath}'; a new entity must list only the caller, a " +
+                  "change must keep the stored owners."
+                : $"Access denied: the owner-scoped data permission 'Write' on '{ckTypeId.SemanticVersionedFullName}' " +
+                  $"only allows the caller as owner; '{ownerAttributePath}' must name the caller and cannot be changed " +
+                  "to another subject.");
     }
 
     private static string[] OwnerPathSegments(string ownerAttributePath)

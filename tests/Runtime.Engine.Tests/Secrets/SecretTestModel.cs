@@ -287,7 +287,7 @@ internal sealed class SecretTestModel
             .Returns(record);
     }
 
-    private static CkTypeAttributeGraph Attr(string name, AttributeValueTypesDto valueType, bool isOptional = true,
+    internal static CkTypeAttributeGraph Attr(string name, AttributeValueTypesDto valueType, bool isOptional = true,
         CkId<CkRecordId>? recordId = null)
     {
         var attributeId = new CkId<CkAttributeId>($"{ModelId}/{name}");

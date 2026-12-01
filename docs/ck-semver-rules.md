@@ -391,7 +391,14 @@ Two places hit this:
 **Rule (one, used by both fixes).** For a model with declared version `D`:
 `baseline` = newest version of `D`'s major in the target catalog strictly below `D`; the versions to bring in are the
 source catalog's versions of that major with `baseline < v < D`, in ascending order. No baseline of that major in the
-target = nothing is brought in. That is a limitation of the sync, not a guarantee: a lower-major baseline can still raise
+target = nothing is brought in. **Exception, a gated target that already holds `D` or a newer version of that major
+(pipeline templates `tpl-v1.15.1`): nothing is brought in either.** The missing older versions can never be added below
+it, the publish gate refuses them as a downgrade (`OCTO-CK201`, "lower than the baseline version of the same major"; real
+case: a model declared 3.24.0 that the public catalog already held, while 3.21.0 to 3.23.0 existed in the private catalog
+only). The sync logs `the target already holds the declared version or a newer one of the major ... nothing to sync` and
+the build goes on to the publish gate, which still decides. The ungated local catalog is not excepted: it takes the gap
+versions even when it already holds `D`. A gap that arose this way stays in the target; it is harmless to later versions
+because the gate takes the newest version of the major as baseline. That is a limitation of the sync, not a guarantee: a lower-major baseline can still raise
 `OCTO-CK203` (an acknowledgement-required change introduced in `2.0.0` and kept in `2.1.0` is judged against `1.x`); such a
 target needs the missing major line published first. Both catalog roots
 (`ck-models/v3/`, `ck-models/v2/`) count, names compare case-insensitively, like the baseline resolver.

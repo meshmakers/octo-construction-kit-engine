@@ -593,9 +593,10 @@ keeps them and writes them later instead of losing them:
 - **Only what the current seed declares.** When a later apply or update of the same blueprint (any version) imports the
   origin of a kept edge again and does not drop that edge again, the edge is forgotten: the seed wrote it or no longer
   declares it. So an edge a previous version declared is never written after an update removed it.
-- **Not kept**, still reported as a warning: edges that carry attribute values, and edges of an identity association role
-  (`IdentityOwnedWrites`; only the identity service writes them). A deferred edge is written only when both ends exist with
-  the recorded CK types; an entry naming an identity role is never written.
+- **Not kept**, still reported as a warning: edges that carry attribute values. Edges of an identity association role
+  (`IdentityOwnedWrites`; only the identity service writes them) never get this far: the apply is refused before the
+  import (next section). A deferred edge is written only when both ends exist with the recorded CK types; an entry naming
+  an identity role is never written.
 - At most 1000 edges are kept per tenant; further ones are reported and dropped. A failure to keep or write them is a
   warning and never fails the blueprint operation. An entry of the store that cannot be read (missing field, blueprint
   id that does not parse) is dropped and reported (message 75) instead of blocking every later pass.
@@ -613,6 +614,22 @@ system path; identity roles are refused at write time, and such a caller could f
 Code: `Runtime.Engine/Blueprints/DeferredSeedAssociations.cs`, `IImportRtModelCommand.SkippedAssociations`. Tests:
 `DeferredSeedAssociationsTests`, `BlueprintServiceDeferredSeedEdgesTests`; against MongoDB:
 engine-mongodb `BlueprintDeferredSeedAssociationIntegrationTests`.
+
+### Identity edges are never dropped
+
+An edge of an identity association role (`IdentityOwnedWrites`: `AssignedRole`, `GroupMember`, `ChildGroup`, `MayActAs`,
+`GrantsPermission`) is not deferred (only the identity service and seeds write them), so dropping one left, for example, a
+client without its roles while the apply reported success. `BlueprintIdentityEdgeGuard.FindMissingTargetsAsync`
+(Runtime.Engine/Blueprints) runs before the import of a seed (install, `--force`, dependency install) and of an update
+diff, next to `BlueprintGenericCreateGuard`: every identity edge whose target is neither an entity of the seed (or diff)
+nor stored in the tenant refuses the apply with message 175 (`Blueprint apply refused: the identity association ...`,
+one per edge, naming role, origin and target); nothing of that blueprint is written and it is not recorded as installed.
+An update returns the same text as `OCTO-CK175: <text>` in `BlueprintUpdateResult.Errors`. Targets of the seed cost no
+read; the others are read in one query per target type. Edges of other roles keep the deferral above.
+
+Typical cause: a blueprint that assigns roles seeded by `System.Identity.Bootstrap` is applied to a tenant the identity
+service has not set up yet. Create the tenant first and apply the blueprint once the bootstrap is installed (asset-repo's
+tenant create with a blueprint does this). Tests: `BlueprintIdentityEdgeGuardTests`.
 
 ## Update Modes
 

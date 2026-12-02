@@ -941,6 +941,12 @@
       "number": 174,
       "level": "ERROR",
       "text": "Write refused: the {operation} of '{rtId}' of type '{ckTypeId}' supplies '{value}' for the number attribute '{attributeName}'; number range '{numberRange}' numbers its documents on release, so the number is never supplied by the caller"
+    },
+    {
+      "key": "BlueprintSeedIdentityEdgeTargetMissing",
+      "number": 175,
+      "level": "ERROR",
+      "text": "Blueprint apply refused: the identity association '{roleId}' from '{origin}' points at '{target}', which exists neither in the seed nor in the tenant; an identity edge is never skipped or deferred. Install what brings the target first (roles of System.Identity.Bootstrap exist once the identity service has set the tenant up)"
     }
   ]
 }

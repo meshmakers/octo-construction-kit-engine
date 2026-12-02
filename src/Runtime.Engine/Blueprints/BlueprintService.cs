@@ -2796,6 +2796,16 @@ internal class BlueprintService : IBlueprintService
                     result.Success = false;
                     return;
                 }
+
+                // no identity edge of the update is dropped for a missing target.
+                var identityEdgeRefusals = await BlueprintIdentityEdgeGuard
+                    .FindMissingTargetsAsync(repository, entitiesToImport).ConfigureAwait(false);
+                if (identityEdgeRefusals.Count > 0)
+                {
+                    result.Errors.AddRange(identityEdgeRefusals.Select(BlueprintIdentityEdgeGuard.ToErrorString));
+                    result.Success = false;
+                    return;
+                }
             }
             catch (Exception ex)
             {
@@ -4332,6 +4342,25 @@ internal class BlueprintService : IBlueprintService
                 _logger.LogWarning(
                     "Seed data of blueprint {BlueprintId} refused: {Count} new entity(ies) of types whose method replaces the generic create",
                     blueprint.BlueprintId, createRefusals.Count);
+                return 0;
+            }
+
+            // an identity edge (role assignment, membership, ...) whose target does not exist would be dropped
+            // and never deferred, leaving e.g. a client without its roles. Refused before anything of this blueprint is
+            // written.
+            var identityEdgeRefusals = await BlueprintIdentityEdgeGuard
+                .FindMissingTargetsAsync(repository, seedRoot.Entities).ConfigureAwait(false);
+            if (identityEdgeRefusals.Count > 0)
+            {
+                foreach (var refusal in identityEdgeRefusals)
+                {
+                    operationResult.AddMessage(refusal);
+                }
+
+                _logger.LogWarning(
+                    "Seed data of blueprint {BlueprintId} refused: {Count} identity association edge(s) point at entities " +
+                    "that exist neither in the seed nor in tenant {TenantId}",
+                    blueprint.BlueprintId, identityEdgeRefusals.Count, tenantId);
                 return 0;
             }
 

@@ -9,6 +9,15 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **A blueprint never drops an identity edge silently (AB#10244).** A seed or update diff whose edge of an identity
+  association role (`AssignedRole`, `GroupMember`, `ChildGroup`, `MayActAs`, `GrantsPermission`) points at an entity that
+  exists neither in the seed nor in the tenant used to install with the edge dropped (a client without its roles, only a
+  warning in the log). `BlueprintIdentityEdgeGuard` now refuses the apply before anything is written, with the new message
+  175 `BlueprintSeedIdentityEdgeTargetMissing` naming role, origin and target (`OCTO-CK175: ...` in an update result).
+  Other edges with a missing end are still deferred (AB#9651). Today's blueprints point only at roles of
+  `System.Identity.Bootstrap` (System.Ai.Builder, MeshmakersAccounting), which every set-up tenant holds. Covered by
+  `BlueprintIdentityEdgeGuardTests`.
+
 - **A delete of an association removes every stored copy (AB#10148, security).** An association (origin, role, target)
   stored more than once - written before the store enforced uniqueness - lost only one copy on
   `ApplyChanges(... AssociationModOptionsDto.Delete)`, so the remaining copy kept a revoked role or data permission

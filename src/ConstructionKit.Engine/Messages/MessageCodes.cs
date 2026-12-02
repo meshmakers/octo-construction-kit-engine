@@ -496,6 +496,9 @@ internal static class MessageCodes
     internal static OperationMessage RtReleasedDocumentNumberSupplied(string? location, object operation, object rtId, object ckTypeId, object value, object attributeName, object numberRange) =>
         GetMessage("RtReleasedDocumentNumberSupplied", location, operation, rtId, ckTypeId, value, attributeName, numberRange);
 
+    internal static OperationMessage BlueprintSeedIdentityEdgeTargetMissing(string? location, object roleId, object origin, object target) =>
+        GetMessage("BlueprintSeedIdentityEdgeTargetMissing", location, roleId, origin, target);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -1439,6 +1442,12 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Error,
                  174, "Write refused: the {operation} of '{rtId}' of type '{ckTypeId}' supplies '{value}' for the number attribute '{attributeName}'; number range '{numberRange}' numbers its documents on release, so the number is never supplied by the caller",
                  new string[] {"operation", "rtId", "ckTypeId", "value", "attributeName", "numberRange"})
+        },
+        {
+            "BlueprintSeedIdentityEdgeTargetMissing",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 175, "Blueprint apply refused: the identity association '{roleId}' from '{origin}' points at '{target}', which exists neither in the seed nor in the tenant; an identity edge is never skipped or deferred. Install what brings the target first (roles of System.Identity.Bootstrap exist once the identity service has set the tenant up)",
+                 new string[] {"roleId", "origin", "target"})
         },
     };
 }

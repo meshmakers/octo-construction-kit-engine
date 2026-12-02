@@ -35,8 +35,8 @@ public static class RuntimeReadScope
 
     /// <summary>
     ///     Opens the scope of one execution (e.g. one pipeline execution). Node scopes opened inside it share the
-    ///     execution and its record of reported nodes. Inside <see cref="Suppress" /> the execution stays suppressed
-    ///     (AB#9937): a pipeline started by deliberate batch work (a migration, an import) belongs to that work, so its
+    ///     execution and its record of reported nodes. Inside <see cref="Suppress" /> the execution stays suppressed:
+    ///     a pipeline started by deliberate batch work (a migration, an import) belongs to that work, so its
     ///     reads are not reported either - like <see cref="BeginNode" />, an execution never lifts a suppression.
     /// </summary>
     /// <param name="execution">The execution; create one per execution.</param>

@@ -95,7 +95,7 @@ public class RuntimeReadScopeTests
     [Fact]
     public void BeginExecution_InsideSuppress_InheritsTheSuppression_UntilTheSuppressionEnds()
     {
-        // AB#9937: a pipeline started by deliberate batch work (migration, import) is part of that work.
+        // A pipeline started by deliberate batch work (migration, import) is part of that work.
         var execution = NewExecution();
 
         using (RuntimeReadScope.Suppress())

@@ -69,6 +69,6 @@ public class DataPermissionResolverRuntimeReadScopeTests
         Assert.Equal("GetRtEntitiesByType@1", after.NodeType);
         // That a suppressed read uses up nothing of the node (its own unbounded read is still reported) is proven where
         // reads are reported: RuntimeReadGuardTests.Observe_SuppressedInternalReadInsideNode_DoesNotHideTheNodesOwnRead
-        // in octo-construction-kit-engine-mongodb (AB#9937).
+        // in octo-construction-kit-engine-mongodb.
     }
 }

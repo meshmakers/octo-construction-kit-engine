@@ -499,6 +499,12 @@ internal static class MessageCodes
     internal static OperationMessage BlueprintSeedIdentityEdgeTargetMissing(string? location, object roleId, object origin, object target) =>
         GetMessage("BlueprintSeedIdentityEdgeTargetMissing", location, roleId, origin, target);
 
+    internal static OperationMessage CkModelDraftDeclaresNoElements(string? location, object modelId, object detail) =>
+        GetMessage("CkModelDraftDeclaresNoElements", location, modelId, detail);
+
+    internal static OperationMessage CkModelDraftFileNotRead(string? location, object file, object detail) =>
+        GetMessage("CkModelDraftFileNotRead", location, file, detail);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -1448,6 +1454,18 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Error,
                  175, "Blueprint apply refused: the identity association '{roleId}' from '{origin}' points at '{target}', which exists neither in the seed nor in the tenant; an identity edge is never skipped or deferred. Install what brings the target first (roles of System.Identity.Bootstrap exist once the identity service has set the tenant up)",
                  new string[] {"roleId", "origin", "target"})
+        },
+        {
+            "CkModelDraftDeclaresNoElements",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 176, "The CK model draft '{modelId}' declares no type, record, enum or interface, so it would import an empty model: {detail}",
+                 new string[] {"modelId", "detail"})
+        },
+        {
+            "CkModelDraftFileNotRead",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 177, "The file '{file}' of the CK model draft is not read by the compiler: {detail}",
+                 new string[] {"file", "detail"})
         },
     };
 }

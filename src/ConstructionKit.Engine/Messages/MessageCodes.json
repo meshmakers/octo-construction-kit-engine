@@ -947,6 +947,18 @@
       "number": 175,
       "level": "ERROR",
       "text": "Blueprint apply refused: the identity association '{roleId}' from '{origin}' points at '{target}', which exists neither in the seed nor in the tenant; an identity edge is never skipped or deferred. Install what brings the target first (roles of System.Identity.Bootstrap exist once the identity service has set the tenant up)"
+    },
+    {
+      "key": "CkModelDraftDeclaresNoElements",
+      "number": 176,
+      "level": "ERROR",
+      "text": "The CK model draft '{modelId}' declares no type, record, enum or interface, so it would import an empty model: {detail}"
+    },
+    {
+      "key": "CkModelDraftFileNotRead",
+      "number": 177,
+      "level": "ERROR",
+      "text": "The file '{file}' of the CK model draft is not read by the compiler: {detail}"
     }
   ]
 }

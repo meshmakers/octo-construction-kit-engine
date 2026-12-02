@@ -71,7 +71,10 @@ public static class RuntimeReadScope
     ///     Marks the reads of the scope as deliberate (internal batch work such as migrations, exports or imports
     ///     that read whole types on purpose): repositories do not report them as unbounded. The suppression holds for
     ///     every scope opened inside it, node and execution scopes alike (<see cref="BeginExecution" />), until this
-    ///     scope is disposed.
+    ///     scope is disposed. The scope flows with the execution context: a task or timer started inside it keeps the
+    ///     suppression after the scope is disposed, also for an execution it begins later. Start such work under
+    ///     <see cref="System.Threading.ExecutionContext.SuppressFlow" />, or outside the scope, when its reads must be
+    ///     reported.
     /// </summary>
     /// <returns>The scope; dispose it to restore the previous caller.</returns>
     public static IDisposable Suppress()

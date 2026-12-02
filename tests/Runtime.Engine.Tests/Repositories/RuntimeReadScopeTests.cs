@@ -93,6 +93,34 @@ public class RuntimeReadScopeTests
     }
 
     [Fact]
+    public void BeginExecution_InsideSuppress_InheritsTheSuppression_UntilTheSuppressionEnds()
+    {
+        // AB#9937: a pipeline started by deliberate batch work (migration, import) is part of that work.
+        var execution = NewExecution();
+
+        using (RuntimeReadScope.Suppress())
+        {
+            using (RuntimeReadScope.BeginExecution(execution))
+            {
+                Assert.True(RuntimeReadScope.Current!.Suppressed);
+                Assert.Same(execution, RuntimeReadScope.Current.Execution);
+                using (RuntimeReadScope.BeginNode("GetRtEntitiesByType@1", "PipelineExecution/Get"))
+                {
+                    Assert.True(RuntimeReadScope.Current!.Suppressed);
+                }
+            }
+
+            Assert.True(RuntimeReadScope.Current!.Suppressed);
+        }
+
+        Assert.Null(RuntimeReadScope.Current);
+        using (RuntimeReadScope.BeginExecution(NewExecution()))
+        {
+            Assert.False(RuntimeReadScope.Current!.Suppressed, "outside a suppression an execution is reported");
+        }
+    }
+
+    [Fact]
     public async Task Scope_FlowsAcrossAwaitAndIntoStartedTasks_ButNotBackToTheCaller()
     {
         var execution = NewExecution();

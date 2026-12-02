@@ -35,14 +35,16 @@ public static class RuntimeReadScope
 
     /// <summary>
     ///     Opens the scope of one execution (e.g. one pipeline execution). Node scopes opened inside it share the
-    ///     execution and its record of reported nodes.
+    ///     execution and its record of reported nodes. Inside <see cref="Suppress" /> the execution stays suppressed
+    ///     (AB#9937): a pipeline started by deliberate batch work (a migration, an import) belongs to that work, so its
+    ///     reads are not reported either - like <see cref="BeginNode" />, an execution never lifts a suppression.
     /// </summary>
     /// <param name="execution">The execution; create one per execution.</param>
     /// <returns>The scope; dispose it to restore the previous caller.</returns>
     public static IDisposable BeginExecution(RuntimeReadExecution execution)
     {
         ArgumentNullException.ThrowIfNull(execution);
-        return new Scope(new RuntimeReadCaller(execution, null, null, false));
+        return new Scope(new RuntimeReadCaller(execution, null, null, CurrentCaller.Value?.Suppressed ?? false));
     }
 
     /// <summary>
@@ -67,7 +69,9 @@ public static class RuntimeReadScope
 
     /// <summary>
     ///     Marks the reads of the scope as deliberate (internal batch work such as migrations, exports or imports
-    ///     that read whole types on purpose): repositories do not report them as unbounded.
+    ///     that read whole types on purpose): repositories do not report them as unbounded. The suppression holds for
+    ///     every scope opened inside it, node and execution scopes alike (<see cref="BeginExecution" />), until this
+    ///     scope is disposed.
     /// </summary>
     /// <returns>The scope; dispose it to restore the previous caller.</returns>
     public static IDisposable Suppress()

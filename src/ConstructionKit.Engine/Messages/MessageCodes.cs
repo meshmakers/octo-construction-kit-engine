@@ -1473,7 +1473,7 @@ internal static class MessageCodes
         {
             "RtDefaultWriteDenied",
              new OperationMessageTemplate(MessageLevel.Error,
-                 178, "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs a role that may write it. No data policy and no 'writeAccess' governs the type, so only the roles [{writerRoles}] may write it; the caller (principal '{principalKind}') holds [{roles}]",
+                 178, "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs a role that may write it. No enforced data policy governs the type and the write came through no 'writeAccess' channel (a principal kind alone does not admit it), so only the roles [{writerRoles}] may write it; the caller (principal '{principalKind}') holds [{roles}]",
                  new string[] {"operation", "rtId", "ckTypeId", "writerRoles", "principalKind", "roles"})
         },
     };

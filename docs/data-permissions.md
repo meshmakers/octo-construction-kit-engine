@@ -397,8 +397,9 @@ grant before a cluster switches to Enforce.
 
 ### Runtime refusal (message 178)
 
-`Write refused: the <operation> of entity '<rtId>' of type '<type>' needs a role that may write it. No data policy and no
-'writeAccess' governs the type, so only the roles [..] may write it; the caller (principal '<kind>') holds [..]`
+`Write refused: the <operation> of entity '<rtId>' of type '<type>' needs a role that may write it. No enforced data
+policy governs the type and the write came through no 'writeAccess' channel (a principal kind alone does not admit it),
+so only the roles [..] may write it; the caller (principal '<kind>') holds [..]`
 
 Parameters: `operation`, `rtId`, `ckTypeId`, `writerRoles`, `principalKind`, `roles`. The rule runs on the same paths
 as the type write restriction (write funnel, filter writes, bulk import, user path of the RT import), right after it and

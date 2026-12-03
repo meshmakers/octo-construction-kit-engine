@@ -10,19 +10,26 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Meshmakers.Octo.Runtime.Engine.Security;
 
 /// <summary>
 ///     Loads the per-tenant data-policy table from the System.Identity entities in the tenant
 ///     database (AB#4972). The table is cached per tenant with a TTL safety net; callers can
-///     invalidate a tenant explicitly (e.g. from an identity-entity change stream).
+///     invalidate a tenant explicitly (e.g. from an identity-entity change stream). It also carries the host's default
+///     writer rule (<see cref="RtDefaultWriteOptions" />), read once when the resolver is created.
 /// </summary>
 internal class DataPermissionResolver(
     ILogger<DataPermissionResolver> logger,
-    ICkCacheService ckCacheService) : IDataPermissionResolver
+    ICkCacheService ckCacheService,
+    IOptions<RtDefaultWriteOptions>? defaultWriteOptions = null) : IDataPermissionResolver
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(60);
+
+    /// <inheritdoc />
+    public RtDefaultWritePolicy DefaultWritePolicy { get; } =
+        defaultWriteOptions?.Value.ToPolicy() ?? RtDefaultWritePolicy.Default;
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
 

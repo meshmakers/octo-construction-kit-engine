@@ -9,6 +9,22 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Breaking (in Enforce): writing a type without an enforced data policy needs a writer role (AB#10093).** Such types
+  were open to every authenticated principal, a client without any tenant role included, also where a `writeAccess`
+  block admits a principal kind (`[Interactive, Client]` on System.Communication workloads). The
+  new default writer rule admits a non-system caller only with a role of the type's writer set: `TenantManagement`,
+  `Development`, `DataModelManagement`, `CommunicationManagement` for every type, plus `DashboardManagement`
+  (`System.UI`), `BotManagement` (`System.Bot`) and `ReportingManagement` (`System.Reporting`), inherited along the
+  base types; a role an AuditOnly data policy grants admits too. Types with an enforced data policy, writes on a
+  channel every `writeAccess` block lists, and system sessions are unchanged; a caller `writeAccess` admits only by
+  its principal kind needs a writer role too. It runs on the write funnel, filter
+  writes, bulk imports and the user path of the RT import; message 178 `RtDefaultWriteDenied` (`operation`, `rtId`,
+  `ckTypeId`, `writerRoles`, `principalKind`, `roles`). Mode per host in `DataPermissions:DefaultWriters:Mode`:
+  `Off`, `AuditOnly` (default of this release: the write passes, audit event `DataPermissions.DefaultWriteViolation`
+  with subject, principal kind, roles, type, operation and path, plus one warning per type and operation of each write call in the service
+  log, the cluster-wide survey) or `Enforce`. `IDataPermissionResolver` gains
+  `DefaultWritePolicy` (default `null` = AuditOnly); a wrapping resolver must pass it through. Details:
+  `docs/data-permissions.md`, "Default writer rule".
 - **A pipeline started inside a suppressed read scope stays suppressed (AB#9937).** `RuntimeReadScope.BeginExecution`
   inherits the suppression of a surrounding `RuntimeReadScope.Suppress()`, as `BeginNode` already did, so the reads of a
   pipeline that deliberate batch work (a migration, an import) starts are not reported as unbounded; outside a

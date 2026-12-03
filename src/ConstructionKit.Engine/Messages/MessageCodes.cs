@@ -505,6 +505,9 @@ internal static class MessageCodes
     internal static OperationMessage CkModelDraftFileNotRead(string? location, object file, object detail) =>
         GetMessage("CkModelDraftFileNotRead", location, file, detail);
 
+    internal static OperationMessage RtDefaultWriteDenied(string? location, object operation, object rtId, object ckTypeId, object writerRoles, object principalKind, object roles) =>
+        GetMessage("RtDefaultWriteDenied", location, operation, rtId, ckTypeId, writerRoles, principalKind, roles);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -1466,6 +1469,12 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Error,
                  177, "The file '{file}' of the CK model draft is not read by the compiler: {detail}",
                  new string[] {"file", "detail"})
+        },
+        {
+            "RtDefaultWriteDenied",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 178, "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs a role that may write it. No enforced data policy governs the type and the write came through no 'writeAccess' channel (a principal kind alone does not admit it), so only the roles [{writerRoles}] may write it; the caller (principal '{principalKind}') holds [{roles}]",
+                 new string[] {"operation", "rtId", "ckTypeId", "writerRoles", "principalKind", "roles"})
         },
     };
 }

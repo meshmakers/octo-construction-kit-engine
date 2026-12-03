@@ -152,6 +152,14 @@ public interface IDataPermissionResolver
     /// </summary>
     /// <param name="tenantId">The tenant id</param>
     void Invalidate(string tenantId);
+
+    /// <summary>
+    ///     The default writer rule of the host (<see cref="RtDefaultWritePolicy" />, configured in
+    ///     <see cref="RtDefaultWriteOptions.SectionName" />). <c>null</c> means "not configured": the repository then
+    ///     applies <see cref="RtDefaultWritePolicy.Default" /> (AuditOnly), never Off. A resolver that wraps another one
+    ///     must return the inner resolver's rule, or a configured Enforce falls back to AuditOnly.
+    /// </summary>
+    RtDefaultWritePolicy? DefaultWritePolicy => null;
 }
 
 /// <summary>

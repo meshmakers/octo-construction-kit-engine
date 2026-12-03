@@ -152,6 +152,27 @@ public class ExchangeException : PersistenceException
     }
 
     /// <summary>
+    /// A user-initiated import writes entities (or association edges) of a type that no data policy and no
+    /// <c>writeAccess</c> governs, and the initiating caller holds no role of the type's default writer set (Enforce).
+    /// Raised before anything is written; one failure that lists every offender (message 178).
+    /// </summary>
+    internal static Exception DefaultWriteDenied(IReadOnlyList<OperationMessage> offenders)
+    {
+        var first = offenders[0];
+        return new ExchangeException(
+            $"Import rejected [{first.MessageNumber}]: {offenders.Count} write" +
+            (offenders.Count == 1 ? "" : "s") +
+            " cannot be made by the initiating caller because it holds no role that may write the type. " +
+            $"Nothing was written. {string.Join("; ", offenders.Take(MaxOffendersInMessage).Select(o => o.MessageText))}" +
+            (offenders.Count > MaxOffendersInMessage
+                ? $"; and {offenders.Count - MaxOffendersInMessage} more (see Messages)"
+                : string.Empty), first.MessageNumber)
+        {
+            Messages = offenders
+        };
+    }
+
+    /// <summary>
     /// AB#8574: a user-initiated import writes entities (or association edges) of a type whose <c>writeAccess</c> block does
     /// not admit the initiating caller. Raised before anything is written; one failure that lists every offender (message
     /// 144 with the type, the restricting type, the caller's principal kind and channel, and the admitted ones).

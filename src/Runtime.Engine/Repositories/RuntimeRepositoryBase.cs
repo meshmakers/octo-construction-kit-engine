@@ -508,7 +508,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         }
 
         await ThrowIfTypeWriteRestrictedAsync(session,
-                [new TypeWriteTarget(ckTypeId, rtId, TypeWriteAccessGuard.OperationDelete, ExactType: false)])
+                [new TypeWriteTarget(ckTypeId, rtId, TypeWriteAccessGuard.OperationDelete, ExactType: false)],
+                DefaultWriteGuard.PathWriteFunnel)
             .ConfigureAwait(false);
 
         var acceptedStoredTypeNames = StoredTypeMatch.AcceptedStoredTypeNames(ckTypeGraph);
@@ -605,6 +606,13 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             TypeWriteAccessGuard.Check(cacheService, TenantId, securityContext, entityUpdateInfoList,
                 associationUpdateInfoList, writeAccessResult);
             RuntimeRepositoryException.ThrowIfOperationResultError(writeAccessResult);
+
+            // The default writer rule: a type no enforced data policy and no writeAccess governs is written only by a
+            // role of its writer set. Like the writeAccess check it judges the type only, so it reveals nothing about
+            // existence.
+            await CheckDefaultWritersAsync(securityContext, cacheService,
+                TypeWriteAccessGuard.TargetsOf(entityUpdateInfoList, associationUpdateInfoList),
+                DefaultWriteGuard.PathWriteFunnel).ConfigureAwait(false);
         }
 
         var mutationOptions = options;
@@ -1275,7 +1283,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     {
         var results = new List<IBulkImportResult>();
         var rtEntities = rtEntityList as IReadOnlyList<RtEntity> ?? rtEntityList.ToList();
-        await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(rtEntities)).ConfigureAwait(false);
+        await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(rtEntities),
+            DefaultWriteGuard.PathBulkImport).ConfigureAwait(false);
 
         // The bulk import bypasses BulkRtMutation, so it meets the released-document lock here, for the whole import
         // batch before anything of it is written (design note D10): an entity that changes a released document refuses
@@ -1327,7 +1336,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IEnumerable<RtAssociation> rtAssociations, BulkOperationOptions options)
     {
         IReadOnlyList<RtAssociation> associations = rtAssociations as IReadOnlyList<RtAssociation> ?? rtAssociations.ToList();
-        await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(associations)).ConfigureAwait(false);
+        await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(associations),
+            DefaultWriteGuard.PathBulkImport).ConfigureAwait(false);
         var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
         associations = await AuditReleasedDocumentRefusalsAsync(session,
             () => ReleasedDocumentLock.FilterAssociationImportAsync(session, RepositoryDataSource, cacheService,
@@ -1345,7 +1355,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     ///     the type write restriction of the given type, its base types and every derived type before the write.
     /// </summary>
     private Task ThrowIfFilterWriteRestrictedAsync(IOctoSession session, RtCkId<CkTypeId> ckTypeId, string operation) =>
-        ThrowIfTypeWriteRestrictedAsync(session, [new TypeWriteTarget(ckTypeId, null, operation, ExactType: false)]);
+        ThrowIfTypeWriteRestrictedAsync(session, [new TypeWriteTarget(ckTypeId, null, operation, ExactType: false)],
+            DefaultWriteGuard.PathFilterWrite);
 
     private async Task GuardFilterWriteAsync(IOctoSession session, RtCkId<CkTypeId> ckTypeId, string operation,
         Func<Task> write)
@@ -1359,7 +1370,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     ///     type write restriction here as well. The RT import runs them on a system session and checks the initiating
     ///     caller itself (<c>ImportRtModelCommand</c>).
     /// </summary>
-    private async Task ThrowIfTypeWriteRestrictedAsync(IOctoSession session, IEnumerable<TypeWriteTarget> targets)
+    private async Task ThrowIfTypeWriteRestrictedAsync(IOctoSession session, IEnumerable<TypeWriteTarget> targets,
+        string path)
     {
         var securityContext = session.GetSecurityContext();
         if (securityContext.IsSystem)
@@ -1367,14 +1379,42 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             return;
         }
 
+        var targetList = targets as IReadOnlyList<TypeWriteTarget> ?? targets.ToList();
         var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
         var result = new OperationResult();
         foreach (var refusal in TypeWriteAccessGuard.Find(cacheService, TenantId, securityContext.PrincipalKind,
-                     securityContext.WriteChannel, targets))
+                     securityContext.WriteChannel, targetList))
         {
             result.AddMessage(refusal);
         }
 
+        RuntimeRepositoryException.ThrowIfOperationResultError(result);
+        await CheckDefaultWritersAsync(securityContext, cacheService, targetList, path).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     The default writer rule (<see cref="RtDefaultWritePolicy" />) for a non-system caller: Enforce refuses a write
+    ///     of a type no enforced data policy and no <c>writeAccess</c> governs when the caller holds no role of the type's
+    ///     writer set (message 178, nothing is written); AuditOnly publishes the would-be refusal and lets it pass. The
+    ///     rule comes from the data-permission resolver; without one (or one that does not configure it) it runs in
+    ///     AuditOnly, never Off.
+    /// </summary>
+    private async Task CheckDefaultWritersAsync(RtSecurityContext securityContext, ICkCacheService cacheService,
+        IEnumerable<TypeWriteTarget> targets, string path)
+    {
+        var policy = _dataPermissionResolver?.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
+        if (securityContext.IsSystem || policy.Mode == RtDefaultWriteMode.Off)
+        {
+            return;
+        }
+
+        var policyTable = _dataPermissionResolver != null
+            ? await _dataPermissionResolver.GetPolicyTableAsync(this).ConfigureAwait(false)
+            : RtDataPolicyTable.Empty;
+        var violations = DefaultWriteGuard.Find(cacheService, TenantId, securityContext, policyTable, policy, targets);
+        var result = new OperationResult();
+        await DefaultWriteGuard.ReportAsync(violations, policy.Mode, TenantId, securityContext, path, _auditEventSink,
+            _logger, result).ConfigureAwait(false);
         RuntimeRepositoryException.ThrowIfOperationResultError(result);
     }
 

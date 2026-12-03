@@ -12,8 +12,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 
 /// <summary>
 ///     A change that addresses a stored record under a type it is not stored as (a sibling type sharing the
-///     collection) answers exactly like a change of a missing record and writes nothing, for every caller under data
-///     policies; callers without policies read no stored type.
+///     collection) answers exactly like a change of a missing record and writes nothing, for every non-system caller,
+///     with or without data policies (AB#10489); system sessions read no stored type.
 /// </summary>
 public class HiddenOrMissingAddressingTests : HiddenOrMissingWriteFixture
 {
@@ -158,21 +158,54 @@ public class HiddenOrMissingAddressingTests : HiddenOrMissingWriteFixture
             .MustHaveHappenedOnceExactly();
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CallerWithoutPolicies_SharedCollection_ReadsNoStoredType(bool systemSession)
+    [Fact]
+    public async Task SystemSession_SharedCollection_ReadsNoStoredType()
     {
         RegisterRequiredAndPlainInOneSharedCollection();
         var storedRecord = Store(OtherUser);
-        var session = systemSession ? SystemSession() : UserSession(Full);
-        var policyTable = systemSession ? PolicyTable() : RtDataPolicyTable.Empty;
 
-        await ApplyAsync(Repository(policyTable), session, [Change("update", storedRecord.RtId, true)]);
+        await ApplyAsync(Repository(PolicyTable()), SystemSession(), [Change("update", storedRecord.RtId, true)]);
 
         A.CallTo(() => Collection.DocumentAsync(A<IOctoSession>._, A<OctoObjectId>._)).MustNotHaveHappened();
         A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
             .MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task CallerWithoutPolicies_SharedCollection_ReadsTheStoredTypesOnceAndIsWritten()
+    {
+        // AB#10489: the stored-type step holds for every non-system caller, not only under data policies.
+        RegisterRequiredAndPlainInOneSharedCollection();
+        var storedRecord = Store(OtherUser);
+
+        await ApplyAsync(Repository(RtDataPolicyTable.Empty), UserSession(Full),
+            [Change("update", storedRecord.RtId, true)]);
+
+        A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
+            .MustHaveHappenedOnceExactly();
+        A.CallTo(() => Collection.UpdateOneAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Theory]
+    [InlineData("update", true)]
+    [InlineData("replace", true)]
+    [InlineData("delete", true)]
+    public async Task CallerWithoutPolicies_RecordAddressedUnderATypeItIsNotStoredAs_AnswersLikeMissingRecord(
+        string operation, bool validPayload)
+    {
+        var recordOfOtherType = StoreRecordOfOtherType(OtherUser);
+        var repository = Repository(RtDataPolicyTable.Empty);
+        var missingRtId = OctoObjectId.GenerateNewId();
+
+        var otherTypeAnswer = await AnswerOfAsync(() => ApplyAsync(repository, UserSession(Full),
+            [Change(operation, recordOfOtherType.RtId, validPayload)]), recordOfOtherType.RtId);
+        var missingAnswer = await AnswerOfAsync(() => ApplyAsync(repository, UserSession(Full),
+            [Change(operation, missingRtId, validPayload)]), missingRtId);
+
+        AssertNotFound(otherTypeAnswer);
+        Assert.Equal(missingAnswer, otherTypeAnswer);
+        A.CallTo(() => Collection.DeleteOneAsync(A<IOctoSession>._, recordOfOtherType.RtId)).MustNotHaveHappened();
     }
 
     [Fact]

@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: a write never reaches an entity stored as another type (AB#10489).** Types share the collection of
+  their collection root (every configuration type under `System/Configuration`), and the persistence writes by id, so a
+  non-system caller on a tenant without data-policy rules could name an unguarded sibling type (e.g.
+  `MqttConfiguration`) and update, replace, delete or associate an entity of a guarded type (`AiToolPolicy`,
+  `Mandate`, `Agent`) past `writeAccess` and the default writer rule, which judge the named type. The stored-type step
+  of the write funnel now runs for every non-system caller, with or without policies, judges both ends of an
+  association change (before: the origin only) and fails closed (unknown named type, stored record without
+  `ckTypeId`); the bulk import paths and the caller path of the RT import (YAML before the first write, JSON per bulk)
+  run it too. Such a write is answered exactly like a write of a missing entity. Cost: one raw read per named type and
+  change set, only for types that share their collection with types outside their subtree. Details:
+  `docs/data-permissions.md`, "Stored-type invariant".
+
 - **Breaking (in Enforce): writing a type without an enforced data policy needs a writer role (AB#10093).** Such types
   were open to every authenticated principal, a client without any tenant role included, also where a `writeAccess`
   block admits a principal kind (`[Interactive, Client]` on System.Communication workloads). The

@@ -64,15 +64,16 @@ the classification):
   types (stored `CkTypeId`, compared like the read filter by `SemanticVersionedFullName` in `StoredTypeMatch`; a stored
   entity without `CkTypeId`, or an addressed type the CK cache does not know, counts as matching). A record of a sibling
   type sharing the collection is therefore missing for the visibility and ownership checks (restricted read: not
-  found before validation, like a missing record). For every non-system caller in a tenant with policies, the funnel
+  found before validation, like a missing record). For every non-system caller, **with or without policies**
+  (AB#10489, see "Stored-type invariant" below), the funnel
   then runs a **stored-type step after the rule validation, before anything is written**
-  (`BulkRtMutationOptions.BeforeApplyAsync`, `StoredTypeTargets`): an update, replace or delete target, or an
-  association origin, stored as a type outside the addressed subtree answers through `CreateEntityNotFoundException`,
+  (`BulkRtMutationOptions.BeforeApplyAsync`, `StoredTypeTargets`): an update, replace or delete target, or either
+  end of an association change, stored as a type outside the addressed subtree answers through `CreateEntityNotFoundException`,
   so it answers exactly like a missing target (after the same validation) and is never written or deleted through
   another type. It reads only types whose collection also holds concrete types outside their subtree
   (`StoredTypeMatch.SharesCollectionWithOtherTypes`, an unresolvable collection root counts as shared), one
   `DocumentsAsync` per such type, and reuses the guard's raw reads (`rawStoredEntities` of
-  `DataPermissionWriteGuard.CheckAsync`); system sessions and tenants without policies never run it, so
+  `DataPermissionWriteGuard.CheckAsync`); system sessions never run it, so
   `RecordArrayItemUpdateTests` (system session) keep their command count. `DeleteOneRtEntityByRtIdAsync` with an abstract type judges the type write
   restriction on the addressed type and its derived types before it reads the record, answers a missing rtId and a
   record outside the addressed subtree (`StoredTypeMatch.AcceptedStoredTypeNames`) through
@@ -227,6 +228,49 @@ import), `InheritanceResolverOwnerAttributeTests` (StringArray accepted, IntArra
 engine-mongodb `OwnerSetEnforcementTests` (real MongoDB: reads by type, id and count, navigation, writes, relink and the
 maintenance pattern), asset-repo `OwnerSetDataPermissionTests` (GraphQL query, create and update, method gateway).
 
+## Stored-type invariant (AB#10489)
+
+**Invariant.** A non-system write that targets an existing entity by rtId (update, replace, delete, either end of an
+association change, a filter write, a bulk-import or RT-import upsert) changes it only when the entity is stored as the
+named `ckTypeId` or a type derived from it - on every tenant, with or without data-policy rules. Otherwise nothing is
+written and the write is answered exactly like a write of a missing entity (AB#7126).
+
+**Why.** A type derived directly from `System/Entity` is a collection root, and every type below it shares its
+collection (for example every configuration type of every model under `System/Configuration`: the `System.Ai`
+governance types next to `MqttConfiguration`). The persistence writes by `_id` within that collection. `writeAccess`
+and the default writer rule judge the **named** type (with its derived types); before AB#10489 only tenants with
+data-policy rules judged the stored type, so on a tenant without rules a caller could name an unguarded sibling and
+rewrite or delete a guarded entity (lane repro: a client without roles rewrote `AiToolPolicy.approvalMode`,
+`Agent.enabled` and the `Mandate` grants through MCP by naming `MqttConfiguration`). With the invariant the stored type
+lies in the named type's subtree, so `writeAccess` and the default writer rule judge the stored type as well.
+
+**Where it holds.**
+
+| Path | Check |
+|---|---|
+| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation |
+| Filter writes (engine-mongodb `Mutation`) | the match filter carries the `ckTypeId` pre-filter of the named type's subtree, like every read; a sibling or untyped record never matches |
+| `BulkInsertRtEntitiesAsync` (upsert), `BulkRtAssociationsAsync` | `StoredTypeTargets` before the batch, non-system sessions |
+| RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction) |
+
+**Fail closed.** A named type the CK cache does not know, and a stored record without a `ckTypeId` in a shared
+collection, count as stored as another type (`StoredTypeMatch.IsStoredStrictlyAsAcceptedType`).
+
+**Cost.** One raw `DocumentsAsync` per named type and change set, only for a type whose collection holds a concrete type
+outside its subtree; none for a type alone in its collection's subtree or an abstract type above the collection roots
+(no record there can lie outside its subtree; a record of a type removed from the model carries no restriction the CK
+cache knows). The data-permission guard's raw reads are reused. System sessions (pipelines on system sessions,
+blueprint seeds, migrations) are not judged.
+
+**Attribute access (decided).** The attribute access check (`ReadOnly`, `MethodOnly`, `Hidden`) may keep judging the
+named type: under the invariant the stored type is the named type or derived from it, and a derived type inherits the
+attributes of its base, so the named type's view of an inherited attribute is the stored entity's view.
+
+**Tests.** `StoredTypeWriteInvariantTests` (the five governance rewrites of the repro, the MCP update and delete paths,
+replace, both association ends, default writer rule in Enforce, fail closed, bulk import, controls),
+`HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests` (YAML, JSON, association
+target), engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes on MongoDB).
+
 ## Type write restriction (`writeAccess`)
 
 A CK type can restrict **who may write** its runtime entities: create, update, replace, delete, and change
@@ -304,7 +348,8 @@ Parameters: `operation` (`create`, `update`, `replace`, `delete`, `create or rep
 - Repository write funnel (`ApplyChangesAsync` and the single-entity writes built on it): checked for every
   non-system session, on every tenant (with or without data policies), **before** the data-permission guard; the
   whole change set is rejected atomically with a `RuntimeRepositoryException` whose `OperationResult` carries the
-  144 messages. The check judges types only, never a stored entity, so it reveals nothing about existence. A create names the exact type; for an update, replace, delete and both ends of an association the named
+  144 messages. The check judges types only, never a stored entity, so it reveals nothing about existence; the
+  stored-type invariant (AB#10489, above) makes sure the stored entity lies in the judged subtree. A create names the exact type; for an update, replace, delete and both ends of an association the named
   type may be a base of the stored entity's type, so the blocks of every derived type are checked as well (write
   through the concrete type when a derived type is more restricted).
 - Filter-based writes (`UpdateOneRtEntityAsync` / `UpdateManyRtEntityAsync` / `ReplaceOneRtEntityAsync` with a filter,

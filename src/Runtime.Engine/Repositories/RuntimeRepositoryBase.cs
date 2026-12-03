@@ -10,6 +10,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -675,13 +676,14 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IReadOnlyDictionary<RtEntityId, RtEntity?> rawReadsOfTheGuard, DeleteStrategies deleteStrategy,
         RtCkId<CkTypeId>? addressedCkTypeIdOfDelete)
     {
-        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
                 RepositoryDataSource, cacheService, entityUpdateInfoList, associationUpdateInfoList, rawReadsOfTheGuard)
             .ConfigureAwait(false);
-        if (targetOfAnotherType != null)
+        if (refusal != null)
         {
-            throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? targetOfAnotherType.CkTypeId,
-                targetOfAnotherType.RtId, targetOfAnotherType.Action, deleteStrategy);
+            StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.WriteFunnel, refusal.Reason);
+            throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? refusal.Target.CkTypeId,
+                refusal.Target.RtId, refusal.Target.Action, deleteStrategy);
         }
     }
 
@@ -1292,9 +1294,9 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         var rtEntities = rtEntityList as IReadOnlyList<RtEntity> ?? rtEntityList.ToList();
         await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(rtEntities),
             DefaultWriteGuard.PathBulkImport).ConfigureAwait(false);
-        // AB#10489: an upsert replaces the record stored under the rtId, whatever its type.
+        // AB#10489: an upsert replaces the record stored under the rtId, whatever its type; an entity without a type
+        // cannot be judged and refuses the batch (fail closed).
         await ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(session, rtEntities
-            .Where(entity => entity.CkTypeId != null)
             .Select(entity => new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId!, entity.RtId,
                 RtDataAction.Write)), exactType: true).ConfigureAwait(false);
 
@@ -1382,15 +1384,25 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             return;
         }
 
+        var targetList = targets.ToList();
+        // The declared type is not nullable, but a deserialized record can carry none (fail closed).
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        var untyped = targetList.FirstOrDefault(target => target.CkTypeId == null);
+        if (untyped != null)
+        {
+            throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.BulkImport);
+        }
+
         var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
-        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(TenantId, cacheService,
-            targets, async (addressedTypeGraph, _, rtIds) => StoredTypeTargets.ByRtId(await RepositoryDataSource
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(TenantId, cacheService,
+            targetList, async (addressedTypeGraph, _, rtIds) => StoredTypeTargets.ByRtId(await RepositoryDataSource
                 .GetRtCollection<RtEntity>(addressedTypeGraph).DocumentsAsync(session, rtIds).ConfigureAwait(false)),
             exactType).ConfigureAwait(false);
-        if (targetOfAnotherType != null)
+        if (refusal != null)
         {
-            throw CreateEntityNotFoundException(targetOfAnotherType.CkTypeId, targetOfAnotherType.RtId,
-                targetOfAnotherType.Action, DeleteStrategies.Archive);
+            StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.BulkImport, refusal.Reason);
+            throw CreateEntityNotFoundException(refusal.Target.CkTypeId, refusal.Target.RtId,
+                refusal.Target.Action, DeleteStrategies.Archive);
         }
     }
 

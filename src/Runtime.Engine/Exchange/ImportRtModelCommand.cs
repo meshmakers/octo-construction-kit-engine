@@ -16,6 +16,7 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -455,7 +456,9 @@ internal class ImportRtModelCommand(
 
     /// <summary>
     /// AB#10489: what an import writes by rtId - each entity (insert or upsert; judged as exactly its named type) and the
-    /// target of each of its association edges (judged with its subtree; the origin is the entity itself).
+    /// target of each of its association edges (judged with its subtree; the origin is the entity itself). An entity or
+    /// edge target without a CK type is kept with a <c>null</c> type: <see cref="PreflightStoredTypesAsync" /> refuses it
+    /// on the caller path (fail closed).
     /// </summary>
     private static (IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> Entities,
         IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> AssociationTargets) StoredTypeTargetsOf(
@@ -465,20 +468,12 @@ internal class ImportRtModelCommand(
         var associationTargets = new List<DataPermissionWriteGuard.NotVisibleChange>();
         foreach (var entity in entities)
         {
-            if (entity.CkTypeId == null)
-            {
-                continue;
-            }
-
             entityTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId, entity.RtId,
                 RtDataAction.Write));
             foreach (var association in entity.Associations ?? [])
             {
-                if (association.TargetCkTypeId != null)
-                {
-                    associationTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId,
-                        association.TargetRtId, RtDataAction.Write));
-                }
+                associationTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId,
+                    association.TargetRtId, RtDataAction.Write));
             }
         }
 
@@ -491,8 +486,10 @@ internal class ImportRtModelCommand(
     /// record without a stored type, or a named type the CK cache does not know): the import writes by id, so naming
     /// an unguarded sibling would otherwise overwrite a guarded entity past <c>writeAccess</c> and the default writer
     /// rule. Runs over the whole YAML file before the first write, and over each bulk of a JSON file before that bulk is
-/// written (the import is one transaction); fails the import answered like a missing entity. The system
-    /// path (no caller: blueprint seed, <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
+    /// written (the import is one transaction); fails the import answered like a missing entity. An entity or edge target
+    /// without a CK type cannot be judged and fails the import with its own message (fail closed). Every refusal is
+    /// counted (<see cref="StoredTypeWriteRefusals" />). The system path (no caller: blueprint seed,
+    /// <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
     /// </summary>
     private async Task PreflightStoredTypesAsync(IOctoSession session, IRuntimeRepository runtimeRepository,
         RtImportCallerContext? caller,
@@ -504,22 +501,35 @@ internal class ImportRtModelCommand(
             return;
         }
 
+        // The declared type is not nullable, but a deserialized entity or edge can carry none (fail closed).
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        var untyped = targets.Entities.Concat(targets.AssociationTargets).FirstOrDefault(t => t.CkTypeId == null);
+        if (untyped != null)
+        {
+            logger.LogWarning(
+                "Import into '{TenantId}' rejected: an entity or association target of the file names no CK type (subject '{SubjectId}')",
+                runtimeRepository.TenantId, caller.SubjectId);
+            throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.RtImport);
+        }
+
         StoredTypeTargets.StoredRecordReader read = async (_, addressedTypeId, rtIds) =>
             StoredTypeTargets.ByRtId(await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, addressedTypeId,
                 rtIds).ConfigureAwait(false));
-        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
-                                      cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
-                                  await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
-                                      cacheService, targets.AssociationTargets, read).ConfigureAwait(false);
-        if (targetOfAnotherType == null)
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                          cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
+                      await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                          cacheService, targets.AssociationTargets, read).ConfigureAwait(false);
+        if (refusal == null)
         {
             return;
         }
 
+        StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.RtImport, refusal.Reason);
+
         logger.LogWarning(
             "Import into '{TenantId}' rejected: an rtId of the file is stored as a type outside the named type (subject '{SubjectId}')",
             runtimeRepository.TenantId, caller.SubjectId);
-        throw RuntimeRepositoryException.EntityNotFound(targetOfAnotherType.CkTypeId, targetOfAnotherType.RtId);
+        throw RuntimeRepositoryException.EntityNotFound(refusal.Target.CkTypeId, refusal.Target.RtId);
     }
 
     /// <summary>

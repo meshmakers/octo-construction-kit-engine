@@ -14,18 +14,25 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   non-system caller on a tenant without data-policy rules could name an unguarded sibling type (e.g.
   `MqttConfiguration`) and update, replace, delete or associate an entity of a guarded type (`AiToolPolicy`,
   `Mandate`, `Agent`) past `writeAccess` and the default writer rule, which judge the named type. The stored-type step
-  of the write funnel now runs for every non-system caller, with or without policies, judges both ends of an
-  association change (before: the origin only) and fails closed (unknown named type, stored record without
-  `ckTypeId`); the bulk import paths and the caller path of the RT import (YAML before the first write, JSON per bulk)
-  run it too. Such a write is answered exactly like a write of a missing entity. A create or upsert (bulk import, RT
-  import) names the exact type it writes, so an existing entity must be stored as exactly that type: **behaviour
+  of the write funnel now runs for every non-system caller, with or without policies, and judges both ends of an
+  association change (before: the origin only), also an end the same change set inserts. The bulk import paths and the
+  caller path of the RT import (YAML before the first write, JSON per bulk) run it too. It fails closed: a named type
+  the CK cache does not know, a stored record without `ckTypeId` where the record is read (a shared collection, or a
+  create or upsert of a type with derived types), and a bulk or RT-import entity or edge target that names no CK type
+  are refused. An update, replace, delete or association change refused this way is answered exactly like a write of a
+  missing entity. An upsert cannot be (a missing rtId is created), so its refusal tells a caller who may write the
+  named type that an rtId it holds exists under another type (known limitation, no content, no write). Every refusal
+  is counted in `octo.datapermissions.stored_type.refusals` (labels `path`, `reason`). A create or upsert (bulk import,
+  RT import) names the exact type it writes, so an existing entity must be stored as exactly that type: **behaviour
   change** for caller imports - an upsert under a base type of the stored entity, and an upsert over a stored entity
-  without a `ckTypeId`, are refused now (they used to replace it, also past a stricter derived type, and rewrote the
-  stored type to the base). Only caller paths are affected (the user RT import through the bot job, non-system bulk
-  imports); blueprint seeds, restore and migrations run on the system path. Exports write the stored type and refuse a
-  record without one, and every read filters by type, so no export or re-import names a base type or meets such a record. Cost: one raw read per named type and
-  change set, only for types that share their collection with types outside their subtree. Details:
-  `docs/data-permissions.md`, "Stored-type invariant".
+  without a `ckTypeId` where it is read, are refused now (they used to replace it, also past a stricter derived type,
+  and rewrote the stored type to the base). Only caller paths are affected (the user RT import through the bot job,
+  non-system bulk imports); blueprint seeds, restore and migrations run on the system path. Exports write the stored
+  type and refuse a record without one, and every read filters by type, so no export or re-import names a base type or
+  meets such a record. Cost: one raw read per named type and change set, for types that share their collection with
+  types outside their subtree and for creates and upserts of types with derived types. **Ships with
+  octo-construction-kit-engine-mongodb PR 304** (filter writes carry the type of the named subtree); release both
+  together. Details: `docs/data-permissions.md`, "Stored-type invariant".
 
 - **Breaking (in Enforce): writing a type without an enforced data policy needs a writer role (AB#10093).** Such types
   were open to every authenticated principal, a client without any tenant role included, also where a `writeAccess`

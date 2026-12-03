@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
@@ -11,6 +12,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -256,5 +258,67 @@ public class ImportRtModelCommandStoredTypeTests : IDisposable
 
         Assert.IsType<RuntimeRepositoryException>(exception);
         AssertNothingWritten();
+    }
+    [Theory]
+    [InlineData(ExchangeMimeTypes.MimeTypeYaml, false)]
+    [InlineData(ExchangeMimeTypes.MimeTypeYaml, true)]
+    [InlineData("application/json", false)]
+    [InlineData("application/json", true)]
+    public async Task EntityOrAssociationTargetWithoutACkTypeId_FailsClosed_IsCounted_AndWritesNothing(
+        string contentType, bool atTheAssociationTarget)
+    {
+        // Tyr (PR #411, medium 2): an import entity or edge target without a type used to be skipped by the
+        // stored-type step. It cannot be judged against the type its rtId is stored as, so the import is refused.
+        var guarded = StoreGuarded();
+        RtEntityTcDto dto;
+        if (atTheAssociationTarget)
+        {
+            dto = Dto(OpenType, OctoObjectId.GenerateNewId());
+            dto.Associations =
+            [
+                new RtAssociationTcDto
+                {
+                    RoleId = new RtCkId<CkAssociationRoleId>("Test/Related"), TargetRtId = guarded.RtId,
+                    TargetCkTypeId = null!
+                }
+            ];
+        }
+        else
+        {
+            dto = Dto(OpenType, guarded.RtId);
+            dto.CkTypeId = null!;
+        }
+
+        YamlReturns(dto);
+        JsonReturnsBulks([dto]);
+        var measurements = new List<string>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == DataPermissionAudit.MeterName &&
+                instrument.Name == StoredTypeWriteRefusals.MetricName)
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var tagArray = tags.ToArray();
+            lock (measurements)
+            {
+                measurements.Add($"{tagArray.Single(t => t.Key == "path").Value}/" +
+                                 $"{tagArray.Single(t => t.Key == "reason").Value}");
+            }
+        });
+        listener.Start();
+
+        var exception = await Record.ExceptionAsync(() => Command().ImportAsCallerAsync(_repository, TempFile(),
+            contentType, ImportStrategy.Upsert, User));
+
+        var refused = Assert.IsType<RuntimeRepositoryException>(exception);
+        Assert.Contains("names no CK type", refused.Message);
+        AssertNothingWritten();
+        Assert.Contains($"{StoredTypeWriteRefusals.Paths.RtImport}/{StoredTypeWriteRefusals.Reasons.UntypedTarget}",
+            measurements);
     }
 }

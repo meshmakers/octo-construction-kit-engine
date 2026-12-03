@@ -5,6 +5,7 @@ using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Security;
 
 namespace Meshmakers.Octo.Runtime.Engine.Repositories;
@@ -21,12 +22,14 @@ namespace Meshmakers.Octo.Runtime.Engine.Repositories;
 /// <remarks>
 ///     <list type="bullet">
 ///         <item>
-///             Fail closed: a named type the CK cache does not know, and a stored record without a stored type in a
-///             shared collection, count as stored as another type.
+///             Fail closed: a named type the CK cache does not know, and a stored record without a stored type where the
+///             record is read, count as stored as another type. A write that names no type for a target is refused by
+///             its path before this step (<see cref="ThrowUntypedTarget" />).
 ///         </item>
 ///         <item>
-///             No read where none can differ: a type whose collection holds no concrete type outside its subtree, and an
-///             abstract type above the collection roots (its subtree spans every collection a record of it can be in),
+///             No read where none can differ: a type whose collection holds no concrete type outside its subtree (unless
+///             the write is a create or upsert of a type with derived types, see <c>exactType</c>), and an abstract type
+///             above the collection roots (its subtree spans every collection a record of it can be in),
 ///             cost nothing. A record of a type removed from the model in such a collection carries no restriction the
 ///             CK cache knows, so nothing can be bypassed through it.
 ///         </item>
@@ -35,6 +38,9 @@ namespace Meshmakers.Octo.Runtime.Engine.Repositories;
 /// </remarks>
 internal static class StoredTypeTargets
 {
+    /// <summary>A target the stored-type step refuses, with the reason (<see cref="StoredTypeWriteRefusals.Reasons" />).</summary>
+    internal sealed record Refusal(DataPermissionWriteGuard.NotVisibleChange Target, string Reason);
+
     /// <summary>
     ///     Reads the stored records of <paramref name="rtIds" /> raw (no type, state or permission filter) from the
     ///     collection of <paramref name="addressedTypeGraph" />, by rtId.
@@ -44,7 +50,9 @@ internal static class StoredTypeTargets
 
     /// <summary>
     ///     The targets of a change set of the write funnel: every update, replace and delete, and both ends of every
-    ///     association change, except an end created in the same change set.
+    ///     association change - also an end the same change set inserts: its rtId may already be stored as another type
+    ///     (an insert under a sibling name with the rtId of a guarded entity), and a record that does not exist yet is
+    ///     left to the write path anyway.
     /// </summary>
     internal static List<DataPermissionWriteGuard.NotVisibleChange> CollectWriteTargets(
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
@@ -60,22 +68,11 @@ internal static class StoredTypeTargets
             }
         }
 
-        var insertedInThisChange = entityUpdateInfoList
-            .Where(updateInfo => updateInfo.ModOption == EntityModOptions.Insert)
-            // The CreateInsert(ckTypeId, entity) overload leaves RtId empty; the id is the entity's own.
-            .Select(updateInfo => (RtId: updateInfo.RtId ?? updateInfo.RtEntity?.RtId, updateInfo.CkTypeId))
-            .Where(insertedEntity => insertedEntity.RtId != null)
-            .Select(insertedEntity => new RtEntityId(insertedEntity.CkTypeId, insertedEntity.RtId!.Value))
-            .ToHashSet();
         foreach (var association in associationUpdateInfoList)
         {
             foreach (var end in new[] { association.Origin, association.Target })
             {
-                if (!insertedInThisChange.Contains(end))
-                {
-                    targets.Add(new DataPermissionWriteGuard.NotVisibleChange(end.CkTypeId, end.RtId,
-                        RtDataAction.Write));
-                }
+                targets.Add(new DataPermissionWriteGuard.NotVisibleChange(end.CkTypeId, end.RtId, RtDataAction.Write));
             }
         }
 
@@ -86,7 +83,7 @@ internal static class StoredTypeTargets
     ///     The first target of the write funnel whose record is stored as a type outside the named type's subtree, or
     ///     <c>null</c>. The raw reads of the data-permission guard are reused; the others cost one read per named type.
     /// </summary>
-    internal static Task<DataPermissionWriteGuard.NotVisibleChange?> FindFirstStoredAsAnotherTypeAsync(
+    internal static Task<Refusal?> FindFirstStoredAsAnotherTypeAsync(
         IOctoSession session, IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
@@ -114,7 +111,7 @@ internal static class StoredTypeTargets
     ///     not as a type derived from it - otherwise naming a concrete base would replace an entity of a more restricted
     ///     derived type. The record is then read also where the collection holds no type outside the subtree.
     /// </param>
-    internal static async Task<DataPermissionWriteGuard.NotVisibleChange?> FindFirstStoredAsAnotherTypeAsync(
+    internal static async Task<Refusal?> FindFirstStoredAsAnotherTypeAsync(
         string tenantId, ICkCacheService ckCacheService, IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets,
         StoredRecordReader readStoredRecords, bool exactType = false)
     {
@@ -124,7 +121,7 @@ internal static class StoredTypeTargets
                 addressedTypeGraph == null)
             {
                 // Fail closed: a type the CK cache does not know cannot be judged.
-                return targetsOfType.First();
+                return new Refusal(targetsOfType.First(), StoredTypeWriteRefusals.Reasons.UnknownType);
             }
 
             var hasDerivedTypes = addressedTypeGraph.GetAllDerivedTypes(false).Any();
@@ -141,12 +138,15 @@ internal static class StoredTypeTargets
                 ? new HashSet<string>(StringComparer.Ordinal)
                     { addressedTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName }
                 : StoredTypeMatch.AcceptedStoredTypeNames(addressedTypeGraph);
-            var targetOfAnotherType = targetsOfType.FirstOrDefault(target =>
-                storedByRtId.TryGetValue(target.RtId, out var storedRecord) &&
-                !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(storedRecord, acceptedTypeNames));
-            if (targetOfAnotherType != null)
+            foreach (var target in targetsOfType)
             {
-                return targetOfAnotherType;
+                if (storedByRtId.TryGetValue(target.RtId, out var storedRecord) &&
+                    !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(storedRecord, acceptedTypeNames))
+                {
+                    return new Refusal(target, storedRecord.CkTypeId == null
+                        ? StoredTypeWriteRefusals.Reasons.UntypedRecord
+                        : StoredTypeWriteRefusals.Reasons.AnotherType);
+                }
             }
         }
 
@@ -155,10 +155,26 @@ internal static class StoredTypeTargets
 
     /// <summary>
     ///     An abstract type above the collection roots (for example <c>System/Entity</c>): it has no collection of its
-    ///     own, and every type stored in the collections of its derived roots lies in its subtree.
+    ///     own, and every type stored in the collections of its derived roots lies in its subtree. A concrete type
+    ///     without a resolvable root is not one of them (an inconsistent CK cache): it falls through to the shared-
+    ///     collection check, which reads the record (fail closed).
     /// </summary>
     private static bool IsAboveTheCollectionRoots(CkTypeGraph addressedTypeGraph) =>
-        !addressedTypeGraph.IsCollectionRoot && addressedTypeGraph.DefiningCollectionRootCkTypeId == null;
+        addressedTypeGraph.IsAbstract && !addressedTypeGraph.IsCollectionRoot &&
+        addressedTypeGraph.DefiningCollectionRootCkTypeId == null;
+
+    /// <summary>
+    ///     Fail closed for a write that names no CK type for an entity or an association end (a deserialized import
+    ///     entity, edge or bulk record without <c>ckTypeId</c>): such a target cannot be judged against the type its rtId
+    ///     is stored as, so the whole write is refused before anything of it is written, and counted.
+    /// </summary>
+    /// <param name="rtId">The rtId of the untyped target</param>
+    /// <param name="path">The write path (<see cref="StoredTypeWriteRefusals.Paths" />)</param>
+    internal static Exception ThrowUntypedTarget(OctoObjectId rtId, string path)
+    {
+        StoredTypeWriteRefusals.Count(path, StoredTypeWriteRefusals.Reasons.UntypedTarget);
+        throw RuntimeRepositoryException.WriteTargetWithoutCkTypeId(rtId);
+    }
 
     private static async Task<IReadOnlyDictionary<OctoObjectId, RtEntity>> ReadStoredRecordsAsync(
         IOctoSession session, IDataSourceCollection<OctoObjectId, RtEntity> collection,

@@ -494,17 +494,19 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     [Theory]
     [InlineData(OwnedNoteType)]
     [InlineData(OpenNoteType)]
-    public async Task Caller_OverwritingARecordStoredAsAnotherType_IsRefusedWith4973(string importedType)
+    public async Task Caller_OverwritingARecordStoredAsAnotherType_IsRefusedLikeAMissingEntity(string importedType)
     {
+        // AB#10489: the stored-type step refuses it before the data-policy check (4973). The types of this harness have
+        // no resolvable collection root, so they count as sharing their collection and the record is read (fail closed).
         var h = new Harness();
         var foreignId = OctoObjectId.GenerateNewId();
         h.StoreOwnedNote(foreignId, OtherUser, ForeignNoteType);
         h.YamlReturns(Dto(importedType, Caller, foreignId));
 
-        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
-            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
+        var ex = await Assert.ThrowsAsync<RuntimeRepositoryException>(() => h.CreateCommand().ImportAsCallerAsync(
+            h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
 
-        Assert.Equal(4973, ex.MessageNumber);
+        Assert.Contains(foreignId.ToString(), ex.Message);
         h.NothingMayBeCommitted();
     }
 
@@ -849,8 +851,10 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             ImportStrategy.Upsert, WithRoles(OwnedRole));
 
         Assert.Equal(5, h.Written.Count);
+        // One batched read of the data-policy check and one of the stored-type step (AB#10489; the types of this harness
+        // have no resolvable collection root, so they count as sharing their collection) - never one per entity.
         A.CallTo(() => h.Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
-            A<IReadOnlyCollection<OctoObjectId>>._)).MustHaveHappenedOnceExactly();
+            A<IReadOnlyCollection<OctoObjectId>>._)).MustHaveHappenedTwiceExactly();
         A.CallTo(() => h.Repository.GetRtEntityByRtIdAsync(A<IOctoSession>._, A<RtEntityId>._))
             .MustNotHaveHappened();
     }

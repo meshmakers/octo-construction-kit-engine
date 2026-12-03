@@ -195,6 +195,30 @@ public sealed class CkV2CompileTests : IDisposable
             m => Assert.Equal(90, m.MessageNumber));
     }
 
+    [Theory]
+    [InlineData("MethodOnly")]
+    [InlineData("Hidden")]
+    public async Task DerivedType_CannotTightenTheAccessOfAnInheritedAttribute_FailsWith12(string access)
+    {
+        // AB#10489 (Tyr, PR #411, low 4): the attribute access check of an update named as a base type judges the
+        // base's view of an inherited attribute. That is sound only because a derived type cannot re-assign an
+        // inherited attribute with a stricter access: the compiler refuses it (message 12), so the inherited attribute
+        // keeps the base's access in every derived type.
+        await PublishSystemAsync(_fixture);
+        var files = KitchenSinkFiles();
+        const string accountAttributes = "      - id: ${this}/Serial\n        name: Serial\n";
+        Assert.Contains(accountAttributes, files["types/types.yaml"]);
+        files["types/types.yaml"] = files["types/types.yaml"].Replace(accountAttributes,
+            accountAttributes + $"      - id: ${{System}}/Name\n        name: Name\n        access: {access}\n");
+
+        var operationResult = new OperationResult();
+        await Assert.ThrowsAnyAsync<Exception>(() => _fixture.Services.GetRequiredService<ICompilerService>()
+            .CompileInMemoryAsync(_fixture.WriteSource("ks-tighten", "KitchenSink-1.0.0", ["System-[2.5,3.0)"],
+                files, ckLanguage: 2), operationResult));
+
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 12);
+    }
+
     private static Dictionary<string, string> KitchenSinkWithHandler(string execution)
     {
         var files = KitchenSinkFiles();

@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
@@ -6,6 +7,7 @@ using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Tests.Secrets;
 using Xunit;
 
@@ -550,5 +552,116 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
 
         A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
             .MustNotHaveHappened();
+    }
+    [Fact]
+    public async Task FunnelInsertUnderTheSiblingWithAGuardedRtId_PlusAnAssociationToThatEnd_IsRefused()
+    {
+        // Tyr (PR #411, medium 3): an end the same change set inserts used to be exempt. Inserting MqttConfiguration with
+        // the rtId of a stored Mandate and associating that end must not reach the Mandate.
+        var governed = StoreAs(Mandate, (ToolPattern, "get_available_models"));
+        var mqtt = StoreAs(MqttConfiguration);
+        var insertedEnd = new RtEntityId(Rt(MqttConfiguration), governed.RtId);
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(),
+            [EntityUpdateInfo<RtEntity>.CreateInsert(Payload(MqttConfiguration, governed.RtId, ToolPattern, "get_*"))],
+            [
+                AssociationUpdateInfo.CreateInsert(new RtEntityId(Rt(MqttConfiguration), mqtt.RtId), insertedEnd,
+                    new RtCkId<CkAssociationRoleId>("Test/Related"))
+            ]), governed.RtId);
+
+        AssertNotFound(answer);
+        AssertNotWritten(governed.RtId);
+        Assert.Equal("get_available_models", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ToolPattern));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FunnelUpdateOrDeleteNamedAsATypeTheCacheDoesNotKnow_FailsClosed(bool delete)
+    {
+        // Fail closed in the write funnel: a named type the CK cache does not know cannot be judged.
+        var governed = StoreAs(AiToolPolicy, (ApprovalMode, "Required"));
+        const string unknownType = "System.Ai/NotInTheCache";
+        IEntityUpdateInfo<RtEntity> change = delete
+            ? EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(Rt(unknownType), governed.RtId))
+            : Update(unknownType, governed.RtId, ApprovalMode, "Auto");
+
+        var exception = await Record.ExceptionAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [change]));
+
+        Assert.NotNull(exception);
+        AssertNotWritten(governed.RtId);
+        Assert.Equal("Required", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ApprovalMode));
+    }
+
+    [Fact]
+    public async Task BulkImportOfAnEntityWithoutACkTypeId_FailsClosed_AndIsCounted()
+    {
+        // Tyr (PR #411, medium 2): a bulk entity without a type used to be skipped by the stored-type step.
+        var governed = StoreAs(AiToolPolicy, (ApprovalMode, "Required"));
+        var untyped = new RtEntity { RtId = governed.RtId };
+        untyped.SetAttributeRawValue(ApprovalMode, "Auto");
+        var measurements = new List<string>();
+        using var listener = ListenToRefusals(measurements);
+
+        var exception = await Record.ExceptionAsync(() => NoPolicyRepository().BulkInsertRtEntitiesAsync(
+            ClientSession(), [untyped], new BulkOperationOptions()));
+
+        var refused = Assert.IsType<RuntimeRepositoryException>(exception);
+        Assert.Contains("names no CK type", refused.Message);
+        A.CallTo(() => Collection.BulkImportAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
+            A<BulkOperationOptions>._)).MustNotHaveHappened();
+        Assert.Contains($"{StoredTypeWriteRefusals.Paths.BulkImport}/{StoredTypeWriteRefusals.Reasons.UntypedTarget}",
+            measurements);
+    }
+
+    [Fact]
+    public async Task AConcreteTypeWithoutAResolvableRoot_IsReadAndJudged()
+    {
+        // Kassandra/Teiresias (PR #411): only an abstract type above the collection roots skips the read. A concrete
+        // type without a defining root (an inconsistent CK cache) falls through to the fail-closed read.
+        const string orphanType = "System.Communication/OrphanConfiguration";
+        RegisterGraph(new CkTypeGraph(Ck(orphanType), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: [], derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null, derivedTypes: [],
+            definedAttributes: [],
+            allAttributes: new[] { Attribute(orphanType, ApprovalMode, AttributeValueTypesDto.String) }
+                .ToDictionary(a => a.CkAttributeId, a => a),
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: orphanType,
+            enableChangeStreamPreAndPostImages: false));
+        var governed = StoreAs(AiToolPolicy, (ApprovalMode, "Required"));
+        var measurements = new List<string>();
+        using var listener = ListenToRefusals(measurements);
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(),
+            [Update(orphanType, governed.RtId, ApprovalMode, "Auto")]), governed.RtId);
+
+        AssertNotFound(answer);
+        AssertNotWritten(governed.RtId);
+        Assert.Contains($"{StoredTypeWriteRefusals.Paths.WriteFunnel}/{StoredTypeWriteRefusals.Reasons.AnotherType}",
+            measurements);
+    }
+
+    private static MeterListener ListenToRefusals(List<string> measurements)
+    {
+        var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == DataPermissionAudit.MeterName &&
+                instrument.Name == StoredTypeWriteRefusals.MetricName)
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var tagArray = tags.ToArray();
+            var path = tagArray.Single(t => t.Key == "path").Value;
+            var reason = tagArray.Single(t => t.Key == "reason").Value;
+            lock (measurements)
+            {
+                measurements.Add($"{path}/{reason}");
+            }
+        });
+        listener.Start();
+        return listener;
     }
 }

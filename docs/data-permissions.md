@@ -114,13 +114,16 @@ write channel (`RtSecurityContext.WriteChannel`) does not bypass the rule.
 **RT import, user path.** The import runs on a system session, so the funnel never sees the caller. When
 `RtImportCallerContext.Roles` is set, `ImportDataPolicyEnforcer` applies the same rules to every bulk before it is
 written: a type the caller may not write is refused (4973); the bulk write replaces by id within the collection root
-(Insert replaces an archived record too), so the stored record is read raw by id (any stored type, archived included):
-a record stored as a type outside the imported type's subtree is refused for every caller type (4973, read only when the
-collection holds such types); under an owned-only grant a stored record whose owner, judged with the owner path of its
-own stored type, is not the caller is refused (4973), and the owner value of the record as it will be written (after the caller-path preserve
-pass) must be the caller (10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one
-is stamped with the caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so
-nothing of the file is committed. AuditOnly policies publish one write-violation event per type.
+(Insert replaces an archived record too), so the stored record is read raw by id (any stored type, archived included).
+Before that, the stored-type step of AB#10489 (see [Stored-type invariant](#stored-type-invariant-ab10489)) refuses, for
+every caller and with or without policies, an entity whose rtId is stored as any type other than exactly the imported
+one, and an entity or edge target without a CK type. It answers like a missing entity (`RuntimeRepositoryException`,
+not 4973), so the data-policy check below only sees records stored as exactly the imported type. Under an owned-only
+grant a stored record whose owner, judged with the owner path of its own stored type, is not the caller is refused
+(4973), and the owner value of the record as it will be written (after the caller-path preserve pass) must be the caller
+(10106); for a type without owner attribute a foreign `RtCreatedBy` is refused and a missing one is stamped with the
+caller. One `ExchangeException` lists every offender of the bulk; the transaction is aborted, so nothing of the file is
+committed. AuditOnly policies publish one write-violation event per type.
 
 AB#10108 completes the import path:
 
@@ -135,19 +138,25 @@ AB#10108 completes the import path:
   to-one edges it replaces (`ReplaceToOneAssociationsAsync` deletes them), start at entities of the same bulk, which are
   decided first; the check runs before anything of the bulk is written or deleted. An edge whose origin is not part of
   the bulk is refused when the caller may not write that origin: Denied type, a record stored as another type, or under
-  an owned-only grant a record of another owner or no stored record at all (4973).
-- **Stored derived type.** A stored record of a derived type is judged by the stricter of the imported type's and the
-  stored type's access (Open < Allowed < OwnedOnly < Denied), so an import under a base type cannot overwrite a record its
-  own derived type protects.
+  an owned-only grant a record of another owner or no stored record at all (4973). An edge target stored as a type
+  outside the named target type's subtree is refused earlier by the stored-type step, answered like a missing entity.
+- **Stored derived type.** Since AB#10489 an import under a base type of a stored derived record is refused by the
+  stored-type step (an upsert must name exactly the stored type), answered like a missing entity, before the data-policy
+  check. The data-policy check still judges by the stricter of the imported type's and the stored type's access
+  (Open < Allowed < OwnedOnly < Denied); with the stored-type step in front, the two types are the same.
 - **Batched read.** The stored records are read with `IRuntimeRepository.GetRawRtEntitiesByRtIdAsync` (raw by id within
   the collection, any stored type and state), once per type and bulk in chunks of 500 ids, and only where a decision
   needs them: an owned-only grant, a collection that holds types outside the imported type's subtree, or a derived type
-  with stricter access. A type alone in its collection subtree with no stricter derived type is not read.
+  with stricter access. A type alone in its collection subtree with no stricter derived type is not read by this check.
+  The stored-type step reads the records of a type with derived types or in a shared collection once per bulk itself.
 - **Stored record without a CK type (also the write funnel).** A stored record without `ckTypeId` cannot be resolved
   along a declared owner attribute path; `DataPermissionRules.IsOwnedBy` then answers "not owned" (before, the path
   lookup threw). The write funnel refuses a change of such a record under an owned-only Write grant with message 4973
   ("the stored entity has no CK type, so its owner cannot be judged") and answers not found under an owned-only Read
-  grant. The caller import judges such a record as the imported type.
+  grant. The caller import refuses an upsert over such a record in the stored-type step, answered like a missing entity,
+  wherever the record is read: in a shared collection, or when the imported type has derived types. Only for a type
+  alone in its collection with no derived type is the record not read there; the data-policy check then judges it as the
+  imported type, as before.
 
 Tests: `OwnedOnlyOwnerValueTests` (real write funnel: insert, update, replace, nested path, change set, write channel,
 system session, full-scope grant), `ImportRtModelCommandDataPolicyTests` (caller import with roles and without roles
@@ -233,7 +242,9 @@ maintenance pattern), asset-repo `OwnerSetDataPermissionTests` (GraphQL query, c
 **Invariant.** A non-system write that targets an existing entity by rtId (update, replace, delete, either end of an
 association change, a filter write, a bulk-import or RT-import upsert) changes it only when the entity is stored as the
 named `ckTypeId` or a type derived from it - on every tenant, with or without data-policy rules. Otherwise nothing is
-written and the write is answered exactly like a write of a missing entity (AB#7126).
+written. An update, replace, delete or association change is answered exactly like a write of a missing entity
+(AB#7126). A create or upsert cannot be: a missing rtId is created, so its refusal differs from the answer for a missing
+id (see the known limitations below).
 
 **Why.** A type derived directly from `System/Entity` is a collection root, and every type below it shares its
 collection (for example every configuration type of every model under `System/Configuration`: the `System.Ai`
@@ -248,8 +259,8 @@ lies in the named type's subtree, so `writeAccess` and the default writer rule j
 
 | Path | Check |
 |---|---|
-| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation |
-| Filter writes (engine-mongodb `Mutation`) | the match filter carries the `ckTypeId` pre-filter of the named type's subtree, like every read; a sibling or untyped record never matches |
+| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation; both ends of every association change, also an end the same change set inserts |
+| Filter writes (engine-mongodb `Mutation`) | the match filter carries the `ckTypeId` pre-filter of the named type's subtree, like every read; a sibling or untyped record never matches. This part ships in engine-mongodb (PR 304, same release as this engine package); an engine package without it leaves filter writes open |
 | `BulkInsertRtEntitiesAsync` (upsert), `BulkRtAssociationsAsync` | `StoredTypeTargets` before the batch, non-system sessions |
 | RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction) |
 
@@ -259,23 +270,55 @@ type, not as a type derived from it (`exactType` of `StoredTypeTargets`): naming
 an entity of a derived type with a stricter `writeAccess` block or another writer set. For a named type with derived
 types this reads the record even where the collection holds no type outside the subtree.
 
-**Fail closed.** A named type the CK cache does not know, and a stored record without a `ckTypeId` in a shared
-collection, count as stored as another type (`StoredTypeMatch.IsStoredStrictlyAsAcceptedType`).
+**Fail closed.**
+
+- A named type the CK cache does not know counts as stored as another type.
+- A stored record without a `ckTypeId` counts as stored as another type wherever the record is read
+  (`StoredTypeMatch.IsStoredStrictlyAsAcceptedType`): in a shared collection, or for a create or upsert of a type with
+  derived types. A type alone in its collection reads nothing, so its untyped records are not judged here.
+- A write that names no CK type for an entity or an association end (a bulk-import record, an RT-import entity or edge
+  target) is refused before anything is written: `RuntimeRepositoryException` "the write target '<rtId>' names no CK
+  type".
+- A concrete type without a resolvable collection root (an inconsistent CK cache) counts as sharing its collection and
+  is read; only an **abstract** type above the collection roots skips the read.
+
+Every refusal is counted in `octo.datapermissions.stored_type.refusals` (meter `Meshmakers.Octo.DataPermissions`,
+labels `path` = `write_funnel` / `bulk_import` / `rt_import` and `reason` = `another_type` / `unknown_type` /
+`untyped_record` / `untyped_target`; no tenant, subject, type or id label).
 
 **Cost.** One raw `DocumentsAsync` per named type and change set, only for a type whose collection holds a concrete type
-outside its subtree; none for a type alone in its collection's subtree or an abstract type above the collection roots
+outside its subtree, and for a create or upsert of a type with derived types; none otherwise, and none for an abstract
+type above the collection roots
 (no record there can lie outside its subtree; a record of a type removed from the model carries no restriction the CK
 cache knows). The data-permission guard's raw reads are reused. System sessions (pipelines on system sessions,
 blueprint seeds, migrations) are not judged.
 
 **Attribute access (decided).** The attribute access check (`ReadOnly`, `MethodOnly`, `Hidden`) may keep judging the
 named type: under the invariant the stored type is the named type or derived from it, and a derived type inherits the
-attributes of its base, so the named type's view of an inherited attribute is the stored entity's view.
+attributes of its base, so the named type's view of an inherited attribute is the stored entity's view. A derived type
+cannot tighten the access of an inherited attribute: re-assigning it is a compile error (message 12,
+`CkTypeIdAttributeIdNotUniqueByInheritance`; a second attribute of the same name is message 13), tested by
+`CkV2CompileTests.DerivedType_CannotTightenTheAccessOfAnInheritedAttribute_FailsWith12`. Attributes a derived type adds
+are not in the named base type's graph; the engine funnel has no attribute access check of its own (GraphQL exposes
+the named type's input, creates and upserts of the imports name the exact type).
+
+**Known limitations.**
+
+- **Upsert existence oracle.** A bulk-import or RT-import upsert of an rtId that does not exist creates the entity,
+  while an rtId stored as another type is refused. A caller who may write the named type therefore learns that an rtId
+  it already holds exists under another type. The answers cannot be made identical without creating a second record
+  under the same `_id`. The oracle needs a known ObjectId (not guessable), reveals no content and writes nothing. The
+  type-only checks (`writeAccess`, the default writer rule) run first, on the JSON path over the whole file before any
+  bulk, so a caller they refuse learns nothing.
+- System sessions (pipelines on system sessions, blueprint seeds, migrations) are not judged.
 
 **Tests.** `StoredTypeWriteInvariantTests` (the five governance rewrites of the repro, the MCP update and delete paths,
-replace, both association ends, default writer rule in Enforce, fail closed, bulk import, controls),
-`HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests` (YAML, JSON, association
-target), engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes on MongoDB).
+replace, both association ends, an end inserted in the same change set, default writer rule in Enforce, fail closed for
+an unknown named type, an untyped record, an untyped bulk entity and a concrete type without a root, bulk import,
+controls, the refusal counter), `HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests`
+(YAML, JSON, association target, untyped entity or edge target), `CkV2CompileTests` (no tightening of inherited access),
+engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes, raw reads of archived
+records on MongoDB).
 
 ## Type write restriction (`writeAccess`)
 

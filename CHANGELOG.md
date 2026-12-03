@@ -9,12 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **A pipeline started inside a suppressed read scope stays suppressed (AB#9937).** `RuntimeReadScope.BeginExecution`
+  inherits the suppression of a surrounding `RuntimeReadScope.Suppress()`, as `BeginNode` already did, so the reads of a
+  pipeline that deliberate batch work (a migration, an import) starts are not reported as unbounded; outside a
+  suppression nothing changes. Documented on both methods, pinned by
+  `RuntimeReadScopeTests.BeginExecution_InsideSuppress_InheritsTheSuppression_UntilTheSuppressionEnds`. The assertion
+  in `DataPermissionResolverRuntimeReadScopeTests` that could not fail is dropped; the guard tests of
+  octo-construction-kit-engine-mongodb prove it instead.
 - **Message numbers for empty CK model drafts (AB#10365).** The asset repository's draft check (`Models/ValidateCk`,
   and `Models/ImportCk` with a source draft) now refuses a source draft that compiles to no type, record, enum or
   interface, and a draft file the compiler does not read. The catalog reserves the numbers: 176
   `CkModelDraftDeclaresNoElements` (`modelId`, `detail`) and 177 `CkModelDraftFileNotRead` (`file`, `detail`), both
   errors. The compiler itself is unchanged: `octo-ckc Compile` still accepts such a folder.
-
 - **A blueprint never drops an identity edge silently (AB#10244).** A seed or update diff whose edge of an identity
   association role (`AssignedRole`, `GroupMember`, `ChildGroup`, `MayActAs`, `GrantsPermission`) points at an entity that
   exists neither in the seed nor in the tenant used to install with the edge dropped (a client without its roles, only a

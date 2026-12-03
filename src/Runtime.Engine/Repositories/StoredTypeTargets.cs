@@ -104,9 +104,19 @@ internal static class StoredTypeTargets
     ///     (or cannot be judged, see the class remarks), or <c>null</c> when every target is stored as the named type,
     ///     a type derived from it, or not at all.
     /// </summary>
+    /// <param name="tenantId">The tenant</param>
+    /// <param name="ckCacheService">The CK cache</param>
+    /// <param name="targets">The writes by rtId</param>
+    /// <param name="readStoredRecords">Reads the stored records raw</param>
+    /// <param name="exactType">
+    ///     True for a create or replace (an import or bulk upsert): the type checks judge such a target as exactly the
+    ///     named type (a create names the type it creates), so an existing record must be stored as exactly that type,
+    ///     not as a type derived from it - otherwise naming a concrete base would replace an entity of a more restricted
+    ///     derived type. The record is then read also where the collection holds no type outside the subtree.
+    /// </param>
     internal static async Task<DataPermissionWriteGuard.NotVisibleChange?> FindFirstStoredAsAnotherTypeAsync(
         string tenantId, ICkCacheService ckCacheService, IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets,
-        StoredRecordReader readStoredRecords)
+        StoredRecordReader readStoredRecords, bool exactType = false)
     {
         foreach (var targetsOfType in targets.GroupBy(target => target.CkTypeId))
         {
@@ -117,15 +127,20 @@ internal static class StoredTypeTargets
                 return targetsOfType.First();
             }
 
+            var hasDerivedTypes = addressedTypeGraph.GetAllDerivedTypes(false).Any();
             if (IsAboveTheCollectionRoots(addressedTypeGraph) ||
-                !StoredTypeMatch.SharesCollectionWithOtherTypes(addressedTypeGraph, ckCacheService, tenantId))
+                (!(exactType && hasDerivedTypes) &&
+                 !StoredTypeMatch.SharesCollectionWithOtherTypes(addressedTypeGraph, ckCacheService, tenantId)))
             {
                 continue;
             }
 
             var storedByRtId = await readStoredRecords(addressedTypeGraph, targetsOfType.Key,
                 targetsOfType.Select(target => target.RtId).Distinct().ToList()).ConfigureAwait(false);
-            var acceptedTypeNames = StoredTypeMatch.AcceptedStoredTypeNames(addressedTypeGraph);
+            var acceptedTypeNames = exactType
+                ? new HashSet<string>(StringComparer.Ordinal)
+                    { addressedTypeGraph.CkTypeId.ToRtCkId().SemanticVersionedFullName }
+                : StoredTypeMatch.AcceptedStoredTypeNames(addressedTypeGraph);
             var targetOfAnotherType = targetsOfType.FirstOrDefault(target =>
                 storedByRtId.TryGetValue(target.RtId, out var storedRecord) &&
                 !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(storedRecord, acceptedTypeNames));

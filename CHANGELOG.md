@@ -17,7 +17,13 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   of the write funnel now runs for every non-system caller, with or without policies, judges both ends of an
   association change (before: the origin only) and fails closed (unknown named type, stored record without
   `ckTypeId`); the bulk import paths and the caller path of the RT import (YAML before the first write, JSON per bulk)
-  run it too. Such a write is answered exactly like a write of a missing entity. Cost: one raw read per named type and
+  run it too. Such a write is answered exactly like a write of a missing entity. A create or upsert (bulk import, RT
+  import) names the exact type it writes, so an existing entity must be stored as exactly that type: **behaviour
+  change** for caller imports - an upsert under a base type of the stored entity, and an upsert over a stored entity
+  without a `ckTypeId`, are refused now (they used to replace it, also past a stricter derived type, and rewrote the
+  stored type to the base). Only caller paths are affected (the user RT import through the bot job, non-system bulk
+  imports); blueprint seeds, restore and migrations run on the system path. Exports write the stored type and refuse a
+  record without one, and every read filters by type, so no export or re-import names a base type or meets such a record. Cost: one raw read per named type and
   change set, only for types that share their collection with types outside their subtree. Details:
   `docs/data-permissions.md`, "Stored-type invariant".
 

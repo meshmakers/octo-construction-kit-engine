@@ -454,12 +454,15 @@ internal class ImportRtModelCommand(
     }
 
     /// <summary>
-    /// AB#10489: what an import writes by rtId - each entity (insert or upsert) and the target of each of its association
-    /// edges (the origin is the entity itself).
+    /// AB#10489: what an import writes by rtId - each entity (insert or upsert; judged as exactly its named type) and the
+    /// target of each of its association edges (judged with its subtree; the origin is the entity itself).
     /// </summary>
-    private static IEnumerable<DataPermissionWriteGuard.NotVisibleChange> StoredTypeTargetsOf(
-        IEnumerable<RtEntityTcDto> entities)
+    private static (IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> Entities,
+        IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> AssociationTargets) StoredTypeTargetsOf(
+            IEnumerable<RtEntityTcDto> entities)
     {
+        var entityTargets = new List<DataPermissionWriteGuard.NotVisibleChange>();
+        var associationTargets = new List<DataPermissionWriteGuard.NotVisibleChange>();
         foreach (var entity in entities)
         {
             if (entity.CkTypeId == null)
@@ -467,16 +470,19 @@ internal class ImportRtModelCommand(
                 continue;
             }
 
-            yield return new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId, entity.RtId, RtDataAction.Write);
+            entityTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId, entity.RtId,
+                RtDataAction.Write));
             foreach (var association in entity.Associations ?? [])
             {
                 if (association.TargetCkTypeId != null)
                 {
-                    yield return new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId,
-                        association.TargetRtId, RtDataAction.Write);
+                    associationTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId,
+                        association.TargetRtId, RtDataAction.Write));
                 }
             }
         }
+
+        return (entityTargets, associationTargets);
     }
 
     /// <summary>
@@ -489,18 +495,22 @@ internal class ImportRtModelCommand(
     /// path (no caller: blueprint seed, <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
     /// </summary>
     private async Task PreflightStoredTypesAsync(IOctoSession session, IRuntimeRepository runtimeRepository,
-        RtImportCallerContext? caller, IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets)
+        RtImportCallerContext? caller,
+        (IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> Entities,
+            IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> AssociationTargets) targets)
     {
         if (caller == null)
         {
             return;
         }
 
-        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(
-            runtimeRepository.TenantId, cacheService, targets,
-            async (_, addressedTypeId, rtIds) => StoredTypeTargets.ByRtId(await runtimeRepository
-                .GetRawRtEntitiesByRtIdAsync(session, addressedTypeId, rtIds).ConfigureAwait(false)))
-            .ConfigureAwait(false);
+        StoredTypeTargets.StoredRecordReader read = async (_, addressedTypeId, rtIds) =>
+            StoredTypeTargets.ByRtId(await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, addressedTypeId,
+                rtIds).ConfigureAwait(false));
+        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                                      cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
+                                  await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                                      cacheService, targets.AssociationTargets, read).ConfigureAwait(false);
         if (targetOfAnotherType == null)
         {
             return;

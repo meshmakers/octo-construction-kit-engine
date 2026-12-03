@@ -217,4 +217,44 @@ public class ImportRtModelCommandStoredTypeTests : IDisposable
         var refused = Assert.IsType<ExchangeException>(exception);
         Assert.Equal(144, refused.MessageNumber);
     }
+
+    [Fact]
+    public async Task Json_ALaterBulkNamedAsTheSibling_FailsTheImport_WithoutACommit()
+    {
+        // The JSON import judges each bulk before it is written, inside the one transaction of the import: a refused
+        // second bulk fails the import before the commit, so the first bulk is rolled back with it.
+        var guarded = StoreGuarded();
+        JsonReturnsBulks([Dto(OpenType, OctoObjectId.GenerateNewId())], [Dto(OpenType, guarded.RtId)]);
+
+        var exception = await Record.ExceptionAsync(() => Command().ImportAsCallerAsync(_repository, TempFile(),
+            "application/json", ImportStrategy.Upsert, User));
+
+        Assert.IsType<RuntimeRepositoryException>(exception);
+        A.CallTo(() => _repository.BulkInsertRtEntitiesAsync(A<IOctoSession>._,
+                A<IEnumerable<RtEntity>>.That.Matches(entities => entities.Any(e => e.RtId == guarded.RtId)),
+                A<BulkOperationOptions>._))
+            .MustNotHaveHappened();
+        A.CallTo(() => _session.CommitTransactionAsync()).MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task AssociationTargetOfATypeTheCacheDoesNotKnow_FailsClosed()
+    {
+        var origin = Dto(OpenType, OctoObjectId.GenerateNewId());
+        origin.Associations =
+        [
+            new RtAssociationTcDto
+            {
+                RoleId = new RtCkId<CkAssociationRoleId>("Test/Related"), TargetRtId = OctoObjectId.GenerateNewId(),
+                TargetCkTypeId = Rt("Test/NotInTheCache")
+            }
+        ];
+        YamlReturns(origin);
+
+        var exception = await Record.ExceptionAsync(() => Command().ImportAsCallerAsync(_repository, TempFile(),
+            ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, User));
+
+        Assert.IsType<RuntimeRepositoryException>(exception);
+        AssertNothingWritten();
+    }
 }

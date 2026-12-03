@@ -768,41 +768,43 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
     // ---- AB#10108: collection roots, derived types, batched reads ----
 
     [Fact]
-    public async Task OwnedOnlyCaller_StoredDerivedRecordImportedUnderItsBaseType_IsAccepted()
+    public async Task OwnedOnlyCaller_StoredDerivedRecordImportedUnderItsBaseType_IsRefused()
     {
+        // AB#10489: an upsert under the base type would replace the derived record with a record of the base type, past
+        // the derived type's own restrictions; it must name the stored type.
         var h = new Harness();
         var ownId = OctoObjectId.GenerateNewId();
         h.StoreOwnedNote(ownId, Caller, OwnedSubType);
         h.YamlReturns(Dto(OwnedBaseType, Caller, ownId));
 
-        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
-            ImportStrategy.Upsert, WithRoles(OwnedRole));
+        await Assert.ThrowsAsync<RuntimeRepositoryException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
 
-        Assert.Single(h.Written);
+        h.NothingMayBeCommitted();
     }
 
     [Fact]
-    public async Task OwnedOnlyCaller_StoredRecordWithoutCkTypeId_IsAccepted()
+    public async Task OwnedOnlyCaller_StoredRecordWithoutCkTypeId_IsRefused()
     {
+        // AB#10489: a stored record whose type cannot be judged is never overwritten by a caller (fail closed).
         var h = new Harness();
         var ownId = OctoObjectId.GenerateNewId();
         h.StoreOwnedNote(ownId, Caller, OwnedBaseType);
         h.Stored[0].CkTypeId = null;
         h.YamlReturns(Dto(OwnedBaseType, Caller, ownId));
 
-        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
-            ImportStrategy.Upsert, WithRoles(OwnedRole));
+        await Assert.ThrowsAsync<RuntimeRepositoryException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
 
-        Assert.Single(h.Written);
-        // Judged on a typed copy: the instance the repository returned (a local data source returns the stored object
-        // itself) keeps its missing type.
-        Assert.Null(h.Stored[0].CkTypeId);
+        h.NothingMayBeCommitted();
     }
 
     [Fact]
-    public async Task Caller_CollectionHoldingOnlyTheImportedSubtree_CausesNoStoredRecordRead()
+    public async Task Caller_CollectionHoldingOnlyTheImportedSubtree_ReadsTheStoredRecordsOnce_ForTheExactTypeCheck()
     {
-        // Doc is a collection root whose only derived type is unprotected too: nothing to judge from the stored record.
+        // Doc is a collection root whose only derived type is unprotected too: the data-policy check has nothing to judge
+        // from the stored record. Doc has a derived type, so the stored-type check of an upsert (AB#10489: an existing
+        // record must be stored as exactly the named type) reads the records once, in one batch.
         var h = new Harness();
         h.YamlReturns(Dto(DocType, "a"), Dto(DocType, "b"));
 
@@ -810,7 +812,8 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             ImportStrategy.Upsert, WithRoles(OwnedRole));
 
         Assert.Equal(2, h.Written.Count);
-        h.NoStoredRecordWasRead();
+        A.CallTo(() => h.Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+            A<IReadOnlyCollection<OctoObjectId>>._)).MustHaveHappenedOnceExactly();
     }
 
     [Fact]
@@ -822,11 +825,11 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
         h.StoreOwnedNote(lockedId, OtherUser, LockedSubType);
         h.YamlReturns(Dto(PlainBaseType, Caller, lockedId), Dto(PlainBaseType, Caller));
 
-        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+        // AB#10489: an upsert names the exact type it writes, so a record stored as a derived type is refused before
+        // the data-policy check, answered like a missing entity.
+        await Assert.ThrowsAsync<RuntimeRepositoryException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
             TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, WithRoles(OwnedRole)));
 
-        Assert.Equal(4973, ex.MessageNumber);
-        Assert.Single(ex.Messages);
         h.NothingMayBeCommitted();
     }
 

@@ -253,6 +253,12 @@ lies in the named type's subtree, so `writeAccess` and the default writer rule j
 | `BulkInsertRtEntitiesAsync` (upsert), `BulkRtAssociationsAsync` | `StoredTypeTargets` before the batch, non-system sessions |
 | RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction) |
 
+**Creates and upserts name the exact type.** The type checks judge a create or replace of the bulk import and the RT
+import as exactly the named type (`ExactType`), so an existing record of such a target must be stored as exactly that
+type, not as a type derived from it (`exactType` of `StoredTypeTargets`): naming a concrete base type must not replace
+an entity of a derived type with a stricter `writeAccess` block or another writer set. For a named type with derived
+types this reads the record even where the collection holds no type outside the subtree.
+
 **Fail closed.** A named type the CK cache does not know, and a stored record without a `ckTypeId` in a shared
 collection, count as stored as another type (`StoredTypeMatch.IsStoredStrictlyAsAcceptedType`).
 

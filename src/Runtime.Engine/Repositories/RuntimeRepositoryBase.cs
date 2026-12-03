@@ -1296,7 +1296,7 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         await ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(session, rtEntities
             .Where(entity => entity.CkTypeId != null)
             .Select(entity => new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId!, entity.RtId,
-                RtDataAction.Write))).ConfigureAwait(false);
+                RtDataAction.Write)), exactType: true).ConfigureAwait(false);
 
         // The bulk import bypasses BulkRtMutation, so it meets the released-document lock here, for the whole import
         // batch before anything of it is written (design note D10): an entity that changes a released document refuses
@@ -1375,7 +1375,7 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     ///     runs them on a system session and checks the initiating caller itself (<c>ImportRtModelCommand</c>).
     /// </summary>
     private async Task ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(IOctoSession session,
-        IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets)
+        IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets, bool exactType = false)
     {
         if (session.GetSecurityContext().IsSystem)
         {
@@ -1385,8 +1385,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
         var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(TenantId, cacheService,
             targets, async (addressedTypeGraph, _, rtIds) => StoredTypeTargets.ByRtId(await RepositoryDataSource
-                .GetRtCollection<RtEntity>(addressedTypeGraph).DocumentsAsync(session, rtIds).ConfigureAwait(false)))
-            .ConfigureAwait(false);
+                .GetRtCollection<RtEntity>(addressedTypeGraph).DocumentsAsync(session, rtIds).ConfigureAwait(false)),
+            exactType).ConfigureAwait(false);
         if (targetOfAnotherType != null)
         {
             throw CreateEntityNotFoundException(targetOfAnotherType.CkTypeId, targetOfAnotherType.RtId,

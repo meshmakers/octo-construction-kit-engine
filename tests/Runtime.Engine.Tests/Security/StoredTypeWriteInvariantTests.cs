@@ -31,6 +31,9 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
     private const string Agent = "System.Ai/Agent";
     private const string PromptNote = "System.Ai/PromptNote";
     private const string MqttConfiguration = "System.Communication/MqttConfiguration";
+    private const string SftpConfiguration = "System.Communication/SftpConfiguration";
+    private const string SealedSftpConfiguration = "System.Communication/SealedSftpConfiguration";
+    private const string EntityRoot = "System/Entity";
 
     private const string ApprovalMode = "ApprovalMode";
     private const string ToolPattern = "ToolPattern";
@@ -101,6 +104,50 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         {
             RegisterGraph(concreteType);
         }
+
+        RegisterSftpWithASealedDerivedType();
+        RegisterEntityRoot();
+    }
+
+    /// <summary>
+    ///     A concrete base with a more restricted derived type, in the shared collection: <c>SftpConfiguration</c> (no
+    ///     block) and <c>SealedSftpConfiguration</c> derived from it, which only the agent host channel may write.
+    /// </summary>
+    private void RegisterSftpWithASealedDerivedType()
+    {
+        var text = Attribute(SftpConfiguration, Text, AttributeValueTypesDto.String);
+        var attributes = new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [text.CkAttributeId] = text };
+        var sftp = new CkTypeGraph(Ck(SftpConfiguration), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: [new CkGraphTypeInheritance(Ck(SftpConfiguration), Ck(ConfigurationRoot), 0)],
+            derivedFromCkTypeId: Ck(ConfigurationRoot), definingCollectionRootCkTypeId: Ck(ConfigurationRoot),
+            derivedTypes: [new CkGraphTypeInheritance(Ck(SealedSftpConfiguration), Ck(SftpConfiguration), 0)],
+            definedAttributes: [], allAttributes: attributes, indexes: [],
+            associations: new CkGraphDirectedAssociations([]), description: SftpConfiguration,
+            enableChangeStreamPreAndPostImages: false);
+        var sealedSftp = new CkTypeGraph(Ck(SealedSftpConfiguration), isAbstract: false, isFinal: true,
+            isCollectionRoot: false,
+            baseTypes:
+            [
+                new CkGraphTypeInheritance(Ck(SealedSftpConfiguration), Ck(SftpConfiguration), 0),
+                new CkGraphTypeInheritance(Ck(SealedSftpConfiguration), Ck(ConfigurationRoot), 1)
+            ],
+            derivedFromCkTypeId: Ck(SftpConfiguration), definingCollectionRootCkTypeId: Ck(ConfigurationRoot),
+            derivedTypes: [], definedAttributes: [], allAttributes: attributes, indexes: [],
+            associations: new CkGraphDirectedAssociations([]), description: SealedSftpConfiguration,
+            enableChangeStreamPreAndPostImages: false,
+            writeAccess: new CkTypeWriteAccessDto { Channels = [AgentHostChannel] });
+        RegisterGraph(sftp);
+        RegisterGraph(sealedSftp);
+    }
+
+    /// <summary>An abstract type above the collection roots, without a collection of its own.</summary>
+    private void RegisterEntityRoot()
+    {
+        RegisterGraph(new CkTypeGraph(Ck(EntityRoot), isAbstract: true, isFinal: false, isCollectionRoot: false,
+            baseTypes: [], derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null, derivedTypes: [],
+            definedAttributes: [], allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(),
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: EntityRoot,
+            enableChangeStreamPreAndPostImages: false));
     }
 
     private RtEntity StoreAs(string storedType, params (string Name, object? Value)[] values)
@@ -440,5 +487,68 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
             ], new BulkOperationOptions()));
 
         Assert.IsType<TestEntityNotFoundException>(exception);
+    }
+
+    [Fact]
+    public async Task BulkUpsertNamedAsAConcreteBase_OfAStoredDerivedType_IsRefused()
+    {
+        // The type checks judge an upsert as exactly the named type, so naming the concrete base SftpConfiguration must
+        // not replace a stored SealedSftpConfiguration, whose writeAccess admits only the agent host channel.
+        var sealedRecord = StoreAs(SealedSftpConfiguration, (Text, "keep"));
+
+        var exception = await Record.ExceptionAsync(() => NoPolicyRepository().BulkInsertRtEntitiesAsync(
+            ClientSession(), [Payload(SftpConfiguration, sealedRecord.RtId, Text, "replaced")],
+            new BulkOperationOptions()));
+
+        Assert.IsType<TestEntityNotFoundException>(exception);
+        A.CallTo(() => Collection.BulkImportAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
+            A<BulkOperationOptions>._)).MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task FunnelUpdateNamedAsAConcreteBase_IsJudgedByTheDerivedBlock()
+    {
+        // The control for the funnel: an update names the subtree, so writeAccess judges SealedSftpConfiguration too.
+        var sealedRecord = StoreAs(SealedSftpConfiguration, (Text, "keep"));
+
+        var exception = await Record.ExceptionAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(),
+            [Update(SftpConfiguration, sealedRecord.RtId, Text, "changed")]));
+
+        AssertTypeWriteAccessDenied(exception);
+        AssertNotWritten(sealedRecord.RtId);
+    }
+
+    [Fact]
+    public async Task BulkAssociationImport_EndNamedAsATypeTheCacheDoesNotKnow_FailsClosed()
+    {
+        var mqtt = StoreAs(MqttConfiguration);
+
+        var exception = await Record.ExceptionAsync(() => NoPolicyRepository().BulkRtAssociationsAsync(
+            ClientSession(),
+            [
+                new RtAssociation
+                {
+                    OriginCkTypeId = Rt(MqttConfiguration), OriginRtId = mqtt.RtId,
+                    TargetCkTypeId = Rt("System.Ai/NotInTheCache"), TargetRtId = OctoObjectId.GenerateNewId(),
+                    AssociationRoleId = new RtCkId<CkAssociationRoleId>("Test/Related")
+                }
+            ], new BulkOperationOptions()));
+
+        Assert.IsType<TestEntityNotFoundException>(exception);
+    }
+
+    [Fact]
+    public async Task AssociationEndsNamedAsATypeAboveTheCollectionRoots_ReadNoStoredType()
+    {
+        // System/Entity has no collection; every record of its derived roots lies in its subtree, so nothing is read.
+        var association = AssociationUpdateInfo.CreateInsert(
+            new RtEntityId(Rt(EntityRoot), OctoObjectId.GenerateNewId()),
+            new RtEntityId(Rt(EntityRoot), OctoObjectId.GenerateNewId()),
+            new RtCkId<CkAssociationRoleId>("Test/Related"));
+
+        await Record.ExceptionAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [], [association]));
+
+        A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
+            .MustNotHaveHappened();
     }
 }

@@ -57,7 +57,12 @@ public static class ServiceCollectionExtensions
         services.AddTransient<IGraphRuleEngine, GraphRuleEngine>();
 
         // Data-level permissions (AB#4972/AB#4973): per-tenant policy-table resolver (TTL-cached)
-        // and the caller-specific read-filter factory
+        // and the caller-specific read-filter factory. The resolver also carries the default writer rule
+        // (DataPermissions:DefaultWriters, AuditOnly unless the host configures it).
+        services.AddOptions<RtDefaultWriteOptions>()
+            .Configure<IServiceProvider>((options, serviceProvider) =>
+                serviceProvider.GetService<IConfiguration>()?.GetSection(RtDefaultWriteOptions.SectionName)
+                    .Bind(options));
         services.TryAddSingleton<IDataPermissionResolver, DataPermissionResolver>();
         services.TryAddSingleton<IDataSecurityFilterFactory, DataSecurityFilterFactory>();
         services.TryAddSingleton<IRtDataPermissionEvaluator>(sp => new RtDataPermissionEvaluator(

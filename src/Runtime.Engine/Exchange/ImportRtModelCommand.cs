@@ -270,6 +270,8 @@ internal class ImportRtModelCommand(
                     PreflightAttributeAccess(runtimeRepository.TenantId, rtModelRootDto.Entities);
                     PreflightIdentityOwnedWrites(runtimeRepository.TenantId, caller, rtModelRootDto.Entities);
                     PreflightTypeWriteAccess(runtimeRepository.TenantId, caller, rtModelRootDto.Entities);
+                    await PreflightDefaultWritersAsync(runtimeRepository, caller,
+                        TypeWriteAccessGuard.TargetsOf(rtModelRootDto.Entities)).ConfigureAwait(false);
                     await PreflightGenericCreateAsync(session, runtimeRepository, caller,
                         rtModelRootDto.Entities.Select(e => (e.CkTypeId, e.RtId))).ConfigureAwait(false);
                     await PreflightBlueprintLockAsync(session, runtimeRepository, importStrategy,
@@ -299,20 +301,28 @@ internal class ImportRtModelCommand(
                     var checkTypeWriteAccess = caller != null &&
                                                TypeWriteAccessGuard.TenantHasRestrictedType(cacheService,
                                                    runtimeRepository.TenantId);
+                    // The default writer rule, caller path only (off: nothing to collect).
+                    var checkDefaultWriters = caller != null &&
+                                              (dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default)
+                                              .Mode != RtDefaultWriteMode.Off;
                     if (checkGenericCreate || checkBlueprintLock || checkAttributeAccess || checkIdentityOwned ||
-                        checkTypeWriteAccess)
+                        checkTypeWriteAccess || checkDefaultWriters)
                     {
                         var restrictedWrites = new List<RestrictedAttributeWrite>();
                         var identityOwnedWrites = new List<IdentityOwnedWrite>();
                         var typeWriteRefusals = new List<OperationMessage>();
+                        var defaultWriteTargets = new Dictionary<(RtCkId<CkTypeId>, bool, string), TypeWriteTarget>();
                         var entityIds = await CollectEntityIdsAsync(filePath, cancellationToken,
                                 checkAttributeAccess ? runtimeRepository.TenantId : null, restrictedWrites,
                                 checkIdentityOwned ? identityOwnedWrites : null, runtimeRepository.TenantId,
-                                checkTypeWriteAccess ? caller : null, typeWriteRefusals)
+                                checkTypeWriteAccess ? caller : null, typeWriteRefusals,
+                                checkDefaultWriters ? defaultWriteTargets : null)
                             .ConfigureAwait(false);
                         ThrowIfAttributeAccessRefused(runtimeRepository.TenantId, restrictedWrites);
                         ThrowIfIdentityOwnedWritesRefused(runtimeRepository.TenantId, caller, identityOwnedWrites);
                         ThrowIfTypeWriteAccessRefused(runtimeRepository.TenantId, caller, typeWriteRefusals);
+                        await PreflightDefaultWritersAsync(runtimeRepository, caller, defaultWriteTargets.Values)
+                            .ConfigureAwait(false);
                         await PreflightGenericCreateAsync(session, runtimeRepository, caller, entityIds)
                             .ConfigureAwait(false);
                         await PreflightBlueprintLockAsync(session, runtimeRepository, importStrategy, entityIds)
@@ -455,6 +465,52 @@ internal class ImportRtModelCommand(
             caller.PrincipalKind, caller.WriteChannel, TypeWriteAccessGuard.TargetsOf(entities)));
     }
 
+    /// <summary>
+    /// The default writer rule (<see cref="RtDefaultWritePolicy" />) for a user-initiated import (caller path only): every
+    /// entity, and both ends of every association edge, of a type that no enforced data policy and no <c>writeAccess</c>
+    /// governs needs a role of the type's writer set among the caller's roles (<see cref="RtImportCallerContext.Roles" />;
+    /// unknown roles count as none, fail closed). Enforce fails the whole file before the first write with one
+    /// <see cref="ExchangeException"/> (message 178); AuditOnly publishes one audit event per type and imports. The system
+    /// path (no caller: blueprint seed, <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
+    /// </summary>
+    private async Task PreflightDefaultWritersAsync(IRuntimeRepository runtimeRepository,
+        RtImportCallerContext? caller, IEnumerable<TypeWriteTarget> targets)
+    {
+        var policy = dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
+        if (caller == null || policy.Mode == RtDefaultWriteMode.Off)
+        {
+            return;
+        }
+
+        var tenantId = runtimeRepository.TenantId;
+        var securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);
+        if (!string.IsNullOrWhiteSpace(caller.WriteChannel))
+        {
+            securityContext = securityContext.WithWriteChannel(caller.WriteChannel);
+        }
+
+        var policyTable = await dataPermissionResolver.GetPolicyTableAsync(runtimeRepository).ConfigureAwait(false);
+        var violations = DefaultWriteGuard.Find(cacheService, tenantId, securityContext, policyTable, policy, targets);
+        if (violations.Count == 0)
+        {
+            return;
+        }
+
+        if (policy.Mode == RtDefaultWriteMode.Enforce)
+        {
+            logger.LogWarning(
+                "Import into '{TenantId}' rejected: {Count} write(s) of types the caller holds no writer role for (subject '{SubjectId}', principal {PrincipalKind}, roles passed: {RolesKnown})",
+                tenantId, violations.Count, caller.SubjectId, caller.PrincipalKind, caller.Roles != null);
+            throw ExchangeException.DefaultWriteDenied(violations
+                .Select(v => DefaultWriteGuard.ToMessage(v, securityContext.PrincipalKind, securityContext.Roles))
+                .ToList());
+        }
+
+        await DefaultWriteGuard.PublishAuditAsync(violations, tenantId, caller.SubjectId, caller.PrincipalKind,
+            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, auditEventSink, logger)
+            .ConfigureAwait(false);
+    }
+
     private void ThrowIfTypeWriteAccessRefused(string tenantId, RtImportCallerContext? caller,
         IReadOnlyList<OperationMessage> refusals)
     {
@@ -502,7 +558,8 @@ internal class ImportRtModelCommand(
         CancellationToken? cancellationToken, string? accessCheckTenantId = null,
         List<RestrictedAttributeWrite>? restrictedWrites = null, List<IdentityOwnedWrite>? identityOwnedWrites = null,
         string? tenantId = null, RtImportCallerContext? typeWriteAccessCaller = null,
-        List<OperationMessage>? typeWriteRefusals = null)
+        List<OperationMessage>? typeWriteRefusals = null,
+        Dictionary<(RtCkId<CkTypeId>, bool, string), TypeWriteTarget>? defaultWriteTargets = null)
     {
         var ids = new List<(RtCkId<CkTypeId> CkTypeId, OctoObjectId RtId)>();
         await using var stream = File.OpenRead(filePath);
@@ -527,6 +584,15 @@ internal class ImportRtModelCommand(
                 typeWriteRefusals.AddRange(TypeWriteAccessGuard.Find(cacheService, tenantId,
                     typeWriteAccessCaller.PrincipalKind, typeWriteAccessCaller.WriteChannel,
                     TypeWriteAccessGuard.TargetsOf(bulk)));
+            }
+
+            if (defaultWriteTargets != null)
+            {
+                // One target per type, exactness and operation is enough: the rule judges the type only.
+                foreach (var target in TypeWriteAccessGuard.TargetsOf(bulk))
+                {
+                    defaultWriteTargets.TryAdd((target.CkTypeId, target.ExactType, target.Operation), target);
+                }
             }
         }
 

@@ -1,0 +1,191 @@
+using FakeItEasy;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+using Meshmakers.Octo.Runtime.Contracts.Exchange;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.Serialization;
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
+using Meshmakers.Octo.Runtime.Engine.Exchange;
+using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
+using Microsoft.Extensions.Logging.Abstractions;
+using Xunit;
+using static Meshmakers.Octo.Runtime.Engine.Tests.Security.DefaultWriteTestModel;
+
+namespace Meshmakers.Octo.Runtime.Engine.Tests.Exchange;
+
+/// <summary>
+///     Abuse case 7 at the engine: a user-initiated RT import (the caller path of REST ImportRt) cannot write entities of
+///     a type no enforced data policy and no <c>writeAccess</c> governs unless the caller holds a role of its writer set.
+///     Enforce fails the whole file before the first write (message 178), also when the caller's roles are unknown (fail
+///     closed); AuditOnly imports and publishes the would-be refusal; a writer role and the system path import as before.
+/// </summary>
+public class ImportRtModelCommandDefaultWriteTests : IDisposable
+{
+    private const string Tenant = "tenant1";
+    private readonly List<string> _tempFiles = [];
+
+    public void Dispose()
+    {
+        foreach (var file in _tempFiles)
+        {
+            File.Delete(file);
+        }
+    }
+
+    private string TempFile()
+    {
+        var path = Path.GetTempFileName();
+        _tempFiles.Add(path);
+        return path;
+    }
+
+    private sealed class Harness
+    {
+        public Harness(RtDefaultWriteMode mode)
+        {
+            A.CallTo(() => Repository.TenantId).Returns(Tenant);
+            A.CallTo(() => Repository.GetSessionAsync()).Returns(Task.FromResult(Session));
+            A.CallTo(() => Resolver.GetPolicyTableAsync(A<IRuntimeRepository>._))
+                .Returns(Task.FromResult(PolicyTable()));
+            A.CallTo(() => Resolver.DefaultWritePolicy).Returns(new RtDefaultWritePolicy(mode,
+                RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel));
+            A.CallTo(() => CkCache.IsTenantLoaded(Tenant)).Returns(true);
+            A.CallTo(() => CkCache.EnsureModelIdRanges(Tenant, A<IEnumerable<CkModelIdVersionRange>>._))
+                .Returns(new List<CkModelIdVersionRange>());
+            Register(CkCache, Tenant);
+            A.CallTo(() => Repository.CreateTransientRtEntityByRtCkIdAsync(A<RtCkId<CkTypeId>>._))
+                .ReturnsLazily(call => Task.FromResult(new RtEntity(call.GetArgument<RtCkId<CkTypeId>>(0)!,
+                    OctoObjectId.GenerateNewId())));
+            A.CallTo(() => Repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                    A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+                .Returns(Task.FromResult<IResultSet<RtEntity>>(new ResultSet<RtEntity>([], 0, null, null)));
+            A.CallTo(() => Repository.BulkInsertRtEntitiesAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
+                    A<BulkOperationOptions>._))
+                .Invokes(call => Written.AddRange(call.GetArgument<IEnumerable<RtEntity>>(1)!));
+            A.CallTo(() => Sink.PublishAsync(A<AuditEvent>._, A<CancellationToken>._))
+                .Invokes(call => Events.Add(call.GetArgument<AuditEvent>(0)!));
+        }
+
+        public IRuntimeRepository Repository { get; } = A.Fake<IRuntimeRepository>();
+        public ICkCacheService CkCache { get; } = A.Fake<ICkCacheService>();
+        public IDataPermissionResolver Resolver { get; } = A.Fake<IDataPermissionResolver>();
+        public IRtYamlSerializer Yaml { get; } = A.Fake<IRtYamlSerializer>();
+        public IRtJsonSerializer Json { get; } = A.Fake<IRtJsonSerializer>();
+        public IAuditEventSink Sink { get; } = A.Fake<IAuditEventSink>();
+        public IOctoSession Session { get; } = A.Fake<IOctoSession>();
+        public List<RtEntity> Written { get; } = [];
+        public List<AuditEvent> Events { get; } = [];
+
+        public ImportRtModelCommand CreateCommand() =>
+            new(NullLogger<ImportRtModelCommand>.Instance, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(),
+                new RtImportOptions(), Resolver, Sink);
+
+        public void YamlReturns(params RtEntityTcDto[] entities)
+        {
+            var root = new RtModelRootTcDto { Entities = entities.ToList() };
+            A.CallTo(() => Yaml.DeserializeAsync(A<Stream>._, A<string>._, A<OperationResult>._))
+                .Returns(Task.FromResult(root));
+        }
+
+        public void JsonReturnsBulks(params RtEntityTcDto[][] bulks)
+        {
+            A.CallTo(() => Json.DeserializeStreamAsync(A<Stream>._, A<CancellationToken?>._))
+                .ReturnsLazily(() => Task.FromResult<IRtDeserializeStream>(new FakeRtDeserializeStream(bulks)));
+        }
+    }
+
+    private static RtEntityTcDto Dto(string ckType) =>
+        new() { RtId = OctoObjectId.GenerateNewId(), CkTypeId = Rt(ckType) };
+
+    private static RtImportCallerContext Caller(params string[] roles) =>
+        RtImportCallerContext.UserInitiated("caller-1", RtPrincipalKind.Client, roles);
+
+    [Fact]
+    public async Task Enforce_RoleLessCaller_Yaml_IsRefusedWith178_AndWritesNothing()
+    {
+        var h = new Harness(RtDefaultWriteMode.Enforce);
+        h.YamlReturns(Dto(AdapterType), Dto(NotificationType));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, Caller()));
+
+        Assert.Equal(178, ex.MessageNumber);
+        Assert.Equal(2, ex.Messages.Count);
+        Assert.Empty(h.Written);
+        A.CallTo(() => h.Session.CommitTransactionAsync()).MustNotHaveHappened();
+    }
+
+    [Fact]
+    public async Task Enforce_UnknownRoles_AreJudgedAsNone_FailClosed()
+    {
+        var h = new Harness(RtDefaultWriteMode.Enforce);
+        h.YamlReturns(Dto(DashboardType));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            RtImportCallerContext.UserInitiated("caller-1", RtPrincipalKind.Client)));
+
+        Assert.Equal(178, ex.MessageNumber);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task Enforce_RoleLessCaller_JsonBulks_IsRefusedBeforeTheFirstBulk()
+    {
+        var h = new Harness(RtDefaultWriteMode.Enforce);
+        h.JsonReturnsBulks([Dto(AdapterType)], [Dto(BotJobType)]);
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), "application/json", ImportStrategy.Upsert, Caller("Reader")));
+
+        Assert.Equal(178, ex.MessageNumber);
+        Assert.Equal(2, ex.Messages.Count);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task Enforce_WriterRole_Imports()
+    {
+        var h = new Harness(RtDefaultWriteMode.Enforce);
+        h.YamlReturns(Dto(AdapterType), Dto(DashboardType));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, Caller("DataModelManagement"));
+
+        Assert.Equal(2, h.Written.Count);
+    }
+
+    [Fact]
+    public async Task AuditOnly_RoleLessCaller_Imports_AndPublishesTheRtImportPath()
+    {
+        var h = new Harness(RtDefaultWriteMode.AuditOnly);
+        h.YamlReturns(Dto(AdapterType));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, Caller());
+
+        Assert.Single(h.Written);
+        var auditEvent = Assert.Single(h.Events,
+            e => e.Category == DataPermissionAudit.DefaultWriteViolationCategory);
+        Assert.Equal("rt import", auditEvent.Metadata!["Path"]);
+        Assert.Equal("none", auditEvent.Metadata["Roles"]);
+    }
+
+    [Fact]
+    public async Task Enforce_BlueprintSeedAndInstallPath_WithoutCaller_KeepsImporting()
+    {
+        var h = new Harness(RtDefaultWriteMode.Enforce);
+        h.YamlReturns(Dto(AdapterType));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert);
+
+        Assert.Single(h.Written);
+    }
+}

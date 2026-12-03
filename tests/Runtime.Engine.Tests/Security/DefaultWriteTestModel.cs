@@ -1,0 +1,135 @@
+using FakeItEasy;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+
+namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
+
+/// <summary>
+///     A CK cache fake for the default writer rule tests: configuration types of several system models without any
+///     protection (open by default before the rule), a type with <c>writeAccess</c> (channel writes), a type an enforced
+///     data policy governs, a type an AuditOnly data policy grants, and a System.UI base type with a derived type in
+///     another model.
+/// </summary>
+internal static class DefaultWriteTestModel
+{
+    internal const string DeployableWorkloadType = "System.Communication/DeployableWorkload";
+    internal const string AdapterType = "System.Communication/Adapter";
+    internal const string ApplicationType = "System.Communication/Application";
+    internal const string AdapterPoolType = "System.Communication/AdapterPool";
+    internal const string AgentEvalResultType = "System.Ai/AgentEvalResult";
+    internal const string AiAgentConfigType = "System.Ai/AiAgentConfig";
+    internal const string AiQuotaLimitType = "System.Ai/AiQuotaLimit";
+    internal const string AgentQualityChannel = "System.Ai/AgentQuality";
+    internal const string DashboardType = "System.UI/Dashboard";
+    internal const string WidgetType = "System.UI/Widget";
+    internal const string SpecialWidgetType = "Custom/SpecialWidget";
+    internal const string BotJobType = "System.Bot/Job";
+    internal const string NotificationType = "System.Notification/Template";
+    internal const string AiConfigurationType = "System.Ai/Configuration";
+    internal const string AgentHostType = "System.Ai/AgentHost";
+    internal const string EmployeeType = "Basic/Employee";
+    internal const string NoteType = "Basic/Note";
+
+    internal const string AgentHostChannel = "System.Ai/AgentHostTools";
+    internal const string HrRole = "HrManagement";
+    internal const string NoteRole = "NoteTaking";
+
+    /// <summary>The types an external principal could write before the rule (the abuse cases of the finding).</summary>
+    internal static readonly string[] OpenConfigurationTypes =
+        [AdapterType, DashboardType, BotJobType, NotificationType, AiConfigurationType];
+
+    /// <summary>
+    ///     Workload types whose <c>writeAccess</c> admits the principal kinds <c>[Interactive, Client]</c> (as the
+    ///     System.Communication model declares on DeployableWorkload): the kind admits, a writer role is still needed.
+    /// </summary>
+    internal static readonly string[] WorkloadTypes =
+        [DeployableWorkloadType, AdapterType, ApplicationType, AdapterPoolType];
+
+    internal static RtCkId<CkTypeId> Rt(string id) => new(id);
+
+    private static CkId<CkTypeId> Ck(string rtId)
+    {
+        var parts = rtId.Split('/');
+        return new CkId<CkTypeId>($"{parts[0]}-1.0.0/{parts[1]}");
+    }
+
+    private static CkTypeGraph Graph(string rtId, CkTypeWriteAccessDto? writeAccess = null, string? baseRtId = null,
+        params string[] derivedRtIds)
+    {
+        var attrId = new CkId<CkAttributeId>($"{rtId.Split('/')[0]}-1.0.0/Name");
+        var name = new CkTypeAttributeGraph(attrId,
+            new CkTypeAttributeDto { CkAttributeId = attrId, AttributeName = "Name", IsOptional = true },
+            new CkAttributeGraph(attrId,
+                new CkAttributeDto { AttributeId = "Name", ValueType = AttributeValueTypesDto.String }));
+        var baseTypes = baseRtId == null
+            ? new List<CkGraphTypeInheritance>()
+            : [new CkGraphTypeInheritance(Ck(rtId), Ck(baseRtId), 0)];
+        return new CkTypeGraph(Ck(rtId), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: baseTypes, derivedFromCkTypeId: baseRtId == null ? null : Ck(baseRtId),
+            definingCollectionRootCkTypeId: null,
+            derivedTypes: derivedRtIds.Select(d => new CkGraphTypeInheritance(Ck(d), Ck(rtId), 0)).ToList(),
+            definedAttributes: [],
+            allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
+            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            enableChangeStreamPreAndPostImages: false, writeAccess: writeAccess);
+    }
+
+    /// <summary>Registers the types in <paramref name="ckCache" /> (a FakeItEasy fake) for <paramref name="tenantId" />.</summary>
+    internal static void Register(ICkCacheService ckCache, string tenantId)
+    {
+        var graphs = new List<CkTypeGraph>
+        {
+            Graph(DeployableWorkloadType,
+                new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive, CkWritePrincipals.Client] },
+                null, AdapterType, ApplicationType, AdapterPoolType),
+            Graph(AdapterType, null, DeployableWorkloadType),
+            Graph(ApplicationType, null, DeployableWorkloadType),
+            Graph(AdapterPoolType, null, DeployableWorkloadType),
+            Graph(AgentEvalResultType,
+                new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Client], Channels = [AgentQualityChannel] }),
+            Graph(AiAgentConfigType, new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive] }),
+            Graph(AiQuotaLimitType, new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive] }),
+            Graph(DashboardType),
+            Graph(WidgetType, null, null, SpecialWidgetType),
+            Graph(SpecialWidgetType, null, WidgetType),
+            Graph(BotJobType),
+            Graph(NotificationType),
+            Graph(AiConfigurationType),
+            Graph(AgentHostType, new CkTypeWriteAccessDto { Channels = [AgentHostChannel] }),
+            Graph(EmployeeType),
+            Graph(NoteType)
+        };
+
+        foreach (var graph in graphs)
+        {
+            var rtId = graph.CkTypeId.ToRtCkId();
+            var graphOut = (CkTypeGraph?)graph;
+            A.CallTo(() => ckCache.GetRtCkType(tenantId, rtId)).Returns(graph);
+            A.CallTo(() => ckCache.TryGetRtCkType(tenantId, rtId, out graphOut)).Returns(true)
+                .AssignsOutAndRefParameters(graph);
+            A.CallTo(() => ckCache.TryGetCkType(tenantId, graph.CkTypeId, out graphOut)).Returns(true)
+                .AssignsOutAndRefParameters(graph);
+        }
+
+        A.CallTo(() => ckCache.GetCkTypes(tenantId)).Returns(graphs);
+    }
+
+    /// <summary>
+    ///     The tenant's policies: an enforced policy grants <see cref="HrRole" /> write and delete on
+    ///     <see cref="EmployeeType" />; an AuditOnly policy grants <see cref="NoteRole" /> write on <see cref="NoteType" />.
+    /// </summary>
+    internal static RtDataPolicyTable PolicyTable() => new(
+    [
+        new RtDataPolicyRule("hr.employee", [EmployeeType], [RtDataAction.Read, RtDataAction.Write, RtDataAction.Delete],
+            OwnedOnly: false, AuditOnly: false, GrantedRoleNames: [HrRole]),
+        new RtDataPolicyRule("notes.audit", [NoteType], [RtDataAction.Write], OwnedOnly: false, AuditOnly: true,
+            GrantedRoleNames: [NoteRole])
+    ]);
+
+    internal static RtSecurityContext Caller(params string[] roles) =>
+        RtSecurityContext.ForUser("caller-1", roles, RtPrincipalKind.Client);
+}

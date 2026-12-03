@@ -335,3 +335,77 @@ docs, minEngineVersion, invalid blocks), `CkEngineVersionTests` (`*WriteAccess*`
 `TypeWriteAccessGuardTests` (principal kinds, channels, Unknown, inheritance, associations, message),
 `TypeWriteAccessRepositoryTests` (write funnel, system session, bulk insert, atomic rejection),
 `ImportRtModelCommandTypeWriteAccessTests` (caller path YAML/JSON, associations, system path, unrestricted tenant).
+
+## Default writer rule (types without an enforced data policy)
+
+A type that no **enforced** data policy targets used to be open: every authenticated principal with a write scope could
+create, update and delete its entities, also a client without any tenant role. A `writeAccess` block that admits a
+principal kind (`principals: [Interactive, Client]` on `System.Communication/DeployableWorkload`, `[Client]` on the
+System.Ai quality types) narrows the kind, not the person: every client is a `Client`. The default writer rule closes
+that gap. A **non-system** caller writes such a type only when it holds a role of the type's **writer set**:
+
+| Roles | Types |
+|-------|-------|
+| `TenantManagement`, `Development`, `DataModelManagement`, `CommunicationManagement` | every type |
+| `DashboardManagement` | in addition, types of `System.UI` |
+| `BotManagement` | in addition, types of `System.Bot` |
+| `ReportingManagement` | in addition, types of `System.Reporting` |
+
+A type admits the model roles of its own CK model **and of the models of its base types** (a type deriving from a
+`System.UI` type is written by `DashboardManagement` too). A role that an **AuditOnly** data policy grants for the action
+on the type admits the caller as well, so a policy in its audit phase does not lock out the roles it is about to enforce.
+
+Sources: `RtDefaultWritePolicy`, `RtDefaultWriteOptions` (Runtime.Contracts/DataPermissions), `DefaultWriteGuard`
+(Runtime.Engine/Security, message 178), `RuntimeRepositoryBase.CheckDefaultWritersAsync`,
+`ImportRtModelCommand.PreflightDefaultWritersAsync`.
+
+### What stays as it was
+
+- Channel writes: a session on a write channel that **every** `writeAccess` block along the chain lists writes without a
+  role (`System.Ai/AgentHosts`, `System.Ai/DecisionRegister`, `System.Ai/SessionRegistry` and the other channels). The
+  type write restriction runs first and keeps refusing what its blocks do not admit; a caller it admits only by its
+  principal kind needs a writer role as well.
+- Types an enforced data policy targets: the data-permission write guard decides (its grants, owned-only rules and
+  visibility), also for roles outside the writer set.
+- System sessions (pipelines, blueprint seeds and installs, migrations, the system path of the RT import): never judged.
+- Reads: not affected.
+
+### Mode and configuration
+
+Section `DataPermissions:DefaultWriters` of every host that embeds the engine (asset repository, MCP service, mesh
+adapter, bot services). The data-permission resolver reads it once at start; a resolver that wraps another one must pass
+`IDataPermissionResolver.DefaultWritePolicy` through.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused |
+| `Roles` | the four roles above | roles every type admits; a set list replaces the default |
+| `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
+
+Environment variable form: `DataPermissions__DefaultWriters__Mode=Enforce`. Without configuration, and without a resolver,
+the rule runs in AuditOnly, never Off.
+
+**AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
+occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
+`SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
+`bulk import`, `rt import`) and `WriteChannel`; never a token. This log is the survey of the principals that need a
+grant before a cluster switches to Enforce.
+
+### Runtime refusal (message 178)
+
+`Write refused: the <operation> of entity '<rtId>' of type '<type>' needs a role that may write it. No data policy and no
+'writeAccess' governs the type, so only the roles [..] may write it; the caller (principal '<kind>') holds [..]`
+
+Parameters: `operation`, `rtId`, `ckTypeId`, `writerRoles`, `principalKind`, `roles`. The rule runs on the same paths
+as the type write restriction (write funnel, filter writes, bulk import, user path of the RT import), right after it and
+before the data-permission guard; it judges types only, so it reveals nothing about existence. A refusal rejects the
+whole change set; the RT import fails the whole file before the first write (`ExchangeException`, message 178), and
+unknown caller roles count as none.
+
+### Tests
+
+`DefaultWriteGuardTests` (abuse cases per type and operation, unrelated roles, writer sets per model, inheritance,
+`writeAccess` and channel writes, enforced and AuditOnly policies, system session, Off, message, options and host
+configuration), `DefaultWriteRepositoryTests` (write funnel, delete, association, filter write, bulk import, AuditOnly
+event, Off, unconfigured resolver), `ImportRtModelCommandDefaultWriteTests` (caller path YAML/JSON, unknown roles,
+writer role, AuditOnly, system path).

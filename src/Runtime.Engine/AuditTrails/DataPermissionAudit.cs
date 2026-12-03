@@ -28,6 +28,12 @@ public static class DataPermissionAudit
     /// <summary>Audit category of a write violation (the write or delete policy did not cover the caller).</summary>
     public const string WriteViolationCategory = "DataPermissions.WriteViolation";
 
+    /// <summary>
+    /// Audit category of a default writer violation (no data policy and no <c>writeAccess</c> governs the type, and the
+    /// caller holds no role of its writer set; AuditOnly mode of the default writer rule).
+    /// </summary>
+    public const string DefaultWriteViolationCategory = "DataPermissions.DefaultWriteViolation";
+
     /// <summary>Meter name.</summary>
     public const string MeterName = "Meshmakers.Octo.DataPermissions";
 
@@ -116,6 +122,60 @@ public static class DataPermissionAudit
               "(AuditOnly policy — not blocked).";
         return PublishAsync(auditEventSink, tenantId, WriteViolationCategory, subject, ckTypeId,
             Actions.From(action), entityNotVisible ? "not-visible" : null, message);
+    }
+
+    /// <summary>
+    /// Publishes (and counts) a violation of the default writer rule in AuditOnly: the caller wrote a type that no data
+    /// policy and no <c>writeAccess</c> governs without a role of the type's writer set; Enforce would refuse it. The
+    /// event names subject, principal kind, roles, type, operation, path and write channel, never a token.
+    /// </summary>
+    /// <param name="auditEventSink">Sink; the event is only counted when <c>null</c>.</param>
+    /// <param name="tenantId">Tenant.</param>
+    /// <param name="subjectId">Caller.</param>
+    /// <param name="principalKind">Interactive, Client or Unknown.</param>
+    /// <param name="roles">The caller's role names.</param>
+    /// <param name="ckTypeId">Semantic-versioned full name of the CK type.</param>
+    /// <param name="operation">create, update, replace, delete, create or replace, association change.</param>
+    /// <param name="path">The engine path: write funnel, filter write, bulk import or rt import.</param>
+    /// <param name="writeChannel">The caller's write channel, if any.</param>
+    public static Task PublishDefaultWriteViolationAsync(IAuditEventSink? auditEventSink, string tenantId,
+        string? subjectId, string principalKind, IReadOnlyCollection<string> roles, string ckTypeId, string operation,
+        string path, string? writeChannel)
+    {
+        var subject = subjectId ?? "<unknown>";
+        var action = operation == "delete" ? Actions.Delete : Actions.Write;
+        var roleList = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
+        var tags = new TagList
+        {
+            { "tenant", tenantId },
+            { "subject", subject },
+            { "type", ckTypeId },
+            { "action", action },
+        };
+        Violations.Add(1, tags);
+
+        if (auditEventSink is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var auditEvent = new AuditEvent(tenantId, AuditEventLevel.Warning, DefaultWriteViolationCategory,
+            $"Subject '{subject}' ({principalKind}, roles: {roleList}) performed '{operation}' on '{ckTypeId}' " +
+            $"through the {path} without a role that may write it (default writer rule AuditOnly — not blocked).")
+        {
+            Metadata = new Dictionary<string, object?>
+            {
+                ["SubjectId"] = subject,
+                ["PrincipalKind"] = principalKind,
+                ["Roles"] = roleList,
+                ["CkTypeId"] = ckTypeId,
+                ["Action"] = operation,
+                ["Path"] = path,
+                ["WriteChannel"] = writeChannel ?? "none",
+            },
+            AggregationKey = $"{DefaultWriteViolationCategory}|{subject}|{ckTypeId}|{operation}|{path}",
+        };
+        return auditEventSink.PublishAsync(auditEvent);
     }
 
     private static Task PublishAsync(IAuditEventSink? auditEventSink, string tenantId, string category,

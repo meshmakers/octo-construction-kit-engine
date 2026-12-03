@@ -959,6 +959,12 @@
       "number": 177,
       "level": "ERROR",
       "text": "The file '{file}' of the CK model draft is not read by the compiler: {detail}"
+    },
+    {
+      "key": "RtDefaultWriteDenied",
+      "number": 178,
+      "level": "ERROR",
+      "text": "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs a role that may write it. No data policy and no 'writeAccess' governs the type, so only the roles [{writerRoles}] may write it; the caller (principal '{principalKind}') holds [{roles}]"
     }
   ]
 }

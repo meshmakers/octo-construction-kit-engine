@@ -5,7 +5,9 @@ using Meshmakers.Octo.ConstructionKit.Contracts.ModelCatalogs.DataTransferObject
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Engine.Serialization;
 using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
 using Meshmakers.Octo.Runtime.Contracts.CkModelMigrations;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -309,8 +311,10 @@ public class SecretBypassWritePathTests
     ///     Only <see cref="RuntimeRepositoryBase.BulkInsertRtEntitiesAsync" /> is exercised; everything the
     ///     base needs from a concrete repository beyond the data source is unsupported.
     /// </summary>
-    internal sealed class StubRepository(ICkCacheService cache, IRepositoryDataSource dataSource, IBulkRtMutation mutation)
-        : RuntimeRepositoryBase(SecretTestModel.TenantId, cache, dataSource, mutation)
+    internal sealed class StubRepository(ICkCacheService cache, IRepositoryDataSource dataSource, IBulkRtMutation mutation,
+        IDataPermissionResolver? dataPermissionResolver = null, IAuditEventSink? auditEventSink = null)
+        : RuntimeRepositoryBase(SecretTestModel.TenantId, cache, dataSource, mutation, dataPermissionResolver,
+            auditEventSink)
     {
         protected override Task RefreshCkCacheServiceAsync(ICkCacheService ckCacheService) => Task.CompletedTask;
 

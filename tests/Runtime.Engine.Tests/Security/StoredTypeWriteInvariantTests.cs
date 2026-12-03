@@ -8,6 +8,7 @@ using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.AuditTrails;
+using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Tests.Secrets;
 using Xunit;
 
@@ -679,6 +680,153 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         AssertNotWritten(governed.RtId);
         Assert.Contains($"{StoredTypeWriteRefusals.Paths.WriteFunnel}/{StoredTypeWriteRefusals.Reasons.AnotherType}",
             measurements);
+    }
+
+    [Fact]
+    public async Task FunnelReplaceNamedAsAConcreteBase_OfAStoredDerivedType_AnswersLikeMissingAndIsNotWritten()
+    {
+        // AB#10499 (Tyr, PR #411 review 2, medium 2b): a replace writes the whole record as the named type, so naming
+        // the concrete base SftpConfiguration must not turn a stored SealedSftpConfiguration into a base record. The
+        // agent host channel passes writeAccess of both types, so the answer comes from the stored-type step.
+        var sealedRecord = StoreAs(SealedSftpConfiguration, (Text, "keep"));
+
+        var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ChannelSession(),
+        [
+            EntityUpdateInfo<RtEntity>.CreateReplace(new RtEntityId(Rt(SftpConfiguration), sealedRecord.RtId),
+                Payload(SftpConfiguration, sealedRecord.RtId, Text, "replaced"))
+        ]), sealedRecord.RtId);
+
+        AssertNotFound(answer);
+        AssertNotWritten(sealedRecord.RtId);
+    }
+
+    [Fact]
+    public async Task FunnelReplaceNamedAsTheStoredType_StillReplaces()
+    {
+        // The control: a replace that names exactly the stored type passes the stored-type step.
+        var sealedRecord = StoreAs(SealedSftpConfiguration, (Text, "keep"));
+
+        await ApplyAsync(NoPolicyRepository(), ChannelSession(),
+        [
+            EntityUpdateInfo<RtEntity>.CreateReplace(new RtEntityId(Rt(SealedSftpConfiguration), sealedRecord.RtId),
+                Payload(SealedSftpConfiguration, sealedRecord.RtId, Text, "replaced"))
+        ]);
+
+        A.CallTo(() => Collection.ReplaceManyAsync(A<IOctoSession>._,
+                A<IEnumerable<RtEntity>>.That.Matches(entities => entities.Any(e => e.RtId == sealedRecord.RtId))))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Theory]
+    [InlineData(BulkInsertStrategies.InsertOnly)]
+    [InlineData(BulkInsertStrategies.Upsert)]
+    public async Task FunnelBulkModeInsertUnderTheSiblingWithAGuardedRtId_IsRefused_AndNothingIsWritten(
+        BulkInsertStrategies strategy)
+    {
+        // AB#10499 (Tyr, PR #411 review 2, medium 4): a bulk-mode insert replaces an archived record under the rtId
+        // (InsertOnly) or any record (Upsert), so an insert-only change set named as the sibling must not reach the
+        // stored Mandate. A plain insert never overwrites (duplicate key; engine-mongodb integration test).
+        var governed = StoreAs(Mandate, (ToolPattern, "get_available_models"));
+        var repository = NoPolicyRepository();
+
+        var answer = await AnswerOfAsync(() => repository.ApplyChangesGuardedAsync(ClientSession(), Model.Cache,
+            [EntityUpdateInfo<RtEntity>.CreateInsert(Payload(MqttConfiguration, governed.RtId, ToolPattern, "get_*"))],
+            [], BulkRtMutationOptions.Default with { UseBulkMode = true, BulkInsertStrategy = strategy }),
+            governed.RtId);
+
+        AssertNotFound(answer);
+        A.CallTo(() => Collection.BulkImportAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._,
+            A<BulkOperationOptions>._)).MustNotHaveHappened();
+        A.CallTo(() => Collection.InsertManyAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._))
+            .MustNotHaveHappened();
+        Assert.Equal("get_available_models", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ToolPattern));
+    }
+
+    [Fact]
+    public async Task FunnelBulkModeInsertOfANewRtId_IsWritten()
+    {
+        // The control: an rtId that is stored nowhere is inserted.
+        var rtId = OctoObjectId.GenerateNewId();
+
+        await NoPolicyRepository().ApplyChangesGuardedAsync(ClientSession(), Model.Cache,
+            [EntityUpdateInfo<RtEntity>.CreateInsert(Payload(MqttConfiguration, rtId, ToolPattern, "get_*"))], [],
+            BulkRtMutationOptions.Default with { UseBulkMode = true, BulkInsertStrategy = BulkInsertStrategies.Upsert });
+
+        A.CallTo(() => Collection.BulkImportAsync(A<IOctoSession>._,
+                A<IEnumerable<RtEntity>>.That.Matches(entities => entities.Any(e => e.RtId == rtId)),
+                A<BulkOperationOptions>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(MqttWriterRole)]
+    [InlineData("AiWriter")]
+    [InlineData("UnrelatedRole")]
+    public async Task DefaultWriterRuleEnforce_NamingAConcreteBase_NeverAdmitsACallerTheStoredDerivedTypeRefuses(
+        string? role)
+    {
+        // AB#10499 (Tyr, PR #411 review 2, medium 2a): the funnel accepts a stored record of a type derived from the
+        // named one, so naming a concrete base must never admit a caller whom the default writer rule refuses for the
+        // stored (derived) type. FtpConfiguration (System.Communication, writer MqttWriter, no writeAccess) has a
+        // derived type in System.Ai (writer AiWriter). A derived type's writer set is the union of its own model's and
+        // its base models' sets (RtDefaultWritePolicy.WriterRolesOf), so it can only be wider than the base's; the rule
+        // also judges every derived type of a named base (DefaultWriteGuard.FindRefusedType). For every role: refused
+        // under the derived name implies refused under the base name, and nothing is written then.
+        const string ftp = "System.Communication/FtpConfiguration";
+        const string aiFtp = "System.Ai/AiFtpConfiguration";
+        RegisterABaseWithADerivedType(ftp, aiFtp);
+        var policy = new RtDefaultWritePolicy(RtDefaultWriteMode.Enforce, [],
+            new Dictionary<string, IReadOnlyList<string>>
+                { ["System.Communication"] = [MqttWriterRole], ["System.Ai"] = ["AiWriter"] });
+        var roles = role == null ? Array.Empty<string>() : [role];
+
+        async Task<bool> IsRefusedAsync(string namedType)
+        {
+            var derivedRecord = StoreAs(aiFtp, (Text, "keep"));
+            var exception = await Record.ExceptionAsync(() => ApplyAsync(NoPolicyRepository(policy),
+                ClientSession(roles), [Update(namedType, derivedRecord.RtId, Text, "changed")]));
+            if (exception == null)
+            {
+                return false;
+            }
+
+            var refused = Assert.IsType<RuntimeRepositoryException>(exception);
+            Assert.Contains(refused.OperationResult!.Messages, m => m.MessageNumber == 178);
+            AssertNotWritten(derivedRecord.RtId);
+            return true;
+        }
+
+        var refusedUnderTheDerivedName = await IsRefusedAsync(aiFtp);
+        var refusedUnderTheBaseName = await IsRefusedAsync(ftp);
+
+        Assert.True(!refusedUnderTheDerivedName || refusedUnderTheBaseName,
+            $"role {role ?? "none"}: refused as {aiFtp} but admitted as its base {ftp}");
+        // The cases the rule must refuse through the base, spelled out.
+        Assert.Equal(role is null or "UnrelatedRole" or "AiWriter", refusedUnderTheBaseName);
+    }
+
+    private void RegisterABaseWithADerivedType(string baseType, string derivedType)
+    {
+        var text = Attribute(baseType, Text, AttributeValueTypesDto.String);
+        var attributes = new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [text.CkAttributeId] = text };
+        RegisterGraph(new CkTypeGraph(Ck(baseType), isAbstract: false, isFinal: false, isCollectionRoot: false,
+            baseTypes: [new CkGraphTypeInheritance(Ck(baseType), Ck(ConfigurationRoot), 0)],
+            derivedFromCkTypeId: Ck(ConfigurationRoot), definingCollectionRootCkTypeId: Ck(ConfigurationRoot),
+            derivedTypes: [new CkGraphTypeInheritance(Ck(derivedType), Ck(baseType), 0)],
+            definedAttributes: [], allAttributes: attributes, indexes: [],
+            associations: new CkGraphDirectedAssociations([]), description: baseType,
+            enableChangeStreamPreAndPostImages: false));
+        RegisterGraph(new CkTypeGraph(Ck(derivedType), isAbstract: false, isFinal: true, isCollectionRoot: false,
+            baseTypes:
+            [
+                new CkGraphTypeInheritance(Ck(derivedType), Ck(baseType), 0),
+                new CkGraphTypeInheritance(Ck(derivedType), Ck(ConfigurationRoot), 1)
+            ],
+            derivedFromCkTypeId: Ck(baseType), definingCollectionRootCkTypeId: Ck(ConfigurationRoot),
+            derivedTypes: [], definedAttributes: [], allAttributes: attributes, indexes: [],
+            associations: new CkGraphDirectedAssociations([]), description: derivedType,
+            enableChangeStreamPreAndPostImages: false));
     }
 
     private static MeterListener ListenToRefusals(List<string> measurements)

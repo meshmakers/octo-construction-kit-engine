@@ -272,6 +272,26 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
                 $"{m.MessageNumber}:{m.MessageText.Replace(probed.RtId.ToString(), "<rtId>")}"));
         }
 
+        var measurements = new List<string>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == Meshmakers.Octo.Runtime.Engine.AuditTrails.StoredTypeWriteRefusals.MetricName)
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var tagArray = tags.ToArray();
+            lock (measurements)
+            {
+                measurements.Add($"{tagArray.Single(t => t.Key == "path").Value}/" +
+                                 $"{tagArray.Single(t => t.Key == "reason").Value}");
+            }
+        });
+        listener.Start();
+
         var siblingAnswer = await AnswerAsync(storedAsTheSibling: true);
         var missingAnswer = await AnswerAsync(storedAsTheSibling: false);
 
@@ -283,6 +303,8 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         else
         {
             Assert.Equal(missingAnswer, siblingAnswer);
+            // AB#10499: the refusal is counted like every other refusal of the stored-type step (bounded labels).
+            Assert.Contains("graph_validation/another_type", measurements);
         }
     }
 

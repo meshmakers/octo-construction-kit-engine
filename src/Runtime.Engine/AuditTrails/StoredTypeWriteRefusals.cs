@@ -39,6 +39,12 @@ public static class StoredTypeWriteRefusals
 
         /// <summary>The caller path of the RT import.</summary>
         public const string RtImport = "rt_import";
+
+        /// <summary>
+        ///     The graph validation of the write funnel: a caller's association end stored as another type, answered
+        ///     like a missing end (AB#10499).
+        /// </summary>
+        public const string GraphValidation = "graph_validation";
     }
 
     /// <summary>The reasons of the <c>reason</c> tag.</summary>

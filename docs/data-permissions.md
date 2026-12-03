@@ -243,7 +243,8 @@ maintenance pattern), asset-repo `OwnerSetDataPermissionTests` (GraphQL query, c
 association change, a filter write, a bulk-import or RT-import upsert) changes it only when the entity is stored as the
 named `ckTypeId` or a type derived from it - on every tenant, with or without data-policy rules. Otherwise nothing is
 written. An update, replace, delete or association change is answered exactly like a write of a missing entity
-(AB#7126). A create or upsert cannot be: a missing rtId is created, so its refusal differs from the answer for a missing
+(AB#7126); for an association end that is the graph validation's answer for a missing end (message 9,
+`EntityNotFound`, in a fresh operation result). A create or upsert cannot be: a missing rtId is created, so its refusal differs from the answer for a missing
 id (see the known limitations below).
 
 **Why.** A type derived directly from `System/Entity` is a collection root, and every type below it shares its
@@ -272,7 +273,9 @@ types this reads the record even where the collection holds no type outside the 
 
 **Fail closed.**
 
-- A named type the CK cache does not know counts as stored as another type.
+- A named type the CK cache does not know counts as stored as another type. In the write funnel the entity rule
+  validation refuses an entity change of such a type first (message 3, `CkTypeIdNotFound`); the step itself refuses
+  it on the association, bulk and import paths.
 - A stored record without a `ckTypeId` counts as stored as another type wherever the record is read
   (`StoredTypeMatch.IsStoredStrictlyAsAcceptedType`): in a shared collection, or for a create or upsert of a type with
   derived types. A type alone in its collection reads nothing, so its untyped records are not judged here.
@@ -314,11 +317,13 @@ the named type's input, creates and upserts of the imports name the exact type).
 
 **Tests.** `StoredTypeWriteInvariantTests` (the five governance rewrites of the repro, the MCP update and delete paths,
 replace, both association ends, an end inserted in the same change set, default writer rule in Enforce, fail closed for
-an unknown named type, an untyped record, an untyped bulk entity and a concrete type without a root, bulk import,
+an unknown named type (rule validation in the funnel, the step on the bulk path), an untyped record, an untyped bulk
+entity and a concrete type without a root, bulk import,
 controls, the refusal counter), `HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests`
 (YAML, JSON, association target, untyped entity or edge target), `CkV2CompileTests` (no tightening of inherited access),
 engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes, raw reads of archived
-records on MongoDB).
+records, and a sibling-stored association end answered exactly like a missing one, on MongoDB with the real graph
+validation).
 
 ## Type write restriction (`writeAccess`)
 

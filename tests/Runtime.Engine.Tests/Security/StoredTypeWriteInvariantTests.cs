@@ -207,6 +207,14 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         A.CallTo(() => Collection.DeleteOneAsync(A<IOctoSession>._, rtId)).MustNotHaveHappened();
     }
 
+    /// <summary>
+    ///     The answer of the graph validation for an association end that does not exist (message 9, EntityNotFound): a
+    ///     refused end gets exactly this answer.
+    /// </summary>
+    private static void AssertAnsweredLikeAMissingAssociationEnd(Answer answer) =>
+        Assert.True(answer.ExceptionType == nameof(RuntimeRepositoryException) && answer.MessageNumbers == "9",
+            $"Expected the missing-end answer (message 9), got {answer}");
+
     private static void AssertTypeWriteAccessDenied(Exception? exception)
     {
         var repositoryException = Assert.IsType<RuntimeRepositoryException>(exception);
@@ -381,7 +389,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [], [association]),
             governed.RtId);
 
-        AssertNotFound(answer);
+        AssertAnsweredLikeAMissingAssociationEnd(answer);
     }
 
     [Fact]
@@ -417,7 +425,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
                 new RtEntityId(Rt(MqttConfiguration), governed.RtId), new RtCkId<CkAssociationRoleId>("Test/Related"))
         ]), governed.RtId);
 
-        AssertNotFound(answer);
+        AssertAnsweredLikeAMissingAssociationEnd(answer);
     }
 
     [Fact]
@@ -569,7 +577,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
                     new RtCkId<CkAssociationRoleId>("Test/Related"))
             ]), governed.RtId);
 
-        AssertNotFound(answer);
+        AssertAnsweredLikeAMissingAssociationEnd(answer);
         AssertNotWritten(governed.RtId);
         Assert.Equal("get_available_models", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ToolPattern));
     }
@@ -577,18 +585,21 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task FunnelUpdateOrDeleteNamedAsATypeTheCacheDoesNotKnow_FailsClosed(bool delete)
+    public async Task FunnelUpdateOrDeleteNamedAsATypeTheCacheDoesNotKnow_IsRefusedByTheRuleValidation(bool delete)
     {
-        // Fail closed in the write funnel: a named type the CK cache does not know cannot be judged.
+        // Fail closed in the write funnel: a named type the CK cache does not know cannot be judged. The entity rule
+        // validation refuses it (message 3, CkTypeIdNotFound) before the stored-type step runs, and nothing is written.
         var governed = StoreAs(AiToolPolicy, (ApprovalMode, "Required"));
         const string unknownType = "System.Ai/NotInTheCache";
         IEntityUpdateInfo<RtEntity> change = delete
             ? EntityUpdateInfo<RtEntity>.CreateDelete(new RtEntityId(Rt(unknownType), governed.RtId))
             : Update(unknownType, governed.RtId, ApprovalMode, "Auto");
 
-        var exception = await Record.ExceptionAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [change]));
+        var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [change]),
+            governed.RtId);
 
-        Assert.NotNull(exception);
+        Assert.True(answer.ExceptionType == nameof(RuntimeRepositoryException) && answer.MessageNumbers == "3",
+            $"Expected CkTypeIdNotFound (message 3), got {answer}");
         AssertNotWritten(governed.RtId);
         Assert.Equal("Required", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ApprovalMode));
     }

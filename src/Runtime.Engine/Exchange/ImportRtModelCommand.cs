@@ -512,9 +512,18 @@ internal class ImportRtModelCommand(
             throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.RtImport);
         }
 
+        // A YAML file is read in one piece, so its ids are read in chunks, as the data-policy check does.
         StoredTypeTargets.StoredRecordReader read = async (_, addressedTypeId, rtIds) =>
-            StoredTypeTargets.ByRtId(await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, addressedTypeId,
-                rtIds).ConfigureAwait(false));
+        {
+            var records = new List<RtEntity>();
+            foreach (var chunk in rtIds.Chunk(ImportDataPolicyEnforcer.StoredReadChunkSize))
+            {
+                records.AddRange(await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, addressedTypeId, chunk)
+                    .ConfigureAwait(false));
+            }
+
+            return StoredTypeTargets.ByRtId(records);
+        };
         var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
                           cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
                       await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,

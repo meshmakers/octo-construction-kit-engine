@@ -11,6 +11,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
 using Meshmakers.Octo.Runtime.Engine.AuditTrails;
+using Meshmakers.Octo.Runtime.Engine.Messages;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -679,12 +680,26 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
                 RepositoryDataSource, cacheService, entityUpdateInfoList, associationUpdateInfoList, rawReadsOfTheGuard)
             .ConfigureAwait(false);
-        if (refusal != null)
+        if (refusal == null)
         {
-            StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.WriteFunnel, refusal.Reason);
-            throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? refusal.Target.CkTypeId,
-                refusal.Target.RtId, refusal.Target.Action, deleteStrategy);
+            return;
         }
+
+        StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.WriteFunnel, refusal.Reason);
+        var refusedEnd = new RtEntityId(refusal.Target.CkTypeId, refusal.Target.RtId);
+        if (associationUpdateInfoList.Any(association =>
+                association.Origin.Equals(refusedEnd) || association.Target.Equals(refusedEnd)))
+        {
+            // An association end that does not exist is refused by the graph validation of the mutation (BulkRtMutation,
+            // GraphRuleEngine) with message 9 in a fresh operation result; a refused end gets exactly that answer.
+            var operationResult = new OperationResult();
+            operationResult.AddMessage(MessageCodes.EntityNotFound(new OriginFileResolver("-").Resolve(TenantId),
+                TenantId, refusedEnd.CkTypeId, refusedEnd.RtId));
+            RuntimeRepositoryException.ThrowIfOperationResultError(operationResult);
+        }
+
+        throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? refusal.Target.CkTypeId,
+            refusal.Target.RtId, refusal.Target.Action, deleteStrategy);
     }
 
     /// <summary>

@@ -388,7 +388,11 @@ the rule runs in AuditOnly, never Off.
 **AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
 occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
 `SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
-`bulk import`, `rt import`) and `WriteChannel`; never a token. This log is the survey of the principals that need a
+`bulk import`, `rt import`) and `WriteChannel`; never a token. Every violation is also written as one warning to the
+service log, whether or not an audit sink is registered ("Default writer rule (AuditOnly, not blocked): subject '…'
+(…, roles: …) performed '…' on '…' in tenant '…' through the … (channel …) without a role of […]"). The audit event lands
+only in the tenant's event repository and is lost where the tenant cannot store it (no `System.Notification/Event`
+type); the log line reaches the cluster's log store either way. This log is the survey of the principals that need a
 grant before a cluster switches to Enforce.
 
 ### Runtime refusal (message 178)

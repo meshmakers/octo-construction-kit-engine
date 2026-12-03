@@ -104,7 +104,11 @@ internal static class DefaultWriteGuard
             securityContext.Roles, securityContext.WriteChannel, path, auditEventSink, logger).ConfigureAwait(false);
     }
 
-    /// <summary>The AuditOnly report: one event per violated type and operation.</summary>
+    /// <summary>
+    ///     The AuditOnly report: one audit event per violated type and operation, and always one structured warning in
+    ///     the service log. The log is the cluster-wide survey before Enforce: the audit event lands in the tenant's event
+    ///     repository only (and is lost where the tenant cannot store it, e.g. without the System.Notification event type).
+    /// </summary>
     internal static async Task PublishAuditAsync(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
         string? subjectId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
         string path, IAuditEventSink? auditEventSink, ILogger? logger)
@@ -115,14 +119,11 @@ internal static class DefaultWriteGuard
             await DataPermissionAudit.PublishDefaultWriteViolationAsync(auditEventSink, tenantId, subjectId,
                 principalKind.ToString(), roles, ckTypeId, violation.Target.Operation, path, writeChannel)
                 .ConfigureAwait(false);
-            if (auditEventSink == null)
-            {
-                logger?.LogWarning(
-                    "Default writer rule (AuditOnly, not blocked): subject '{SubjectId}' ({PrincipalKind}, roles: {Roles}) performed '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}]",
-                    subjectId ?? "<unknown>", principalKind, roles.Count == 0 ? "none" : string.Join(", ", roles),
-                    violation.Target.Operation, ckTypeId, tenantId, path, writeChannel ?? "none",
-                    string.Join(", ", violation.WriterRoles));
-            }
+            logger?.LogWarning(
+                "Default writer rule (AuditOnly, not blocked): subject '{SubjectId}' ({PrincipalKind}, roles: {Roles}) performed '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}]",
+                subjectId ?? "<unknown>", principalKind, roles.Count == 0 ? "none" : string.Join(", ", roles),
+                violation.Target.Operation, ckTypeId, tenantId, path, writeChannel ?? "none",
+                string.Join(", ", violation.WriterRoles));
         }
     }
 

@@ -21,7 +21,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   writes, bulk imports and the user path of the RT import; message 178 `RtDefaultWriteDenied` (`operation`, `rtId`,
   `ckTypeId`, `writerRoles`, `principalKind`, `roles`). Mode per host in `DataPermissions:DefaultWriters:Mode`:
   `Off`, `AuditOnly` (default of this release: the write passes, audit event `DataPermissions.DefaultWriteViolation`
-  with subject, principal kind, roles, type, operation and path) or `Enforce`. `IDataPermissionResolver` gains
+  with subject, principal kind, roles, type, operation and path, plus one warning per violation in the service log, the
+  cluster-wide survey) or `Enforce`. `IDataPermissionResolver` gains
   `DefaultWritePolicy` (default `null` = AuditOnly); a wrapping resolver must pass it through. Details:
   `docs/data-permissions.md`, "Default writer rule".
 - **A pipeline started inside a suppressed read scope stays suppressed (AB#9937).** `RuntimeReadScope.BeginExecution`

@@ -6,6 +6,8 @@ using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 using Meshmakers.Octo.Runtime.Engine.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
 using Xunit;
 using static Meshmakers.Octo.Runtime.Engine.Tests.Security.DefaultWriteTestModel;
 
@@ -287,5 +289,38 @@ public class DefaultWriteGuardTests
         Assert.Equal(RtDefaultWriteMode.Enforce, enforced.Mode);
         Assert.True(enforced.Admits(["System.UI"], ["UiEditors"]));
         Assert.True(enforced.Admits(["System.Communication"], ["CommunicationManagement"]));
+    }
+
+    [Fact]
+    public async Task AuditOnlyReport_WithAnAuditSink_StillLogsTheSurveyLine()
+    {
+        // AB#10093 lane check: the asset repository has an audit sink, whose event store fails in a tenant without the
+        // System.Notification event type; the log line must not depend on the sink.
+        var sink = A.Fake<IAuditEventSink>();
+        var logger = new CapturingLogger();
+        var violation = new DefaultWriteViolation(Create(DashboardType), Rt(DashboardType), ["DashboardManagement"]);
+
+        await DefaultWriteGuard.PublishAuditAsync([violation], Tenant, "client-x", RtPrincipalKind.Client, [],
+            null, "write funnel", sink, logger);
+
+        A.CallTo(() => sink.PublishAsync(A<AuditEvent>._, A<CancellationToken>._)).MustHaveHappenedOnceExactly();
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.Contains("client-x", entry.Message);
+        Assert.Contains(DashboardType, entry.Message);
+        Assert.Contains("roles: none", entry.Message);
+        Assert.Contains(Tenant, entry.Message);
+    }
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((logLevel, formatter(state, exception)));
     }
 }

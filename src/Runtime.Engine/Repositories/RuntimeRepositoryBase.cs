@@ -11,7 +11,6 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
 using Meshmakers.Octo.Runtime.Engine.AuditTrails;
-using Meshmakers.Octo.Runtime.Engine.Messages;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -685,19 +684,11 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             return;
         }
 
+        // An association end the change set does not carry itself never gets here: for a caller, the graph validation
+        // (GraphRuleEngine.GetEntitiesAsync) already answers an end stored outside the named type's subtree like a
+        // missing end (message 9). What remains are entity changes and ends the same change set carries; a missing one
+        // of those is answered by the write path with this not-found exception.
         StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.WriteFunnel, refusal.Reason);
-        var refusedEnd = new RtEntityId(refusal.Target.CkTypeId, refusal.Target.RtId);
-        if (associationUpdateInfoList.Any(association =>
-                association.Origin.Equals(refusedEnd) || association.Target.Equals(refusedEnd)))
-        {
-            // An association end that does not exist is refused by the graph validation of the mutation (BulkRtMutation,
-            // GraphRuleEngine) with message 9 in a fresh operation result; a refused end gets exactly that answer.
-            var operationResult = new OperationResult();
-            operationResult.AddMessage(MessageCodes.EntityNotFound(new OriginFileResolver("-").Resolve(TenantId),
-                TenantId, refusedEnd.CkTypeId, refusedEnd.RtId));
-            RuntimeRepositoryException.ThrowIfOperationResultError(operationResult);
-        }
-
         throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? refusal.Target.CkTypeId,
             refusal.Target.RtId, refusal.Target.Action, deleteStrategy);
     }

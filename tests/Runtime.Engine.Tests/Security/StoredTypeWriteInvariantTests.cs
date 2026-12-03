@@ -207,14 +207,6 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         A.CallTo(() => Collection.DeleteOneAsync(A<IOctoSession>._, rtId)).MustNotHaveHappened();
     }
 
-    /// <summary>
-    ///     The answer of the graph validation for an association end that does not exist (message 9, EntityNotFound): a
-    ///     refused end gets exactly this answer.
-    /// </summary>
-    private static void AssertAnsweredLikeAMissingAssociationEnd(Answer answer) =>
-        Assert.True(answer.ExceptionType == nameof(RuntimeRepositoryException) && answer.MessageNumbers == "9",
-            $"Expected the missing-end answer (message 9), got {answer}");
-
     private static void AssertTypeWriteAccessDenied(Exception? exception)
     {
         var repositoryException = Assert.IsType<RuntimeRepositoryException>(exception);
@@ -389,7 +381,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
         var answer = await AnswerOfAsync(() => ApplyAsync(NoPolicyRepository(), ClientSession(), [], [association]),
             governed.RtId);
 
-        AssertAnsweredLikeAMissingAssociationEnd(answer);
+        AssertNotFound(answer);
     }
 
     [Fact]
@@ -425,7 +417,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
                 new RtEntityId(Rt(MqttConfiguration), governed.RtId), new RtCkId<CkAssociationRoleId>("Test/Related"))
         ]), governed.RtId);
 
-        AssertAnsweredLikeAMissingAssociationEnd(answer);
+        AssertNotFound(answer);
     }
 
     [Fact]
@@ -565,7 +557,8 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
     public async Task FunnelInsertUnderTheSiblingWithAGuardedRtId_PlusAnAssociationToThatEnd_IsRefused()
     {
         // Tyr (PR #411, medium 3): an end the same change set inserts used to be exempt. Inserting MqttConfiguration with
-        // the rtId of a stored Mandate and associating that end must not reach the Mandate.
+        // the rtId of a stored Mandate and associating that end must not reach the Mandate. (The graph validation takes
+        // such an end from the change set, so the stored-type step refuses it.)
         var governed = StoreAs(Mandate, (ToolPattern, "get_available_models"));
         var mqtt = StoreAs(MqttConfiguration);
         var insertedEnd = new RtEntityId(Rt(MqttConfiguration), governed.RtId);
@@ -577,7 +570,7 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
                     new RtCkId<CkAssociationRoleId>("Test/Related"))
             ]), governed.RtId);
 
-        AssertAnsweredLikeAMissingAssociationEnd(answer);
+        AssertNotFound(answer);
         AssertNotWritten(governed.RtId);
         Assert.Equal("get_available_models", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ToolPattern));
     }

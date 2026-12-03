@@ -243,9 +243,11 @@ maintenance pattern), asset-repo `OwnerSetDataPermissionTests` (GraphQL query, c
 association change, a filter write, a bulk-import or RT-import upsert) changes it only when the entity is stored as the
 named `ckTypeId` or a type derived from it - on every tenant, with or without data-policy rules. Otherwise nothing is
 written. An update, replace, delete or association change is answered exactly like a write of a missing entity
-(AB#7126); for an association end that is the graph validation's answer for a missing end (message 9,
-`EntityNotFound`, in a fresh operation result). A create or upsert cannot be: a missing rtId is created, so its refusal differs from the answer for a missing
-id (see the known limitations below).
+(AB#7126). For an association end that is the graph validation's answer for a missing end (message 9,
+`EntityNotFound`): for a caller session `GraphRuleEngine.GetEntitiesAsync` treats an end stored outside the named
+type's subtree (or without a stored type) as missing, so one code path answers both, with the same messages and count.
+A create or upsert cannot be answered like a missing rtId: a missing rtId is created, so its refusal differs (see the
+known limitations below).
 
 **Why.** A type derived directly from `System/Entity` is a collection root, and every type below it shares its
 collection (for example every configuration type of every model under `System/Configuration`: the `System.Ai`
@@ -260,7 +262,7 @@ lies in the named type's subtree, so `writeAccess` and the default writer rule j
 
 | Path | Check |
 |---|---|
-| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation; both ends of every association change, also an end the same change set inserts |
+| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation; both ends of every association change, also an end the same change set inserts. Before it, the graph validation answers an association end stored outside the named subtree like a missing end (caller sessions) |
 | Filter writes (engine-mongodb `Mutation`) | the match filter carries the `ckTypeId` pre-filter of the named type's subtree, like every read; a sibling or untyped record never matches. This part ships in engine-mongodb (PR 304, same release as this engine package); an engine package without it leaves filter writes open |
 | `BulkInsertRtEntitiesAsync` (upsert), `BulkRtAssociationsAsync` | `StoredTypeTargets` before the batch, non-system sessions |
 | RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction) |
@@ -320,7 +322,7 @@ replace, both association ends, an end inserted in the same change set, default 
 an unknown named type (rule validation in the funnel, the step on the bulk path), an untyped record, an untyped bulk
 entity and a concrete type without a root, bulk import,
 controls, the refusal counter), `HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests`
-(YAML, JSON, association target, untyped entity or edge target), `CkV2CompileTests` (no tightening of inherited access),
+(YAML, JSON, association target, untyped entity or edge target), `CkV2CompileTests` (no tightening of inherited access), `GraphRuleEngineTests` (a caller end stored as another type answered like a missing end),
 engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes, raw reads of archived
 records, and a sibling-stored association end answered exactly like a missing one, on MongoDB with the real graph
 validation).

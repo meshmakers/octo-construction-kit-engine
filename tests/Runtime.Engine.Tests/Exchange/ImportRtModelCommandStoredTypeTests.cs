@@ -136,6 +136,14 @@ public class ImportRtModelCommandStoredTypeTests : IDisposable
         new(NullLogger<ImportRtModelCommand>.Instance, _cache, _yaml, _json, A.Fake<IRtImportAuditTrail>(),
             new RtImportOptions(), _resolver, A.Fake<IAuditEventSink>());
 
+    private RtEntity StoreAs(string ckType)
+    {
+        var entity = new RtEntity(Rt(ckType), OctoObjectId.GenerateNewId());
+        entity.SetAttributeRawValue("Name", "stored");
+        _stored[entity.RtId] = entity;
+        return entity;
+    }
+
     private RtEntity StoreGuarded()
     {
         var entity = new RtEntity(Rt(GuardedType), OctoObjectId.GenerateNewId());
@@ -314,7 +322,9 @@ public class ImportRtModelCommandStoredTypeTests : IDisposable
                 [], new Dictionary<string, IReadOnlyList<string>> { ["Test"] = ["TestWriter"] }));
         }
 
-        var guarded = StoreGuarded();
+        // The stored rtId is stored as another type than the named one (the oracle case): Open for the Guarded row,
+        // Guarded for the Open row.
+        var storedAsAnotherType = namedType == GuardedType ? StoreAs(OpenType) : StoreGuarded();
 
         async Task<string> AnswerAsync(OctoObjectId rtId)
         {
@@ -325,7 +335,7 @@ public class ImportRtModelCommandStoredTypeTests : IDisposable
             return $"{exception.GetType().Name}: {exception.Message.Replace(rtId.ToString(), "<rtId>")}";
         }
 
-        var stored = await AnswerAsync(guarded.RtId);
+        var stored = await AnswerAsync(storedAsAnotherType.RtId);
         var missing = await AnswerAsync(OctoObjectId.GenerateNewId());
 
         Assert.StartsWith(nameof(ExchangeException), stored);

@@ -139,7 +139,8 @@ AB#10108 completes the import path:
   decided first; the check runs before anything of the bulk is written or deleted. An edge whose origin is not part of
   the bulk is refused when the caller may not write that origin: Denied type, a record stored as another type, or under
   an owned-only grant a record of another owner or no stored record at all (4973). An edge target stored as a type
-  outside the named target type's subtree is refused earlier by the stored-type step, answered like a missing entity.
+  outside the named target type's subtree is dropped like an edge to a missing target (AB#10499, see "Stored-type
+  invariant"); the rest of the file is imported.
 - **Stored derived type.** Since AB#10489 an import under a base type of a stored derived record is refused by the
   stored-type step (an upsert must name exactly the stored type), answered like a missing entity, before the data-policy
   check. The data-policy check still judges by the stricter of the imported type's and the stored type's access
@@ -334,6 +335,10 @@ the named type's input, creates and upserts of the imports name the exact type).
   `Json_ACallerTheTypeOnlyChecksRefuse_GetsTheSameAnswerForAStoredAndAMissingRtId`). An RT-import edge target is no
   oracle any more (above).
 - System sessions (pipelines on system sessions, blueprint seeds, migrations) are not judged.
+- **Exception details in Development.** A refused write and a write of a missing rtId carry the same message and codes,
+  but not the same stack trace: a host that exposes exception details (asset-repo GraphQL `extensions.details`, on in
+  the Development environment or with `GraphQl:ExposeExceptionDetails=true`) shows where the refusal was raised. Keep
+  details off on shared environments (the default outside Development).
 
 **Tests.** `StoredTypeWriteInvariantTests` (the five governance rewrites of the repro, the MCP update and delete paths,
 replace, a replace named as a concrete base of a stored derived type, a bulk-mode insert with a guarded rtId, both

@@ -618,6 +618,43 @@ public class StoredTypeWriteInvariantTests : HiddenOrMissingWriteFixture
             measurements);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EntityChangePlusAssociationOnTheSameEndNamedAsTheSibling_IsAnsweredExactlyLikeAMissingEntity(
+        bool delete)
+    {
+        // Kassandra (PR #411): one change set updates (or deletes) X under the sibling name and changes an association
+        // with X as an end - a GraphQL update with association input does this. The answer for a sibling-stored X must
+        // equal the answer for a missing X, and nothing is written. (This harness stubs the graph validation; the real
+        // association-end path is covered by GraphRuleEngineTests and the engine-mongodb integration test.)
+        var governed = StoreAs(Mandate, (ToolPattern, "get_available_models"));
+        var mqtt = StoreAs(MqttConfiguration);
+        var repository = NoPolicyRepository();
+
+        Task ChangeAsync(OctoObjectId rtId)
+        {
+            var end = new RtEntityId(Rt(MqttConfiguration), rtId);
+            IEntityUpdateInfo<RtEntity> change = delete
+                ? EntityUpdateInfo<RtEntity>.CreateDelete(end)
+                : Update(MqttConfiguration, rtId, ToolPattern, "get_*");
+            return ApplyAsync(repository, ClientSession(), [change],
+            [
+                AssociationUpdateInfo.CreateInsert(new RtEntityId(Rt(MqttConfiguration), mqtt.RtId), end,
+                    new RtCkId<CkAssociationRoleId>("Test/Related"))
+            ]);
+        }
+
+        var missingRtId = OctoObjectId.GenerateNewId();
+        var missingAnswer = await AnswerOfAsync(() => ChangeAsync(missingRtId), missingRtId);
+        var siblingAnswer = await AnswerOfAsync(() => ChangeAsync(governed.RtId), governed.RtId);
+
+        AssertNotFound(siblingAnswer);
+        Assert.Equal(missingAnswer, siblingAnswer);
+        AssertNotWritten(governed.RtId);
+        Assert.Equal("get_available_models", StoredEntities[governed.RtId].GetAttributeValueOrDefault(ToolPattern));
+    }
+
     [Fact]
     public async Task AConcreteTypeWithoutAResolvableRoot_IsReadAndJudged()
     {

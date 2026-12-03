@@ -153,6 +153,34 @@ public class ImportRtModelCommandStateResetTests
     }
 
     [Fact]
+    public async Task SecondImportOnSameInstance_WithSamePayload_UpsertsEveryEntityAgainWithoutError()
+    {
+        var harness = new Harness();
+        var payload = Enumerable.Range(0, 20).Select(_ => Dto(OctoObjectId.GenerateNewId(), true)).ToArray();
+        var payloadRtIds = payload.Select(dto => dto.RtId).ToHashSet();
+        var writtenEntities = new List<(OctoObjectId RtId, BulkInsertStrategies Strategy)>();
+        A.CallTo(() => harness.Repository.BulkInsertRtEntitiesAsync(harness.Session, A<IEnumerable<RtEntity>>._,
+                A<BulkOperationOptions>._))
+            .Invokes((IOctoSession _, IEnumerable<RtEntity> entities, BulkOperationOptions options) =>
+            {
+                lock (writtenEntities)
+                {
+                    writtenEntities.AddRange(entities.Select(entity => (entity.RtId, options.InsertStrategy)));
+                }
+            });
+
+        await harness.ImportAsync(payload);
+        var writtenByFirstImport = writtenEntities.Count;
+        await harness.ImportAsync(payload);
+
+        var writtenBySecondImport = writtenEntities.Skip(writtenByFirstImport).ToList();
+        Assert.Equal(payloadRtIds, writtenBySecondImport.Select(written => written.RtId).ToHashSet());
+        Assert.Equal(payload.Length, writtenBySecondImport.Count);
+        Assert.All(writtenBySecondImport, written => Assert.Equal(BulkInsertStrategies.Upsert, written.Strategy));
+        Assert.DoesNotContain(harness.Logger.Lines, logLine => logLine.Level >= LogLevel.Error);
+    }
+
+    [Fact]
     public async Task MandatoryViolationOfFirstImport_DoesNotAppearInSecondImport()
     {
         var h = new Harness();

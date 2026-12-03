@@ -365,8 +365,9 @@ Sources: `RtDefaultWritePolicy`, `RtDefaultWriteOptions` (Runtime.Contracts/Data
   role (`System.Ai/AgentHosts`, `System.Ai/DecisionRegister`, `System.Ai/SessionRegistry` and the other channels). The
   type write restriction runs first and keeps refusing what its blocks do not admit; a caller it admits only by its
   principal kind needs a writer role as well.
-- Types an enforced data policy targets: the data-permission write guard decides (its grants, owned-only rules and
-  visibility), also for roles outside the writer set.
+- Types an enforced data policy targets: the default writer rule skips them on every path. The data-permission write
+  guard decides on the write funnel (its grants, owned-only rules and visibility, also for roles outside the writer set);
+  on filter writes and bulk imports it does not run, as before this change.
 - System sessions (pipelines, blueprint seeds and installs, migrations, the system path of the RT import): never judged.
 - Reads: not affected.
 
@@ -388,8 +389,9 @@ the rule runs in AuditOnly, never Off.
 **AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
 occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
 `SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
-`bulk import`, `rt import`) and `WriteChannel`; never a token. Every violation is also written as one warning to the
-service log, whether or not an audit sink is registered ("Default writer rule (AuditOnly, not blocked): subject '…'
+`bulk import`, `rt import`) and `WriteChannel`; never a token. Every violation is also written as a warning to the
+service log - one line per type and operation of each write call (a batch of 50 creates of one type is one line) -
+whether or not an audit sink is registered ("Default writer rule (AuditOnly, not blocked): subject '…'
 (…, roles: …) performed '…' on '…' in tenant '…' through the … (channel …) without a role of […]"). The audit event lands
 only in the tenant's event repository and is lost where the tenant cannot store it (no `System.Notification/Event`
 type); the log line reaches the cluster's log store either way. This log is the survey of the principals that need a
@@ -403,7 +405,10 @@ so only the roles [..] may write it; the caller (principal '<kind>') holds [..]`
 
 Parameters: `operation`, `rtId`, `ckTypeId`, `writerRoles`, `principalKind`, `roles`. The rule runs on the same paths
 as the type write restriction (write funnel, filter writes, bulk import, user path of the RT import), right after it and
-before the data-permission guard; it judges types only, so it reveals nothing about existence. A refusal rejects the
+before the data-permission guard; it judges types only, so it reveals nothing about existence. An association change
+is judged at **both** ends, like the type write restriction: the caller needs a writer role for the type of the origin
+and for the type of the target (a `DashboardManagement`-only user cannot link a System.UI entity to an entity of another
+model's ungoverned type). A refusal rejects the
 whole change set; the RT import fails the whole file before the first write (`ExchangeException`, message 178), and
 unknown caller roles count as none.
 

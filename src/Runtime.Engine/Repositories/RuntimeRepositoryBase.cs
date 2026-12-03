@@ -10,6 +10,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -585,9 +586,9 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
 
     /// <summary>
     ///     The single write funnel with data-permission enforcement (AB#4973) and the type write restriction
-    ///     (<c>writeAccess</c>, AB#8574): system sessions and
-    ///     tenants without policies pass through untouched (dormant guarantee); denied changes reject
-    ///     the whole set atomically with a <see cref="RuntimeRepositoryException" />.
+    ///     (<c>writeAccess</c>, AB#8574): system sessions pass through untouched; the data-permission guard is dormant
+    ///     on tenants without policies; the stored-type step (AB#10489) holds for every non-system caller; denied
+    ///     changes reject the whole set atomically with a <see cref="RuntimeRepositoryException" />.
     ///     <paramref name="addressedCkTypeIdOfDelete" /> is the type a delete by id was addressed with; a record the
     ///     caller may not see is then refused under that type, as a missing record of it is.
     /// </summary>
@@ -616,6 +617,7 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         }
 
         var mutationOptions = options;
+        var rawStoredEntities = new Dictionary<RtEntityId, RtEntity?>();
         if (!securityContext.IsSystem && _dataPermissionResolver != null)
         {
             var policyTable = await _dataPermissionResolver.GetPolicyTableAsync(this).ConfigureAwait(false);
@@ -623,7 +625,6 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             {
                 var guardResult = new OperationResult();
                 var notVisible = new List<DataPermissionWriteGuard.NotVisibleChange>();
-                var rawStoredEntities = new Dictionary<RtEntityId, RtEntity?>();
                 await DataPermissionWriteGuard.CheckAsync(this, cacheService, _auditEventSink, session,
                         securityContext, policyTable, entityUpdateInfoList, associationUpdateInfoList,
                         guardResult, notVisible, rawStoredEntities)
@@ -638,14 +639,21 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
                 }
 
                 RuntimeRepositoryException.ThrowIfOperationResultError(guardResult);
-
-                mutationOptions = options with
-                {
-                    BeforeApplyAsync = () => ThrowIfATargetIsStoredAsAnotherTypeAsync(session, cacheService,
-                        entityUpdateInfoList, associationUpdateInfoList, rawStoredEntities, options.DeleteStrategy,
-                        addressedCkTypeIdOfDelete)
-                };
             }
+        }
+
+        if (!securityContext.IsSystem)
+        {
+            // AB#10489: every non-system write, with or without data-policy rules, changes an entity only when it is
+            // stored as the named type or a type derived from it (StoredTypeTargets). The check runs inside the
+            // mutation, after validation, so a record of another type is answered exactly like a missing one
+            // (AB#7126), and after the type-only checks above, so a refused caller learns nothing about existence.
+            mutationOptions = options with
+            {
+                BeforeApplyAsync = () => ThrowIfATargetIsStoredAsAnotherTypeAsync(session, cacheService,
+                    entityUpdateInfoList, associationUpdateInfoList, rawStoredEntities, options.DeleteStrategy,
+                    addressedCkTypeIdOfDelete)
+            };
         }
 
         // After the data-permission guard: an archive the caller may not see stays a missing entity (AB#7126), the
@@ -668,14 +676,21 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IReadOnlyDictionary<RtEntityId, RtEntity?> rawReadsOfTheGuard, DeleteStrategies deleteStrategy,
         RtCkId<CkTypeId>? addressedCkTypeIdOfDelete)
     {
-        var targetOfAnotherType = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
                 RepositoryDataSource, cacheService, entityUpdateInfoList, associationUpdateInfoList, rawReadsOfTheGuard)
             .ConfigureAwait(false);
-        if (targetOfAnotherType != null)
+        if (refusal == null)
         {
-            throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? targetOfAnotherType.CkTypeId,
-                targetOfAnotherType.RtId, targetOfAnotherType.Action, deleteStrategy);
+            return;
         }
+
+        // An association end the change set does not carry itself never gets here: for a caller, the graph validation
+        // (GraphRuleEngine.GetEntitiesAsync) already answers an end stored outside the named type's subtree like a
+        // missing end (message 9). What remains are entity changes and ends the same change set carries; a missing one
+        // of those is answered by the write path with this not-found exception.
+        StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.WriteFunnel, refusal.Reason);
+        throw CreateEntityNotFoundException(addressedCkTypeIdOfDelete ?? refusal.Target.CkTypeId,
+            refusal.Target.RtId, refusal.Target.Action, deleteStrategy);
     }
 
     /// <summary>
@@ -1285,6 +1300,11 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         var rtEntities = rtEntityList as IReadOnlyList<RtEntity> ?? rtEntityList.ToList();
         await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(rtEntities),
             DefaultWriteGuard.PathBulkImport).ConfigureAwait(false);
+        // AB#10489: an upsert replaces the record stored under the rtId, whatever its type; an entity without a type
+        // cannot be judged and refuses the batch (fail closed).
+        await ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(session, rtEntities
+            .Select(entity => new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId!, entity.RtId,
+                RtDataAction.Write)), exactType: true).ConfigureAwait(false);
 
         // The bulk import bypasses BulkRtMutation, so it meets the released-document lock here, for the whole import
         // batch before anything of it is written (design note D10): an entity that changes a released document refuses
@@ -1338,6 +1358,13 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IReadOnlyList<RtAssociation> associations = rtAssociations as IReadOnlyList<RtAssociation> ?? rtAssociations.ToList();
         await ThrowIfTypeWriteRestrictedAsync(session, TypeWriteAccessGuard.TargetsOf(associations),
             DefaultWriteGuard.PathBulkImport).ConfigureAwait(false);
+        await ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(session, associations.SelectMany(association => new[]
+        {
+            new DataPermissionWriteGuard.NotVisibleChange(association.OriginCkTypeId, association.OriginRtId,
+                RtDataAction.Write),
+            new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId, association.TargetRtId,
+                RtDataAction.Write)
+        })).ConfigureAwait(false);
         var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
         associations = await AuditReleasedDocumentRefusalsAsync(session,
             () => ReleasedDocumentLock.FilterAssociationImportAsync(session, RepositoryDataSource, cacheService,
@@ -1347,6 +1374,42 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             new EntityRuleEngineResult<RtEntity>(), associations, []).ConfigureAwait(false);
         return await RepositoryDataSource.RtAssociations.BulkImportAsync(session, associations, options)
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    ///     AB#10489: the bulk import paths bypass the write funnel, so a caller-scoped (non-system) session meets its
+    ///     stored-type step here: an entity or association end whose rtId is stored as a type outside the named type's
+    ///     subtree refuses the whole batch before anything is written, answered like a missing entity. The RT import
+    ///     runs them on a system session and checks the initiating caller itself (<c>ImportRtModelCommand</c>).
+    /// </summary>
+    private async Task ThrowIfABulkTargetIsStoredAsAnotherTypeAsync(IOctoSession session,
+        IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets, bool exactType = false)
+    {
+        if (session.GetSecurityContext().IsSystem)
+        {
+            return;
+        }
+
+        var targetList = targets.ToList();
+        // The declared type is not nullable, but a deserialized record can carry none (fail closed).
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        var untyped = targetList.FirstOrDefault(target => target.CkTypeId == null);
+        if (untyped != null)
+        {
+            throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.BulkImport);
+        }
+
+        var cacheService = await GetCkCacheServiceAsync().ConfigureAwait(false);
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(TenantId, cacheService,
+            targetList, async (addressedTypeGraph, _, rtIds) => StoredTypeTargets.ByRtId(await RepositoryDataSource
+                .GetRtCollection<RtEntity>(addressedTypeGraph).DocumentsAsync(session, rtIds).ConfigureAwait(false)),
+            exactType).ConfigureAwait(false);
+        if (refusal != null)
+        {
+            StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.BulkImport, refusal.Reason);
+            throw CreateEntityNotFoundException(refusal.Target.CkTypeId, refusal.Target.RtId,
+                refusal.Target.Action, DeleteStrategies.Archive);
+        }
     }
 
     /// <summary>

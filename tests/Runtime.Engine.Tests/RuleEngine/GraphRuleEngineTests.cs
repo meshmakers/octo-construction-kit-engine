@@ -244,6 +244,48 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         Assert.Equal(9, operationResult.Messages[0].MessageNumber);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidateAsync_CallerEndStoredAsAnotherType_IsAnsweredExactlyLikeAMissingEnd(bool systemSession)
+    {
+        // AB#10489: the end is read raw by id within the collection, so a record of a sibling type is found. For a caller
+        // it does not exist under the named type: the answer (messages and their count) is that of a missing end, so it
+        // tells nothing about the record's existence. A system session keeps judging the end as found.
+        async Task<string> AnswerAsync(bool storedAsTheSibling)
+        {
+            var (engine, systemFake, dataSource, operationResult, originFileResolver) = CreateTestObjects();
+            var callerSession = A.Fake<IOctoSecureSession>();
+            A.CallTo(() => callerSession.SecurityContext)
+                .Returns(RtSecurityContext.ForUser("caller-10489", [], RtPrincipalKind.Client));
+            var origin = CreateEntity(TestCkIds.RtCkCountryTypeId);
+            var probed = CreateEntity(TestCkIds.RtCkCountryTypeId); // stored as Country, named as Continent
+            SetupEntityRetrievalWithMissing(dataSource, storedAsTheSibling ? [origin, probed] : [origin]);
+
+            await engine.ValidateAsync(systemSession ? systemFake : callerSession, dataSource, [],
+                [
+                    AssociationUpdateInfo.CreateInsert(origin.ToRtEntityId(),
+                        new RtEntityId(TestCkIds.RtCkContinentTypeId, probed.RtId), SystemCkIds.RtCkParentChildRoleId)
+                ],
+                originFileResolver, operationResult);
+            return string.Join("|", operationResult.Messages.Select(m =>
+                $"{m.MessageNumber}:{m.MessageText.Replace(probed.RtId.ToString(), "<rtId>")}"));
+        }
+
+        var siblingAnswer = await AnswerAsync(storedAsTheSibling: true);
+        var missingAnswer = await AnswerAsync(storedAsTheSibling: false);
+
+        Assert.StartsWith("9:", missingAnswer);
+        if (systemSession)
+        {
+            Assert.DoesNotContain("9:", siblingAnswer);
+        }
+        else
+        {
+            Assert.Equal(missingAnswer, siblingAnswer);
+        }
+    }
+
     [Fact]
     public async Task ValidateAsync_ViolateOneMultiplicity_AddsError()
     {

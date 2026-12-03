@@ -76,6 +76,17 @@ public class RuntimeRepositoryException : PersistenceException
             $"Operation failed because ID '{rtId}' is not existing for type '{ckTypeId.SemanticVersionedFullName}'.");
     }
 
+    /// <summary>
+    ///     AB#10489: a non-system write names an entity or an association end by rtId without a CK type. The stored-type
+    ///     step cannot judge such a target, so the write is refused (fail closed) before anything is written.
+    /// </summary>
+    internal static Exception WriteTargetWithoutCkTypeId(OctoObjectId rtId)
+    {
+        return new RuntimeRepositoryException(
+            $"Operation refused because the write target '{rtId}' names no CK type. A write without a CK type " +
+            "cannot be checked against the type the entity is stored as.");
+    }
+
     internal static Exception FieldFilterDidNotReturnResult(Type type, FieldFilterCriteria fieldFilterCriteria)
     {
         return new RuntimeRepositoryException(

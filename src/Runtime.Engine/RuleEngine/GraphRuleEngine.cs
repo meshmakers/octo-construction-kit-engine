@@ -8,6 +8,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
 using Meshmakers.Octo.Runtime.Engine.Messages;
+using Meshmakers.Octo.Runtime.Engine.Security;
 
 namespace Meshmakers.Octo.Runtime.Engine.RuleEngine;
 
@@ -580,9 +581,16 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 .ConfigureAwait(false);
 
             var d = rtEntities.ToDictionary(x => x.RtId, x => x);
+            // AB#10489: the read is raw by id within the collection, so it also finds a record of a sibling type (or
+            // one without a stored type). For a caller, such an end does not exist under the named type: it gets the
+            // missing-end answer from this one code path, so the answer tells nothing about its existence.
+            var acceptedTypeNames = session.GetSecurityContext().IsSystem
+                ? null
+                : StoredTypeMatch.AcceptedStoredTypeNames(ckTypeGraph);
             foreach (var rtEntity in rtEntityIdGrouping)
             {
-                if (!d.TryGetValue(rtEntity.RtId, out var rtEntityValue))
+                if (!d.TryGetValue(rtEntity.RtId, out var rtEntityValue) || (acceptedTypeNames != null &&
+                        !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(rtEntityValue, acceptedTypeNames)))
                 {
                     operationResult.AddMessage(MessageCodes.EntityNotFound(
                         originFileResolver.Resolve(repositoryDataSource.TenantId),

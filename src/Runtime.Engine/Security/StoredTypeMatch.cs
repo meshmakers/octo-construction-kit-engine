@@ -22,6 +22,13 @@ internal static class StoredTypeMatch
         storedEntity.CkTypeId == null || acceptedTypeNames.Contains(storedEntity.CkTypeId.SemanticVersionedFullName);
 
     /// <summary>
+    ///     The write invariant's form of <see cref="IsStoredAsAcceptedType" /> (AB#10489): a record without a stored
+    ///     type cannot be judged and does not match (fail closed).
+    /// </summary>
+    internal static bool IsStoredStrictlyAsAcceptedType(RtEntity storedEntity, HashSet<string> acceptedTypeNames) =>
+        storedEntity.CkTypeId != null && acceptedTypeNames.Contains(storedEntity.CkTypeId.SemanticVersionedFullName);
+
+    /// <summary>
     ///     True when the collection of the addressed type can hold a concrete type outside the addressed type's
     ///     subtree, so a raw read by id may return a record of another type. A collection root that cannot be resolved
     ///     counts as shared (fail closed).

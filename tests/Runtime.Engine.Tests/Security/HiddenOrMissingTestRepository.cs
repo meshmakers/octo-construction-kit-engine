@@ -52,13 +52,15 @@ internal sealed class HiddenOrMissingTestRepository : RuntimeRepositoryBase
 
     internal static HiddenOrMissingTestRepository Create(SecretTestModel model,
         IDataSourceCollection<OctoObjectId, RtEntity> collection, RtDataPolicyTable policyTable,
-        bool answersWithTheBaseNotFoundMessage = false)
+        bool answersWithTheBaseNotFoundMessage = false, RtDefaultWritePolicy? defaultWritePolicy = null)
     {
         var dataSource = A.Fake<IRepositoryDataSource>();
         A.CallTo(() => dataSource.TenantId).Returns(SecretTestModel.TenantId);
         A.CallTo(() => dataSource.GetRtCollection<RtEntity>(A<CkTypeGraph>._)).Returns(collection);
         var dataPermissionResolver = A.Fake<IDataPermissionResolver>();
         A.CallTo(() => dataPermissionResolver.GetPolicyTableAsync(A<IRuntimeRepository>._)).Returns(policyTable);
+        A.CallTo(() => dataPermissionResolver.DefaultWritePolicy)
+            .Returns(defaultWritePolicy ?? RtDefaultWritePolicy.Off);
         return new HiddenOrMissingTestRepository(model, dataSource, dataPermissionResolver,
             answersWithTheBaseNotFoundMessage);
     }

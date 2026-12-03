@@ -16,6 +16,8 @@ using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
+using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
 using Microsoft.Extensions.Logging;
@@ -272,6 +274,8 @@ internal class ImportRtModelCommand(
                     PreflightTypeWriteAccess(runtimeRepository.TenantId, caller, rtModelRootDto.Entities);
                     await PreflightDefaultWritersAsync(runtimeRepository, caller,
                         TypeWriteAccessGuard.TargetsOf(rtModelRootDto.Entities)).ConfigureAwait(false);
+                    await PreflightStoredTypesAsync(session, runtimeRepository, caller,
+                        StoredTypeTargetsOf(rtModelRootDto.Entities)).ConfigureAwait(false);
                     await PreflightGenericCreateAsync(session, runtimeRepository, caller,
                         rtModelRootDto.Entities.Select(e => (e.CkTypeId, e.RtId))).ConfigureAwait(false);
                     await PreflightBlueprintLockAsync(session, runtimeRepository, importStrategy,
@@ -339,6 +343,10 @@ internal class ImportRtModelCommand(
                     await foreach (var bulk in rtDeserializeStream.ReadBulksAsync(cancellationToken ?? CancellationToken.None)
                                        .ConfigureAwait(false))
                     {
+                        // AB#10489: judged per bulk, before it is written. The import runs in one transaction, so a
+                        // refused bulk leaves nothing of the file written, and the file is read only once.
+                        await PreflightStoredTypesAsync(session, runtimeRepository, caller, StoredTypeTargetsOf(bulk))
+                            .ConfigureAwait(false);
                         await ImportEntityAsync(session, bulk, runtimeRepository, importStrategy).ConfigureAwait(false);
                     }
                 }
@@ -444,6 +452,93 @@ internal class ImportRtModelCommand(
         }
 
         ThrowIfIdentityOwnedWritesRefused(tenantId, caller, RtIdentityOwnedWriteCheck.Find(cacheService, tenantId, entities));
+    }
+
+    /// <summary>
+    /// AB#10489: what an import writes by rtId - each entity (insert or upsert; judged as exactly its named type) and the
+    /// target of each of its association edges (judged with its subtree; the origin is the entity itself). An entity or
+    /// edge target without a CK type is kept with a <c>null</c> type: <see cref="PreflightStoredTypesAsync" /> refuses it
+    /// on the caller path (fail closed).
+    /// </summary>
+    private static (IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> Entities,
+        IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> AssociationTargets) StoredTypeTargetsOf(
+            IEnumerable<RtEntityTcDto> entities)
+    {
+        var entityTargets = new List<DataPermissionWriteGuard.NotVisibleChange>();
+        var associationTargets = new List<DataPermissionWriteGuard.NotVisibleChange>();
+        foreach (var entity in entities)
+        {
+            entityTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(entity.CkTypeId, entity.RtId,
+                RtDataAction.Write));
+            foreach (var association in entity.Associations ?? [])
+            {
+                associationTargets.Add(new DataPermissionWriteGuard.NotVisibleChange(association.TargetCkTypeId,
+                    association.TargetRtId, RtDataAction.Write));
+            }
+        }
+
+        return (entityTargets, associationTargets);
+    }
+
+    /// <summary>
+    /// AB#10489: a user-initiated import (caller path only) cannot replace an entity, or attach an association edge to
+    /// one, whose rtId is stored as a type outside the named type's subtree (a sibling type sharing the collection, a
+    /// record without a stored type, or a named type the CK cache does not know): the import writes by id, so naming
+    /// an unguarded sibling would otherwise overwrite a guarded entity past <c>writeAccess</c> and the default writer
+    /// rule. Runs over the whole YAML file before the first write, and over each bulk of a JSON file before that bulk is
+    /// written (the import is one transaction); fails the import answered like a missing entity. An entity or edge target
+    /// without a CK type cannot be judged and fails the import with its own message (fail closed). Every refusal is
+    /// counted (<see cref="StoredTypeWriteRefusals" />). The system path (no caller: blueprint seed,
+    /// <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
+    /// </summary>
+    private async Task PreflightStoredTypesAsync(IOctoSession session, IRuntimeRepository runtimeRepository,
+        RtImportCallerContext? caller,
+        (IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> Entities,
+            IReadOnlyList<DataPermissionWriteGuard.NotVisibleChange> AssociationTargets) targets)
+    {
+        if (caller == null)
+        {
+            return;
+        }
+
+        // The declared type is not nullable, but a deserialized entity or edge can carry none (fail closed).
+        // ReSharper disable once ConditionIsAlwaysTrueOrFalseAccordingToNullableAPIContract
+        var untyped = targets.Entities.Concat(targets.AssociationTargets).FirstOrDefault(t => t.CkTypeId == null);
+        if (untyped != null)
+        {
+            logger.LogWarning(
+                "Import into '{TenantId}' rejected: an entity or association target of the file names no CK type (subject '{SubjectId}')",
+                runtimeRepository.TenantId, caller.SubjectId);
+            throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.RtImport);
+        }
+
+        // A YAML file is read in one piece, so its ids are read in chunks, as the data-policy check does.
+        StoredTypeTargets.StoredRecordReader read = async (_, addressedTypeId, rtIds) =>
+        {
+            var records = new List<RtEntity>();
+            foreach (var chunk in rtIds.Chunk(ImportDataPolicyEnforcer.StoredReadChunkSize))
+            {
+                records.AddRange(await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, addressedTypeId, chunk)
+                    .ConfigureAwait(false));
+            }
+
+            return StoredTypeTargets.ByRtId(records);
+        };
+        var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                          cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
+                      await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
+                          cacheService, targets.AssociationTargets, read).ConfigureAwait(false);
+        if (refusal == null)
+        {
+            return;
+        }
+
+        StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.RtImport, refusal.Reason);
+
+        logger.LogWarning(
+            "Import into '{TenantId}' rejected: an rtId of the file is stored as a type outside the named type (subject '{SubjectId}')",
+            runtimeRepository.TenantId, caller.SubjectId);
+        throw RuntimeRepositoryException.EntityNotFound(refusal.Target.CkTypeId, refusal.Target.RtId);
     }
 
     /// <summary>

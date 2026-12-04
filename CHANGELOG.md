@@ -37,6 +37,17 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   cover the default writer rule through a concrete base whose derived type has another writer set, and the bounded
   upsert oracle of the JSON import. Details: `docs/data-permissions.md`, "Stored-type invariant".
 
+- **Security: stored client and API resource secret values are withheld from every generic read path (AB#10520).**
+  New `WithheldAttributeValues` (ConstructionKit.Contracts) lists `System.Identity/Value`, the member `Value` of the
+  identity records `Secret` (`Client.Secrets[].Value`, `ApiResource.Secrets[].Value`: unsalted SHA-256 hashes) and
+  `UserToken`. `CkTypeAttributeGraph.IsReadableOutsideMethod` and the new `IsExposedInOutput` are `false` for it, so the
+  consumers that ask the graph treat it like a Hidden attribute when they read: the default query columns, the RT
+  export (`RtEntityToTcDtoConverter`), the archive column guard (`ArchiveHiddenColumnGuard`), the SDK DTO mapper, the
+  mesh adapter and, with their own changes, the asset repository GraphQL and the MCP server. Writes are unchanged: the
+  declared `Access` stays ReadWrite, seeds, imports and the identity CK methods still store the value, and the identity
+  service reads it through its system stores to authenticate clients. No CK model change; temporary until the next
+  System.Identity major makes the assignments `access: Hidden`. Callers that use the static
+  `AttributeAccess.IsReadableOutsideMethod(access)` do not see the list: ask the graph instead.
 - **Security: a write never reaches an entity stored as another type (AB#10489).** Types share the collection of
   their collection root (every configuration type under `System/Configuration`), and the persistence writes by id, so a
   non-system caller on a tenant without data-policy rules could name an unguarded sibling type (e.g.

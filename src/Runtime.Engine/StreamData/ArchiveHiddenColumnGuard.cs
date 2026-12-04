@@ -11,7 +11,8 @@ namespace Meshmakers.Octo.Runtime.Engine.StreamData;
 
 /// <summary>
 ///     CK v2 (F1.2-S2, review M12 / G3 E-M2): stream-data storage and queries (CrateDB) do not enforce attribute
-///     access, so no archive column may reach a Hidden attribute. A path reaches Hidden when one of its segments is
+///     access, so no archive column may reach a Hidden attribute (AB#10520: or a withheld value,
+///     <see cref="WithheldAttributeValues" />, which is not readable outside a method either). A path reaches Hidden when one of its segments is
 ///     Hidden, or when it ends at a record (or record array) whose record — transitively — contains a Hidden
 ///     sub-attribute (a whole-record column would store it). Segments match case-insensitively; <c>[*]</c>
 ///     projections are ignored. Used on activation, retry, re-provisioning and re-validation
@@ -45,7 +46,8 @@ public static class ArchiveHiddenColumnGuard
                 return null;
             }
 
-            if (attribute.Access == CkAttributeAccessDto.Hidden)
+            // AB#10520: a withheld value (WithheldAttributeValues) counts like Hidden: it is not readable outside a method.
+            if (!attribute.IsReadableOutsideMethod)
             {
                 return attribute.AttributeName;
             }
@@ -143,7 +145,7 @@ public static class ArchiveHiddenColumnGuard
         foreach (var sub in record.AllAttributes.Values)
         {
             var name = $"{prefix}.{sub.AttributeName}";
-            if (sub.Access == CkAttributeAccessDto.Hidden)
+            if (!sub.IsReadableOutsideMethod)
             {
                 return name;
             }

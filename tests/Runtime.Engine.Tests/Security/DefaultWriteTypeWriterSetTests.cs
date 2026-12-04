@@ -338,6 +338,57 @@ public class DefaultWriteTypeWriterSetTests
         Assert.Equal(RtDefaultWriteMode.Enforce, violation.Mode);
     }
 
+    // Odin after the full review: an undefined mode (a numeric value an environment variable binds) is taken as Enforce,
+    // never as Off, and the resolver warns once naming the settings, never their values.
+    [Fact]
+    public void UndefinedModes_FailClosed_AndAreWarnedByName()
+    {
+        var options = new RtDefaultWriteOptions
+        {
+            TypeRolesMode = (RtDefaultWriteMode)3,
+            TypeRolesModeByType = new Dictionary<string, RtDefaultWriteMode>
+            {
+                ["System.Communication/DeploymentSite"] = (RtDefaultWriteMode)7
+            }
+        };
+        var policy = options.ToPolicy();
+
+        Assert.Equal(RtDefaultWriteMode.Enforce, policy.TypeRolesMode);
+        Assert.Equal(RtDefaultWriteMode.Enforce, policy.TypeRolesModeOf(("System.Communication", "DeploymentSite")));
+        Assert.Equal(new[] { "TypeRolesMode", "TypeRolesModeByType:System.Communication/DeploymentSite" },
+            policy.UndefinedModeSettings);
+        var violation = Assert.Single(Find(policy, Caller(DataModelManagement), Update(ApplicationType)));
+        Assert.Equal(RtDefaultWriteMode.Enforce, violation.Mode);
+
+        var logger = new WarningCapture();
+        var resolver = new DataPermissionResolver(logger, A.Fake<ICkCacheService>(),
+            Microsoft.Extensions.Options.Options.Create(options));
+
+        Assert.Equal(RtDefaultWriteMode.Enforce, resolver.DefaultWritePolicy.TypeRolesMode);
+        var warning = Assert.Single(logger.Warnings);
+        Assert.Contains("TypeRolesModeByType:System.Communication/DeploymentSite", warning);
+        Assert.DoesNotContain("7", warning.Replace("DataPermissions:DefaultWriters", ""));
+    }
+
+    private sealed class WarningCapture : Microsoft.Extensions.Logging.ILogger<DataPermissionResolver>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel,
+            Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
+        }
+    }
+
     // Review round 1, finding 2: a misspelt key must not silently remove the protections (a set map replaces the
     // defaults): the rule refuses to start with it.
     [Theory]

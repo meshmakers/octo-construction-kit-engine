@@ -29,7 +29,23 @@ internal class DataPermissionResolver(
 
     /// <inheritdoc />
     public RtDefaultWritePolicy DefaultWritePolicy { get; } =
-        defaultWriteOptions?.Value.ToPolicy() ?? RtDefaultWritePolicy.Default;
+        WarnUndefinedModes(defaultWriteOptions?.Value.ToPolicy() ?? RtDefaultWritePolicy.Default, logger);
+
+    /// <summary>
+    ///     A mode that is not Off, AuditOnly or Enforce was taken as Enforce (fail closed); one warning names the
+    ///     settings, never their values.
+    /// </summary>
+    private static RtDefaultWritePolicy WarnUndefinedModes(RtDefaultWritePolicy policy, ILogger logger)
+    {
+        if (policy.UndefinedModeSettings.Count > 0)
+        {
+            logger.LogWarning(
+                "Default writer rule: undefined mode in {SectionName} setting(s) {Settings}; taken as Enforce (fail closed)",
+                RtDefaultWriteOptions.SectionName, string.Join(", ", policy.UndefinedModeSettings));
+        }
+
+        return policy;
+    }
 
     private readonly ConcurrentDictionary<string, CacheEntry> _cache = new();
 

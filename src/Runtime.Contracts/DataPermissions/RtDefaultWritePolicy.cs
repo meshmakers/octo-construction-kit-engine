@@ -89,8 +89,9 @@ public sealed class RtDefaultWritePolicy
         RtDefaultWriteMode typeRolesMode = RtDefaultWriteMode.Off,
         IReadOnlyDictionary<string, RtDefaultWriteMode>? typeRolesModeByType = null)
     {
-        Mode = mode;
-        TypeRolesMode = typeRolesMode;
+        var undefined = new List<string>();
+        Mode = DefinedOrEnforce(mode, "Mode", undefined);
+        TypeRolesMode = DefinedOrEnforce(typeRolesMode, "TypeRolesMode", undefined);
         Roles = new HashSet<string>(roles.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),
             StringComparer.Ordinal);
         _rolesByModel = (rolesByModel ?? new Dictionary<string, IReadOnlyList<string>>())
@@ -108,10 +109,29 @@ public sealed class RtDefaultWritePolicy
         var modeByType = new Dictionary<(string, string), RtDefaultWriteMode>();
         foreach (var (key, value) in typeRolesModeByType ?? new Dictionary<string, RtDefaultWriteMode>())
         {
-            modeByType[ParseTypeKeyOrThrow(key, "TypeRolesModeByType")] = value;
+            modeByType[ParseTypeKeyOrThrow(key, "TypeRolesModeByType")] =
+                DefinedOrEnforce(value, $"TypeRolesModeByType:{key}", undefined);
         }
 
         _typeRolesModeByType = modeByType;
+        UndefinedModeSettings = undefined;
+    }
+
+    /// <summary>
+    ///     The settings (names only, no values) whose mode was not Off, AuditOnly or Enforce, e.g. a numeric value an
+    ///     environment variable bound; each was taken as Enforce (fail closed). The host logs them at start.
+    /// </summary>
+    public IReadOnlyList<string> UndefinedModeSettings { get; }
+
+    private static RtDefaultWriteMode DefinedOrEnforce(RtDefaultWriteMode mode, string setting, List<string> undefined)
+    {
+        if (Enum.IsDefined(mode))
+        {
+            return mode;
+        }
+
+        undefined.Add(setting);
+        return RtDefaultWriteMode.Enforce;
     }
 
     /// <summary>The mode.</summary>

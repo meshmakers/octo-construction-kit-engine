@@ -533,6 +533,9 @@ Rules:
   a derived, guarded type.
 - An entry still in AuditOnly does not admit on its own: a caller that holds a role of the replacement set but none of
   the broad set is refused while the broad rule is enforced; only an enforced entry replaces the broad set.
+- **Undefined modes fail closed**: a `Mode`, `TypeRolesMode` or `TypeRolesModeByType` value that is not `Off`,
+  `AuditOnly` or `Enforce` (e.g. a numeric value an environment variable binds) is taken as `Enforce`; the host logs one
+  warning at start naming the settings, never their values.
 - **Fail closed on configuration**: a `RolesByType` or `TypeRolesModeByType` key that is not `Model/Type` (or
   `Model_Type`) makes the rule refuse to start (`ArgumentException` naming the key), because a set map replaces the
   default entries and a dropped key would remove a protection silently. A key that parses but names no existing

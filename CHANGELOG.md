@@ -47,7 +47,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   declared `Access` stays ReadWrite, seeds, imports and the identity CK methods still store the value, and the identity
   service reads it through its system stores to authenticate clients. No CK model change; temporary until the next
   System.Identity major makes the assignments `access: Hidden`. Callers that use the static
-  `AttributeAccess.IsReadableOutsideMethod(access)` do not see the list: ask the graph instead.
+  `AttributeAccess.IsReadableOutsideMethod(access)` do not see the list: ask the graph instead. A consumer with a by-name
+  fallback (a set of hidden attribute names for unknown types or navigation paths) must not add the withheld names to it
+  (`Value` is a common name; report services needed this fix): match the pair `container.member` (`ClientSecrets.Value`)
+  as the asset repository, the MCP server and the report services do. `ArchiveHiddenColumnGuard` now strips every index
+  of a path segment (`[0]`, not only `[*]`).
 - **Security: a write never reaches an entity stored as another type (AB#10489).** Types share the collection of
   their collection root (every configuration type under `System/Configuration`), and the persistence writes by id, so a
   non-system caller on a tenant without data-policy rules could name an unguarded sibling type (e.g.

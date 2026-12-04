@@ -3,7 +3,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 namespace Meshmakers.Octo.ConstructionKit.Contracts;
 
 /// <summary>
-///     AB#10520 (option B of the plan on AB#10501): attributes whose stored value never leaves the platform through a
+///     Attributes whose stored value never leaves the platform through a
 ///     generic read path, although their CK assignment is not <c>access: Hidden</c>. Today this is the credential value of
 ///     the identity records: <c>System.Identity/Value</c>, the member <c>Value</c> of the records <c>Secret</c>
 ///     (<c>Client.Secrets[].Value</c>, <c>ApiResource.Secrets[].Value</c>: unsalted SHA-256 hashes of client and

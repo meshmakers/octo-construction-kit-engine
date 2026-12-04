@@ -175,7 +175,7 @@ public class CkTypeAttributeGraph
     ///     <see cref="Access" /> inline.
     /// </summary>
     /// <remarks>
-    ///     AB#10520: also <c>false</c> for an attribute of <see cref="WithheldAttributeValues" /> (the stored client and
+    ///     also <c>false</c> for an attribute of <see cref="WithheldAttributeValues" /> (the stored client and
     ///     API resource secret values), whose declared access is not Hidden. Writes are unaffected.
     /// </remarks>
     [JsonIgnore]
@@ -183,14 +183,14 @@ public class CkTypeAttributeGraph
 
     /// <summary>
     ///     True when the attribute appears in GraphQL output types: not <see cref="CkAttributeAccessDto.Hidden" /> and not
-    ///     withheld (<see cref="WithheldAttributeValues" />, AB#10520). Same answer as <see cref="IsReadableOutsideMethod" />,
+    ///     withheld (<see cref="WithheldAttributeValues" />). Same answer as <see cref="IsReadableOutsideMethod" />,
     ///     named for the question GraphQL asks.
     /// </summary>
     [JsonIgnore]
     public bool IsExposedInOutput => IsReadableOutsideMethod;
 
     /// <summary>
-    ///     AB#10520: true when the value is withheld from every generic read path although the declared access is not
+    ///     true when the value is withheld from every generic read path although the declared access is not
     ///     Hidden (<see cref="WithheldAttributeValues" />).
     /// </summary>
     [JsonIgnore]

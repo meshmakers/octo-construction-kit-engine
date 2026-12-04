@@ -11,7 +11,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.Tests.Access;
 
 /// <summary>
-///     AB#10520 (option B): the stored client and API resource secret values (<c>System.Identity/Value</c>, member of the
+///     The stored client and API resource secret values (<c>System.Identity/Value</c>, member of the
 ///     records <c>Secret</c> and <c>UserToken</c>) never leave the platform through a generic read path, although their
 ///     declared access is ReadWrite. Writes stay possible; other attributes, and attributes named <c>Value</c> in other
 ///     models, are untouched.
@@ -124,6 +124,8 @@ public class WithheldAttributeValuesTests
     [Theory]
     [InlineData("ClientSecrets.Value", "Value")]
     [InlineData("clientSecrets.value", "Value")]
+    [InlineData("ClientSecrets[0].Value", "Value")]
+    [InlineData("ClientSecrets[*].Value", "Value")]
     [InlineData("ClientSecrets", "ClientSecrets.Value")]
     [InlineData("ClientSecrets.Type", null)]
     [InlineData("ClientId", null)]

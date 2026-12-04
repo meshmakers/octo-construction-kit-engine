@@ -122,7 +122,12 @@ method cost no read, one batched read per flagged type).
 The rule lives in one place on the CK graph: `AttributeAccess.IsReadableOutsideMethod` (not `Hidden`) and
 `AttributeAccess.IsWritableOutsideMethod` (`ReadWrite`/`ReadOnly`), exposed as `CkTypeAttributeGraph.IsReadableOutsideMethod` /
 `IsWritableOutsideMethod`. Asset-repo `AccessQueryGuard`, the mesh adapter and the MCP service can call these instead of
-testing the enum inline.
+testing the enum inline. **The graph property is the rule, the static helper is not:** now
+`CkTypeAttributeGraph.IsReadableOutsideMethod` (and `IsExposedInOutput`) is also `false` for the withheld values of
+`WithheldAttributeValues` (`System.Identity/Value`: the stored client and API resource secret hashes, declared ReadWrite),
+which the static `AttributeAccess.IsReadableOutsideMethod(access)` does not know. Read paths must ask the graph. A consumer
+with a by-name fallback must not add the withheld names to its hidden-name set (`Value` is a common name): match the pair
+`container.member` instead, as the asset repository and the MCP server do.
 - **Export** (`RtEntityToTcDtoConverter`, the only export converter): a `Hidden` attribute is never emitted - type attributes and
   record members one by one (the loop is re-entered for records, same granularity as ownership). `MethodOnly` and `ReadOnly`
   stay exported (readable).

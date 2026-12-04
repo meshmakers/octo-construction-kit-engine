@@ -62,6 +62,20 @@ public class WithheldAttributeValuesTests
     }
 
     [Fact]
+    public void EveryListedAttributeId_IsWithheld_AndTheListDrivesTheCheck()
+    {
+        Assert.NotEmpty(WithheldAttributeValues.AttributeIds);
+        foreach (var id in WithheldAttributeValues.AttributeIds)
+        {
+            var slash = id.IndexOf('/');
+            var versioned = $"{id[..slash]}-3.10.0{id[slash..]}";
+            Assert.True(WithheldAttributeValues.IsWithheld(new CkId<CkAttributeId>(versioned)), id);
+        }
+
+        Assert.Equal(["System.Identity/Value"], WithheldAttributeValues.AttributeIds);
+    }
+
+    [Fact]
     public void NullAndEmpty_AreNotWithheld()
     {
         Assert.False(WithheldAttributeValues.IsWithheld((CkId<CkAttributeId>?)null));

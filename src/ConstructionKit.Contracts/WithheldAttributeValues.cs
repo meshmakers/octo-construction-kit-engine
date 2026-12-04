@@ -45,8 +45,16 @@ public static class WithheldAttributeValues
             return false;
         }
 
-        return string.Equals(ckAttributeId.ModelId.Name, IdentityModelName, StringComparison.Ordinal) &&
-               string.Equals(ckAttributeId.ElementId.Name, "Value", StringComparison.Ordinal);
+        var id = $"{ckAttributeId.ModelId.Name}/{ckAttributeId.ElementId.Name}";
+        foreach (var withheld in AttributeIds)
+        {
+            if (string.Equals(id, withheld, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

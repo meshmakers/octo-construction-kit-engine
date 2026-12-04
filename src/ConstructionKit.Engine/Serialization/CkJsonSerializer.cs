@@ -29,6 +29,8 @@ internal class CkJsonSerializer : ICkJsonSerializer
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true,
+            // AB#10363: LF on every platform, so a Windows-built catalog JSON is byte-identical to a Linux-built one.
+            NewLine = "\n",
             Converters =
             {
                 new OctoValidatingJsonConverterFactory { RequireFormatValidation = true, OutputFormat = OutputFormat.List }
@@ -39,6 +41,8 @@ internal class CkJsonSerializer : ICkJsonSerializer
             DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
             WriteIndented = true,
+            // AB#10363: LF on every platform, so a Windows-built catalog JSON is byte-identical to a Linux-built one.
+            NewLine = "\n",
             Converters =
             {
                 new OctoValidatingJsonConverterFactory

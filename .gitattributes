@@ -1,0 +1,20 @@
+# Line endings (AB#10363): every text file is stored and checked out with LF on every platform, so test sources,
+# sample data and the golden files under tests/**/sampleData are byte-identical on Windows, Linux and macOS, whatever
+# core.autocrlf says. The engine writes compiled CK output with LF as well (CkYamlSerializer, CkJsonSerializer).
+* text=auto eol=lf
+
+# Binary files: never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.xlsx binary
+*.docx binary
+*.zip binary
+*.gz binary
+*.snk binary
+*.dll binary
+*.exe binary
+*.nupkg binary

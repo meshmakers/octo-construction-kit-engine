@@ -59,6 +59,31 @@ public sealed class CkV1CompileOutputUnchangedTests : IDisposable
             Path.Combine(_fixture.CatalogDir, "ck-models", "v2", "s", "System", "2", "ck-system-2.5.0.json"));
     }
 
+    /// <summary>
+    ///     AB#10363: the compiler writes LF on every platform. Before the fix a compile on Windows wrote the compiled
+    ///     model YAML and the catalog JSON with CRLF (YamlDotNet and System.Text.Json default to
+    ///     <see cref="Environment.NewLine" />), so a Windows-built model differed from the Linux-built release.
+    /// </summary>
+    [Fact]
+    public async Task CompiledModelCacheAndCatalogFiles_ContainNoCarriageReturn_OnEveryPlatform()
+    {
+        await CompileAndPublishLikeOctoCkcAsync("system-2.5.0");
+        var result = await CompileAndPublishLikeOctoCkcAsync("dependent-1.0.0");
+
+        var files = new List<string> { result.CompiledModelFile, result.CompiledModelCacheFilePath! };
+        // The published catalog JSON of both models and every catalog index the publish wrote.
+        files.AddRange(Directory.EnumerateFiles(_fixture.CatalogDir, "*.json", SearchOption.AllDirectories));
+        Assert.Contains(files, f => f.EndsWith("ck-goldendependent-1.0.0.json", StringComparison.Ordinal));
+        Assert.Contains(files, f => f.EndsWith("catalog.json", StringComparison.Ordinal));
+
+        foreach (var file in files)
+        {
+            var bytes = await File.ReadAllBytesAsync(file, TestContext.Current.CancellationToken);
+            Assert.True(bytes.Length > 0, $"{file} is empty");
+            Assert.True(Array.IndexOf(bytes, (byte)'\r') < 0, $"{file} contains a CR byte");
+        }
+    }
+
     [Fact]
     public async Task ModelWithDependency_CompiledModelCacheAndCatalogJson_AreByteIdenticalToMain()
     {

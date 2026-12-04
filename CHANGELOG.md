@@ -17,8 +17,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   and after (the golden tests `CkV1CompileOutputUnchangedTests` prove it), no CK model change, no catalog format change.
   Nothing compares stored catalog or cache files by bytes or hash across runs (the publish equivalence compares
   re-serialised models in memory, the GitHub catalog state token hashes the remote index it reads twice in one
-  publish), so Windows-built local catalogs need no forced republish: their CRLF files are read as before and
-  rewritten with LF on the next publish. The repository gets a `.gitattributes` (`* text=auto eol=lf`, binary
+  publish), so Windows-built local catalogs need no forced republish: their CRLF files are read as before. A later
+  publish writes the new model file and the model-version index with LF; the root and library indexes are rewritten
+  only when a publish adds a new model or a new major version, and existing model files stay as they are. The repository gets a `.gitattributes` (`* text=auto eol=lf`, binary
   exceptions): test sources, sample data and golden files are LF in every checkout whatever `core.autocrlf` says, so
   `ConstructionKit.Compiler.Tests` is green on Windows. An existing Windows checkout keeps its CRLF files until they
   are checked out again (new lane worktrees are LF).

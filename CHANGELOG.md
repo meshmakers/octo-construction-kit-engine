@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: per-type replacement writer sets in the default writer rule (AB#10487).** `RtDefaultWritePolicy` takes
+  `RolesByType` (`DataPermissions:DefaultWriters:RolesByType:<Model/Type>`): a type listed there, and every type derived
+  from it, is written only by a role of that set, whatever the broad set, the model roles or a data-policy grant say;
+  an entry of a derived type can only narrow its base type's set. Default: `System.Communication` DeployableWorkload,
+  DeploymentSite, HelmRepositoryConfiguration and ServiceAccountConfiguration need `CommunicationManagement` or
+  `TenantManagement`, so a `DataModelManagement` or `Development` holder no longer writes workloads through ImportRt,
+  MCP or pipelines either (before: only the asset repository's GraphQL guard narrowed it). Staged with its own mode
+  `TypeRolesMode` (default `AuditOnly`: no write changes until a cluster sets `Enforce`), and per entry with
+  `TypeRolesModeByType:<Model/Type>` (a host arms one entry without the others). New message 179 and the
+  decision counter `octo.datapermissions.default_write.decisions` (labels `outcome`, `writer_set`, `operation`, `path`,
+  `principal_kind`). Details: `docs/data-permissions.md`, "Replacement writer sets per type".
+
 - **Compiled CK output is LF on every platform (AB#10363).** The compiled model YAML (`ck-*.yaml`, YamlDotNet
   `WithNewLine("\n")`), the catalog JSON (`ck-*-<version>.json`, `CkJsonSerializer`) and the index files of the local
   and GitHub CK model catalogs (`JsonSerializerOptions.NewLine = "\n"`) were written with `Environment.NewLine`, so a model

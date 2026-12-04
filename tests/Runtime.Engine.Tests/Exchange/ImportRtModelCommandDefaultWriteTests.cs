@@ -47,14 +47,18 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
 
     private sealed class Harness
     {
-        public Harness(RtDefaultWriteMode mode)
+        public Harness(RtDefaultWriteMode mode) : this(new RtDefaultWritePolicy(mode,
+            RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel))
+        {
+        }
+
+        public Harness(RtDefaultWritePolicy policy)
         {
             A.CallTo(() => Repository.TenantId).Returns(Tenant);
             A.CallTo(() => Repository.GetSessionAsync()).Returns(Task.FromResult(Session));
             A.CallTo(() => Resolver.GetPolicyTableAsync(A<IRuntimeRepository>._))
                 .Returns(Task.FromResult(PolicyTable()));
-            A.CallTo(() => Resolver.DefaultWritePolicy).Returns(new RtDefaultWritePolicy(mode,
-                RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel));
+            A.CallTo(() => Resolver.DefaultWritePolicy).Returns(policy);
             A.CallTo(() => CkCache.IsTenantLoaded(Tenant)).Returns(true);
             A.CallTo(() => CkCache.EnsureModelIdRanges(Tenant, A<IEnumerable<CkModelIdVersionRange>>._))
                 .Returns(new List<CkModelIdVersionRange>());
@@ -185,6 +189,38 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
 
         await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
             ImportStrategy.Upsert);
+
+        Assert.Single(h.Written);
+    }
+
+    private static RtDefaultWritePolicy TypeSetsEnforced() => new(RtDefaultWriteMode.Enforce,
+        RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
+        RtDefaultWritePolicy.DefaultRolesByType, RtDefaultWriteMode.Enforce);
+
+    // Replacement writer sets, abuse case 2: a DataModelManagement caller imports a workload through ImportRt.
+    [Fact]
+    public async Task TypeSetEnforce_DataModelManagementImportOfAnApplication_IsRefusedWith179_AndWritesNothing()
+    {
+        var h = new Harness(TypeSetsEnforced());
+        h.YamlReturns(Dto(NotificationType), Dto(ApplicationType));
+
+        var ex = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, Caller("DataModelManagement")));
+
+        Assert.Equal(179, ex.MessageNumber);
+        var message = Assert.Single(ex.Messages);
+        Assert.Equal(ApplicationType, message.Parameters["ckTypeId"]);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task TypeSetEnforce_CommunicationManagementImportOfAnApplication_Writes()
+    {
+        var h = new Harness(TypeSetsEnforced());
+        h.YamlReturns(Dto(ApplicationType));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, Caller("CommunicationManagement"));
 
         Assert.Single(h.Written);
     }

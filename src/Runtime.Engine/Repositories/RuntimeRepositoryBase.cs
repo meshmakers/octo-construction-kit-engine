@@ -1470,7 +1470,7 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IEnumerable<TypeWriteTarget> targets, string path)
     {
         var policy = _dataPermissionResolver?.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
-        if (securityContext.IsSystem || policy.Mode == RtDefaultWriteMode.Off)
+        if (securityContext.IsSystem || DefaultWriteGuard.IsOff(policy))
         {
             return;
         }
@@ -1480,8 +1480,8 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             : RtDataPolicyTable.Empty;
         var violations = DefaultWriteGuard.Find(cacheService, TenantId, securityContext, policyTable, policy, targets);
         var result = new OperationResult();
-        await DefaultWriteGuard.ReportAsync(violations, policy.Mode, TenantId, securityContext, path, _auditEventSink,
-            _logger, result).ConfigureAwait(false);
+        await DefaultWriteGuard.ReportAsync(violations, TenantId, securityContext, path, _auditEventSink, _logger,
+            result).ConfigureAwait(false);
         RuntimeRepositoryException.ThrowIfOperationResultError(result);
     }
 

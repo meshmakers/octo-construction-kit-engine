@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
@@ -14,8 +15,14 @@ namespace Meshmakers.Octo.Runtime.Engine.Security;
 /// <param name="Target">The write as the caller addressed it</param>
 /// <param name="CkTypeId">The type whose writer set the caller lacks (the target's type or one of its derived types)</param>
 /// <param name="WriterRoles">The writer set of that type</param>
+/// <param name="Mode">How the violation is treated: Enforce refuses it, AuditOnly reports it</param>
+/// <param name="ByTypeWriterSet">
+///     True when the violated set is a replacement writer set of the type (<see cref="RtDefaultWritePolicy.RolesByType" />,
+///     message 179); false for the broad writer set (message 178)
+/// </param>
 internal sealed record DefaultWriteViolation(TypeWriteTarget Target, RtCkId<CkTypeId> CkTypeId,
-    IReadOnlyList<string> WriterRoles);
+    IReadOnlyList<string> WriterRoles, RtDefaultWriteMode Mode = RtDefaultWriteMode.Enforce,
+    bool ByTypeWriterSet = false);
 
 /// <summary>
 ///     The default writer rule (<see cref="RtDefaultWritePolicy" />): a non-system caller writes an entity of a type that
@@ -27,9 +34,18 @@ internal sealed record DefaultWriteViolation(TypeWriteTarget Target, RtCkId<CkTy
 ///     first write; a refusal in Enforce rejects the whole change set.
 /// </summary>
 /// <remarks>
-///     What stays as it was: channel writes of <c>writeAccess</c> types (the type write restriction decides them alone),
-///     types an enforced data policy targets (the data-permission write guard decides),
-///     system sessions (never judged), and writes of types unknown to the CK cache (the write path reports them).
+///     <para>
+///         A type with a <b>replacement writer set</b> (<see cref="RtDefaultWritePolicy.RolesByType" />, by default the
+///         deploy-deciding System.Communication types) is written only by a caller that holds a role of every set along
+///         its base chain, whatever the broad writer set, the model roles or a data policy grant (an enforced data policy
+///         still decides on its own as well). The set is judged in <see cref="RtDefaultWritePolicy.TypeRolesMode" />; a
+///         caller that holds no role of the broad writer set either is judged by the stricter of the two modes.
+///     </para>
+///     <para>
+///         What stays as it was: channel writes of <c>writeAccess</c> types (the type write restriction decides them alone),
+///         types an enforced data policy targets and without a replacement set (the data-permission write guard decides),
+///         system sessions (never judged), and writes of types unknown to the CK cache (the write path reports them).
+///     </para>
 /// </remarks>
 internal static class DefaultWriteGuard
 {
@@ -38,38 +54,42 @@ internal static class DefaultWriteGuard
     internal const string PathBulkImport = "bulk import";
     internal const string PathRtImport = "rt import";
 
+    /// <summary>True when neither the broad rule nor the replacement writer sets are evaluated.</summary>
+    internal static bool IsOff(RtDefaultWritePolicy policy) =>
+        policy.Mode == RtDefaultWriteMode.Off && !policy.HasActiveTypeRoles;
+
     /// <summary>
     ///     Returns the writes the caller may not make under the default writer rule, in the order of the input; empty
-    ///     when the rule is off, the caller is a system session or every write is allowed.
+    ///     when the rule is off, the caller is a system session or every write is allowed. Each violation carries the mode
+    ///     it is treated with.
     /// </summary>
     internal static IReadOnlyList<DefaultWriteViolation> Find(ICkCacheService ckCacheService, string tenantId,
         RtSecurityContext securityContext, RtDataPolicyTable policyTable, RtDefaultWritePolicy policy,
         IEnumerable<TypeWriteTarget> targets)
     {
-        if (policy.Mode == RtDefaultWriteMode.Off || securityContext.IsSystem)
+        if (IsOff(policy) || securityContext.IsSystem)
         {
             return [];
         }
 
         var violations = new List<DefaultWriteViolation>();
-        var refusedTypeByKey = new Dictionary<(RtCkId<CkTypeId>, bool, RtDataAction), RtCkId<CkTypeId>?>();
+        var judgementByKey = new Dictionary<(RtCkId<CkTypeId>, bool, RtDataAction), Judgement?>();
         foreach (var target in targets)
         {
             var action = target.Operation == TypeWriteAccessGuard.OperationDelete
                 ? RtDataAction.Delete
                 : RtDataAction.Write;
             var key = (target.CkTypeId, target.ExactType, action);
-            if (!refusedTypeByKey.TryGetValue(key, out var refusedType))
+            if (!judgementByKey.TryGetValue(key, out var judgement))
             {
-                refusedType = FindRefusedType(ckCacheService, tenantId, securityContext, policyTable, policy,
+                judgement = FindRefusedType(ckCacheService, tenantId, securityContext, policyTable, policy,
                     target.CkTypeId, target.ExactType, action);
-                refusedTypeByKey[key] = refusedType;
+                judgementByKey[key] = judgement;
             }
 
-            if (refusedType is { } t)
+            if (judgement is { } j)
             {
-                violations.Add(new DefaultWriteViolation(target, t,
-                    policy.WriterRolesOf(ModelIdsOf(ckCacheService, tenantId, t))));
+                violations.Add(new DefaultWriteViolation(target, j.CkTypeId, j.WriterRoles, j.Mode, j.ByTypeWriterSet));
             }
         }
 
@@ -77,31 +97,53 @@ internal static class DefaultWriteGuard
     }
 
     /// <summary>
-    ///     Enforce: adds one message 178 per violation to <paramref name="operationResult" />. AuditOnly: publishes one
-    ///     audit event per violated type and operation (aggregated by the sink) and lets the writes pass; without a sink
-    ///     it logs a warning instead.
+    ///     Adds one message (178, or 179 for a replacement writer set) per Enforce violation to
+    ///     <paramref name="operationResult" />; publishes the AuditOnly ones (one audit event per violated type and
+    ///     operation, aggregated by the sink, and a warning in the log) and lets them pass. Counts every violation in
+    ///     <see cref="DataPermissionAudit.DefaultWriteDecisionsMetricName" />.
     /// </summary>
-    internal static async Task ReportAsync(IReadOnlyList<DefaultWriteViolation> violations, RtDefaultWriteMode mode,
-        string tenantId, RtSecurityContext securityContext, string path, IAuditEventSink? auditEventSink,
-        ILogger? logger, OperationResult operationResult)
+    internal static async Task ReportAsync(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
+        RtSecurityContext securityContext, string path, IAuditEventSink? auditEventSink, ILogger? logger,
+        OperationResult operationResult)
     {
         if (violations.Count == 0)
         {
             return;
         }
 
-        if (mode == RtDefaultWriteMode.Enforce)
+        CountDecisions(violations, securityContext.PrincipalKind, path);
+        foreach (var violation in violations.Where(v => v.Mode == RtDefaultWriteMode.Enforce))
         {
-            foreach (var violation in violations)
-            {
-                operationResult.AddMessage(ToMessage(violation, securityContext.PrincipalKind, securityContext.Roles));
-            }
-
-            return;
+            operationResult.AddMessage(ToMessage(violation, securityContext.PrincipalKind, securityContext.Roles));
         }
 
-        await PublishAuditAsync(violations, tenantId, securityContext.SubjectId, securityContext.PrincipalKind,
-            securityContext.Roles, securityContext.WriteChannel, path, auditEventSink, logger).ConfigureAwait(false);
+        var audited = violations.Where(v => v.Mode == RtDefaultWriteMode.AuditOnly).ToList();
+        if (audited.Count > 0)
+        {
+            await PublishAuditAsync(audited, tenantId, securityContext.SubjectId, securityContext.PrincipalKind,
+                securityContext.Roles, securityContext.WriteChannel, path, auditEventSink, logger).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    ///     Counts each violation once in <see cref="DataPermissionAudit.DefaultWriteDecisions" /> (outcome
+    ///     <c>denied</c> or <c>would_deny</c>, writer set <c>default</c> or <c>type</c>, operation, path, principal kind;
+    ///     never tenant, subject, type or values).
+    /// </summary>
+    internal static void CountDecisions(IEnumerable<DefaultWriteViolation> violations, RtPrincipalKind principalKind,
+        string path)
+    {
+        foreach (var violation in violations)
+        {
+            DataPermissionAudit.DefaultWriteDecisions.Add(1, new TagList
+            {
+                { "outcome", violation.Mode == RtDefaultWriteMode.Enforce ? "denied" : "would_deny" },
+                { "writer_set", violation.ByTypeWriterSet ? "type" : "default" },
+                { "operation", violation.Target.Operation },
+                { "path", path },
+                { "principal_kind", principalKind.ToString() }
+            });
+        }
     }
 
     /// <summary>
@@ -120,10 +162,10 @@ internal static class DefaultWriteGuard
                 principalKind.ToString(), roles, ckTypeId, violation.Target.Operation, path, writeChannel)
                 .ConfigureAwait(false);
             logger?.LogWarning(
-                "Default writer rule (AuditOnly, not blocked): subject '{SubjectId}' ({PrincipalKind}, roles: {Roles}) performed '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}]",
+                "Default writer rule (AuditOnly, not blocked): subject '{SubjectId}' ({PrincipalKind}, roles: {Roles}) performed '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}] ({WriterSet} writer set)",
                 subjectId ?? "<unknown>", principalKind, roles.Count == 0 ? "none" : string.Join(", ", roles),
                 violation.Target.Operation, ckTypeId, tenantId, path, writeChannel ?? "none",
-                string.Join(", ", violation.WriterRoles));
+                string.Join(", ", violation.WriterRoles), violation.ByTypeWriterSet ? "type" : "default");
         }
     }
 
@@ -132,16 +174,20 @@ internal static class DefaultWriteGuard
     {
         var ckTypeId = violation.CkTypeId.SemanticVersionedFullName;
         var rtId = violation.Target.RtId?.ToString() ?? "new";
-        return MessageCodes.RtDefaultWriteDenied($"{ckTypeId}@{violation.Target.RtId}", violation.Target.Operation,
-            rtId, ckTypeId, string.Join(", ", violation.WriterRoles), principalKind,
-            roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal)));
+        var writerRoles = violation.WriterRoles.Count == 0 ? "none" : string.Join(", ", violation.WriterRoles);
+        var callerRoles = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
+        return violation.ByTypeWriterSet
+            ? MessageCodes.RtTypeWriterRoleDenied($"{ckTypeId}@{violation.Target.RtId}", violation.Target.Operation,
+                rtId, ckTypeId, writerRoles, principalKind, callerRoles)
+            : MessageCodes.RtDefaultWriteDenied($"{ckTypeId}@{violation.Target.RtId}", violation.Target.Operation,
+                rtId, ckTypeId, writerRoles, principalKind, callerRoles);
     }
 
     /// <summary>
     ///     The first type of the write that the caller may not write: the target's type, and when the target is not
     ///     exact also each derived type (a write naming a base type may hit a stored entity of a derived type).
     /// </summary>
-    private static RtCkId<CkTypeId>? FindRefusedType(ICkCacheService ckCacheService, string tenantId,
+    private static Judgement? FindRefusedType(ICkCacheService ckCacheService, string tenantId,
         RtSecurityContext securityContext, RtDataPolicyTable policyTable, RtDefaultWritePolicy policy,
         RtCkId<CkTypeId> ckTypeId, bool exactType, RtDataAction action)
     {
@@ -150,9 +196,9 @@ internal static class DefaultWriteGuard
             return null;
         }
 
-        if (!IsAllowed(ckCacheService, tenantId, securityContext, policyTable, policy, ckTypeId, action))
+        if (Judge(ckCacheService, tenantId, securityContext, policyTable, policy, ckTypeId, action) is { } own)
         {
-            return ckTypeId;
+            return own;
         }
 
         if (exactType)
@@ -162,31 +208,60 @@ internal static class DefaultWriteGuard
 
         foreach (var derivedTypeId in typeGraph.GetAllDerivedTypes(false))
         {
-            var derivedRtCkId = derivedTypeId.ToRtCkId();
-            if (!IsAllowed(ckCacheService, tenantId, securityContext, policyTable, policy, derivedRtCkId, action))
+            if (Judge(ckCacheService, tenantId, securityContext, policyTable, policy, derivedTypeId.ToRtCkId(),
+                    action) is { } derived)
             {
-                return derivedRtCkId;
+                return derived;
             }
         }
 
         return null;
     }
 
-    private static bool IsAllowed(ICkCacheService ckCacheService, string tenantId, RtSecurityContext securityContext,
-        RtDataPolicyTable policyTable, RtDefaultWritePolicy policy, RtCkId<CkTypeId> ckTypeId, RtDataAction action)
+    /// <summary>The violation of one type, or null when the caller may write it.</summary>
+    private static Judgement? Judge(ICkCacheService ckCacheService, string tenantId,
+        RtSecurityContext securityContext, RtDataPolicyTable policyTable, RtDefaultWritePolicy policy,
+        RtCkId<CkTypeId> ckTypeId, RtDataAction action)
     {
         if (!ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var typeGraph) || typeGraph == null)
         {
-            return true;
+            return null;
         }
 
         if (AdmittedThroughChannel(ckCacheService, tenantId, typeGraph, securityContext.WriteChannel))
         {
             // A trusted in-process channel that every writeAccess block along the chain lists: no role needed.
-            return true;
+            return null;
         }
 
         var selfAndBase = RtDataPermissionCkTypeHelper.GetSelfAndBaseFullNames(ckCacheService, tenantId, ckTypeId);
+        var broadAllowed = policy.Mode == RtDefaultWriteMode.Off ||
+                           IsAllowedByBroadRule(policyTable, policy, securityContext, selfAndBase, action);
+
+        var replacements = policy.ActiveReplacementsOf(SelfAndBaseKeys(ckCacheService, tenantId, ckTypeId));
+        if (replacements.Count > 0)
+        {
+            // A role of every set along the chain: an entry of a derived type only narrows its base type's set. Each
+            // entry the caller fails is judged in its own mode (an entry a host raised to Enforce stays Enforce).
+            var failed = replacements.Where(r => !securityContext.Roles.Any(r.Roles.Contains)).ToList();
+            if (failed.Count == 0)
+            {
+                return null;
+            }
+
+            var mode = failed.Aggregate(broadAllowed ? RtDefaultWriteMode.Off : policy.Mode,
+                (current, entry) => Stricter(current, entry.Mode));
+            return new Judgement(ckTypeId, Intersection(replacements.Select(r => r.Roles).ToList()), mode, true);
+        }
+
+        return broadAllowed
+            ? null
+            : new Judgement(ckTypeId, policy.WriterRolesOf(ModelIdsOf(selfAndBase)), policy.Mode, false);
+    }
+
+    private static bool IsAllowedByBroadRule(RtDataPolicyTable policyTable, RtDefaultWritePolicy policy,
+        RtSecurityContext securityContext, IReadOnlyList<string> selfAndBase, RtDataAction action)
+    {
         if (RtDataAccessEvaluator.Classify(policyTable, selfAndBase, action, securityContext, false) !=
             RtDataAccessLevel.Open)
         {
@@ -204,10 +279,45 @@ internal static class DefaultWriteGuard
         return policy.Admits(ModelIdsOf(selfAndBase), securityContext.Roles);
     }
 
-    /// <summary>The CK model ids (without version) of a type and its base types.</summary>
-    private static IEnumerable<string> ModelIdsOf(ICkCacheService ckCacheService, string tenantId,
-        RtCkId<CkTypeId> ckTypeId) =>
-        ModelIdsOf(RtDataPermissionCkTypeHelper.GetSelfAndBaseFullNames(ckCacheService, tenantId, ckTypeId));
+    private static RtDefaultWriteMode Stricter(RtDefaultWriteMode a, RtDefaultWriteMode b) =>
+        a == RtDefaultWriteMode.Enforce || b == RtDefaultWriteMode.Enforce ? RtDefaultWriteMode.Enforce
+        : a == RtDefaultWriteMode.AuditOnly || b == RtDefaultWriteMode.AuditOnly ? RtDefaultWriteMode.AuditOnly
+        : RtDefaultWriteMode.Off;
+
+    private static IReadOnlyList<string> Intersection(IReadOnlyList<IReadOnlySet<string>> sets)
+    {
+        var roles = new SortedSet<string>(sets[0], StringComparer.Ordinal);
+        foreach (var set in sets.Skip(1))
+        {
+            roles.IntersectWith(set);
+        }
+
+        return roles.ToList();
+    }
+
+    /// <summary>(model id, type name) without versions of a type and its base types, the type first.</summary>
+    private static IEnumerable<(string ModelId, string TypeName)> SelfAndBaseKeys(ICkCacheService ckCacheService,
+        string tenantId, RtCkId<CkTypeId> ckTypeId)
+    {
+        yield return (ckTypeId.ModelId, ckTypeId.ElementId.Name);
+        if (!ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var graph) || graph == null)
+        {
+            yield break;
+        }
+
+        var baseCkTypeId = graph.DerivedFromCkTypeId;
+        while (baseCkTypeId != null)
+        {
+            var baseRtCkId = baseCkTypeId.ToRtCkId();
+            yield return (baseRtCkId.ModelId, baseRtCkId.ElementId.Name);
+            if (!ckCacheService.TryGetCkType(tenantId, baseCkTypeId, out var baseGraph) || baseGraph == null)
+            {
+                yield break;
+            }
+
+            baseCkTypeId = baseGraph.DerivedFromCkTypeId;
+        }
+    }
 
     private static IEnumerable<string> ModelIdsOf(IEnumerable<string> selfAndBaseFullNames) =>
         selfAndBaseFullNames.Select(n => n.Split('/', 2)[0]).Distinct(StringComparer.Ordinal);
@@ -243,4 +353,7 @@ internal static class DefaultWriteGuard
         return blocks.Count > 0 &&
                blocks.All(b => (b.Channels ?? []).Contains(writeChannel, StringComparer.Ordinal));
     }
+
+    private sealed record Judgement(RtCkId<CkTypeId> CkTypeId, IReadOnlyList<string> WriterRoles,
+        RtDefaultWriteMode Mode, bool ByTypeWriterSet);
 }

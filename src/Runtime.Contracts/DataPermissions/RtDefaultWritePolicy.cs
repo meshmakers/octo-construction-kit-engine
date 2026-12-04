@@ -40,35 +40,207 @@ public sealed class RtDefaultWritePolicy
             ["System.Reporting"] = ["ReportingManagement"]
         };
 
-    /// <summary>The rule with the default roles in <see cref="RtDefaultWriteMode.AuditOnly" />.</summary>
+    /// <summary>
+    ///     The replacement writer sets of single CK types (key: <c>Model/Type</c> without versions), by default: the
+    ///     System.Communication types that decide what a deploy installs or where it goes are written only by
+    ///     <c>CommunicationManagement</c> or <c>TenantManagement</c>. An entry applies to the type and every type derived
+    ///     from it.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultRolesByType =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["System.Communication/DeployableWorkload"] = ["CommunicationManagement", "TenantManagement"],
+            ["System.Communication/DeploymentSite"] = ["CommunicationManagement", "TenantManagement"],
+            ["System.Communication/HelmRepositoryConfiguration"] = ["CommunicationManagement", "TenantManagement"],
+            ["System.Communication/ServiceAccountConfiguration"] = ["CommunicationManagement", "TenantManagement"]
+        };
+
+    /// <summary>
+    ///     The rule with the default roles in <see cref="RtDefaultWriteMode.AuditOnly" />, the default replacement writer
+    ///     sets in <see cref="RtDefaultWriteMode.AuditOnly" />.
+    /// </summary>
     public static readonly RtDefaultWritePolicy Default =
-        new(RtDefaultWriteMode.AuditOnly, DefaultRoles, DefaultRolesByModel);
+        new(RtDefaultWriteMode.AuditOnly, DefaultRoles, DefaultRolesByModel, DefaultRolesByType,
+            RtDefaultWriteMode.AuditOnly);
 
     /// <summary>The rule switched off.</summary>
     public static readonly RtDefaultWritePolicy Off = new(RtDefaultWriteMode.Off, DefaultRoles, DefaultRolesByModel);
 
     private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _rolesByModel;
+    private readonly IReadOnlyDictionary<(string ModelId, string TypeName), IReadOnlySet<string>> _rolesByType;
+    private readonly IReadOnlyDictionary<(string ModelId, string TypeName), RtDefaultWriteMode> _typeRolesModeByType;
 
     /// <summary>Creates a rule.</summary>
     /// <param name="mode">Off, AuditOnly or Enforce</param>
     /// <param name="roles">The roles every type admits</param>
     /// <param name="rolesByModel">The roles the types of a CK model (key: model id without version) admit in addition</param>
+    /// <param name="rolesByType">
+    ///     Replacement writer sets of single types (key: <c>Model/Type</c>; a model version <c>@2</c> and an element
+    ///     version <c>-1</c> are ignored); none by default
+    /// </param>
+    /// <param name="typeRolesMode">The mode of the replacement writer sets; <see cref="RtDefaultWriteMode.Off" /> by default</param>
+    /// <param name="typeRolesModeByType">
+    ///     The mode of single replacement entries (same keys as <paramref name="rolesByType" />), replacing
+    ///     <paramref name="typeRolesMode" /> for that entry only; none by default
+    /// </param>
     public RtDefaultWritePolicy(RtDefaultWriteMode mode, IEnumerable<string> roles,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByModel = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByModel = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByType = null,
+        RtDefaultWriteMode typeRolesMode = RtDefaultWriteMode.Off,
+        IReadOnlyDictionary<string, RtDefaultWriteMode>? typeRolesModeByType = null)
     {
         Mode = mode;
+        TypeRolesMode = typeRolesMode;
         Roles = new HashSet<string>(roles.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),
             StringComparer.Ordinal);
         _rolesByModel = (rolesByModel ?? new Dictionary<string, IReadOnlyList<string>>())
             .Where(kv => !string.IsNullOrWhiteSpace(kv.Key))
-            .ToDictionary(kv => kv.Key.Trim(),
-                kv => (IReadOnlySet<string>)new HashSet<string>(
-                    kv.Value.Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()), StringComparer.Ordinal),
-                StringComparer.Ordinal);
+            .ToDictionary(kv => kv.Key.Trim(), kv => ToRoleSet(kv.Value), StringComparer.Ordinal);
+        var byType = new Dictionary<(string, string), IReadOnlySet<string>>();
+        foreach (var (key, value) in rolesByType ?? new Dictionary<string, IReadOnlyList<string>>())
+        {
+            if (TryParseTypeKey(key, out var typeKey))
+            {
+                byType[typeKey] = ToRoleSet(value);
+            }
+        }
+
+        _rolesByType = byType;
+        var modeByType = new Dictionary<(string, string), RtDefaultWriteMode>();
+        foreach (var (key, value) in typeRolesModeByType ?? new Dictionary<string, RtDefaultWriteMode>())
+        {
+            if (TryParseTypeKey(key, out var typeKey))
+            {
+                modeByType[typeKey] = value;
+            }
+        }
+
+        _typeRolesModeByType = modeByType;
     }
 
     /// <summary>The mode.</summary>
     public RtDefaultWriteMode Mode { get; }
+
+    /// <summary>
+    ///     The mode of the replacement writer sets (<see cref="RolesByType" />), staged on its own: with the broad rule in
+    ///     Enforce the narrowing can still run in AuditOnly. A caller that holds no role of the broad writer set either
+    ///     is judged by the stricter of the two modes.
+    /// </summary>
+    public RtDefaultWriteMode TypeRolesMode { get; }
+
+    /// <summary>The replacement writer sets by (model id, type name), both without versions.</summary>
+    public IReadOnlyDictionary<(string ModelId, string TypeName), IReadOnlySet<string>> RolesByType => _rolesByType;
+
+    /// <summary>
+    ///     The modes of single replacement entries that differ from <see cref="TypeRolesMode" />, by (model id, type
+    ///     name). A host raises one entry to Enforce without arming the others (asset repository:
+    ///     <c>CommunicationWriteAuthorization:Mode</c> for the communication entries).
+    /// </summary>
+    public IReadOnlyDictionary<(string ModelId, string TypeName), RtDefaultWriteMode> TypeRolesModeByType =>
+        _typeRolesModeByType;
+
+    /// <summary>The mode of one replacement entry: its own mode, else <see cref="TypeRolesMode" />.</summary>
+    public RtDefaultWriteMode TypeRolesModeOf((string ModelId, string TypeName) typeKey) =>
+        _typeRolesModeByType.TryGetValue(typeKey, out var mode) ? mode : TypeRolesMode;
+
+    /// <summary>True when at least one replacement entry is evaluated (its mode is not Off).</summary>
+    public bool HasActiveTypeRoles => _rolesByType.Keys.Any(k => TypeRolesModeOf(k) != RtDefaultWriteMode.Off);
+
+    /// <summary>
+    ///     The replacement entries that apply to a type whose self-and-base chain is <paramref name="selfAndBase" />,
+    ///     with the mode of each entry; entries in <see cref="RtDefaultWriteMode.Off" /> are left out.
+    /// </summary>
+    public IReadOnlyList<(IReadOnlySet<string> Roles, RtDefaultWriteMode Mode)> ActiveReplacementsOf(
+        IEnumerable<(string ModelId, string TypeName)> selfAndBase)
+    {
+        if (_rolesByType.Count == 0)
+        {
+            return [];
+        }
+
+        var entries = new List<(IReadOnlySet<string>, RtDefaultWriteMode)>();
+        foreach (var key in selfAndBase)
+        {
+            if (_rolesByType.TryGetValue(key, out var roles) && TypeRolesModeOf(key) is var mode &&
+                mode != RtDefaultWriteMode.Off)
+            {
+                entries.Add((roles, mode));
+            }
+        }
+
+        return entries;
+    }
+
+    /// <summary>
+    ///     The replacement writer sets that apply to a type whose self-and-base chain is <paramref name="selfAndBase" />
+    ///     (model id and type name without versions, the type itself first): one set per listed type along the chain.
+    ///     A caller must hold a role of <b>every</b> set, so an entry for a derived type can only narrow the set its base
+    ///     type has, never widen it.
+    /// </summary>
+    public IReadOnlyList<IReadOnlySet<string>> ReplacementRolesOf(
+        IEnumerable<(string ModelId, string TypeName)> selfAndBase)
+    {
+        if (_rolesByType.Count == 0)
+        {
+            return [];
+        }
+
+        var sets = new List<IReadOnlySet<string>>();
+        foreach (var key in selfAndBase)
+        {
+            if (_rolesByType.TryGetValue(key, out var roles))
+            {
+                sets.Add(roles);
+            }
+        }
+
+        return sets;
+    }
+
+    /// <summary>
+    ///     Parses a <see cref="RolesByType" /> key <c>Model/Type</c> (or <c>Model_Type</c>, the form an environment
+    ///     variable can carry); a model version after <c>@</c> and an element version (<c>DeployableWorkload-1</c>) are
+    ///     dropped. False for a key without a model or a type (such an entry is ignored).
+    /// </summary>
+    public static bool TryParseTypeKey(string? key, out (string ModelId, string TypeName) typeKey)
+    {
+        typeKey = default;
+        if (string.IsNullOrWhiteSpace(key))
+        {
+            return false;
+        }
+
+        // '/' in configuration files; '_' in environment variables, which may not carry a '/'
+        // (DataPermissions__DefaultWriters__RolesByType__System.Communication_DeployableWorkload__0).
+        var trimmed = key.Trim();
+        var separator = trimmed.Contains('/') ? trimmed.IndexOf('/') : trimmed.LastIndexOf('_');
+        if (separator <= 0)
+        {
+            return false;
+        }
+
+        var parts = new[] { trimmed[..separator], trimmed[(separator + 1)..] };
+
+        var model = parts[0].Split('@', 2)[0].Trim();
+        var type = parts[1].Trim();
+        var dash = type.LastIndexOf('-');
+        if (dash > 0 && int.TryParse(type[(dash + 1)..], out _))
+        {
+            type = type[..dash];
+        }
+
+        if (model.Length == 0 || type.Length == 0)
+        {
+            return false;
+        }
+
+        typeKey = (model, type);
+        return true;
+    }
+
+    private static IReadOnlySet<string> ToRoleSet(IEnumerable<string>? roles) =>
+        new HashSet<string>((roles ?? []).Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),
+            StringComparer.Ordinal);
 
     /// <summary>The roles every type admits.</summary>
     public IReadOnlySet<string> Roles { get; }
@@ -145,6 +317,24 @@ public sealed class RtDefaultWriteOptions
     /// </summary>
     public Dictionary<string, string[]>? RolesByModel { get; set; }
 
+    /// <summary>
+    ///     Replacement writer sets of single CK types (key <c>Model/Type</c> without versions, e.g.
+    ///     <c>System.Communication/DeployableWorkload</c>, in an environment variable
+    ///     <c>System.Communication_DeployableWorkload</c>). An entry applies to the type and its derived types; a caller needs a role of every entry along the
+    ///     type's base chain. Unset keeps <see cref="RtDefaultWritePolicy.DefaultRolesByType" />; a set map replaces it
+    ///     (an entry with an empty list admits no non-system writer).
+    /// </summary>
+    public Dictionary<string, string[]>? RolesByType { get; set; }
+
+    /// <summary>Mode of <see cref="RolesByType" />: Off, AuditOnly (default) or Enforce.</summary>
+    public RtDefaultWriteMode TypeRolesMode { get; set; } = RtDefaultWriteMode.AuditOnly;
+
+    /// <summary>
+    ///     Modes of single <see cref="RolesByType" /> entries (same keys), replacing <see cref="TypeRolesMode" /> for that
+    ///     entry only; unset: every entry follows <see cref="TypeRolesMode" />.
+    /// </summary>
+    public Dictionary<string, RtDefaultWriteMode>? TypeRolesModeByType { get; set; }
+
     /// <summary>The rule these options describe.</summary>
     public RtDefaultWritePolicy ToPolicy()
     {
@@ -152,7 +342,11 @@ public sealed class RtDefaultWriteOptions
             ? RtDefaultWritePolicy.DefaultRolesByModel
             : RolesByModel.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)(kv.Value ?? []),
                 StringComparer.Ordinal);
+        var rolesByType = RolesByType == null
+            ? RtDefaultWritePolicy.DefaultRolesByType
+            : RolesByType.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)(kv.Value ?? []),
+                StringComparer.Ordinal);
         return new RtDefaultWritePolicy(Mode, Roles ?? (IEnumerable<string>)RtDefaultWritePolicy.DefaultRoles,
-            rolesByModel);
+            rolesByModel, rolesByType, TypeRolesMode, TypeRolesModeByType);
     }
 }

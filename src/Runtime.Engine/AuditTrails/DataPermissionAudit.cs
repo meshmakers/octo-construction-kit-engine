@@ -51,6 +51,20 @@ public static class DataPermissionAudit
         unit: "{violation}",
         description: "Count of AuditOnly data-permission violations (not blocked), including the aggregated ones.");
 
+    /// <summary>Name of the decision counter of the default writer rule.</summary>
+    public const string DefaultWriteDecisionsMetricName = "octo.datapermissions.default_write.decisions";
+
+    /// <summary>
+    /// Incremented once per write the default writer rule refuses (<c>outcome</c> = <c>denied</c>, Enforce) or would
+    /// refuse (<c>would_deny</c>, AuditOnly). Tags: <c>outcome</c>, <c>writer_set</c> (<c>default</c> for the broad set,
+    /// <c>type</c> for a replacement writer set of the type), <c>operation</c>, <c>path</c> and <c>principal_kind</c>;
+    /// never tenant, subject, type or values. The staging counter before a cluster switches a mode to Enforce.
+    /// </summary>
+    public static readonly Counter<long> DefaultWriteDecisions = Meter.CreateCounter<long>(
+        DefaultWriteDecisionsMetricName,
+        unit: "{decision}",
+        description: "Writes the default writer rule refused (denied) or would refuse (would_deny).");
+
     /// <summary>The action values of the events and of the <c>action</c> tag.</summary>
     public static class Actions
     {

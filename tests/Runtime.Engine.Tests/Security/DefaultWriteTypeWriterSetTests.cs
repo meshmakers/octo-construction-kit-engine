@@ -1,0 +1,329 @@
+using FakeItEasy;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+using Meshmakers.Octo.Runtime.Engine.Security;
+using Microsoft.Extensions.Configuration;
+using Xunit;
+using static Meshmakers.Octo.Runtime.Engine.Tests.Security.DefaultWriteTestModel;
+
+namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
+
+/// <summary>
+///     The replacement writer sets of the default writer rule (<see cref="RtDefaultWritePolicy.RolesByType" />): the
+///     deploy-deciding System.Communication types (DeployableWorkload and every derived type, DeploymentSite,
+///     HelmRepositoryConfiguration, ServiceAccountConfiguration) are written only by CommunicationManagement or
+///     TenantManagement, although the broad writer set admits Development and DataModelManagement. One test per abuse
+///     case of the invariant; the regressions: other System.Communication types keep the broad set, the sets are staged
+///     with their own mode, and an entry of a derived type can only narrow, never widen, its base type's set.
+/// </summary>
+public class DefaultWriteTypeWriterSetTests
+{
+    private const string Tenant = "tenant1";
+    private const string CommunicationManagement = "CommunicationManagement";
+    private const string TenantManagement = "TenantManagement";
+    private const string DataModelManagement = "DataModelManagement";
+    private const string Development = "Development";
+
+    private static RtDefaultWritePolicy Policy(RtDefaultWriteMode mode = RtDefaultWriteMode.Enforce,
+        RtDefaultWriteMode typeRolesMode = RtDefaultWriteMode.Enforce,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByType = null) =>
+        new(mode, RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
+            rolesByType ?? RtDefaultWritePolicy.DefaultRolesByType, typeRolesMode);
+
+    private static ICkCacheService Cache()
+    {
+        var cache = A.Fake<ICkCacheService>();
+        Register(cache, Tenant);
+        return cache;
+    }
+
+    private static IReadOnlyList<DefaultWriteViolation> Find(RtDefaultWritePolicy policy, RtSecurityContext caller,
+        params TypeWriteTarget[] targets) =>
+        DefaultWriteGuard.Find(Cache(), Tenant, caller, PolicyTable(), policy, targets);
+
+    private static IReadOnlyList<DefaultWriteViolation> Find(RtSecurityContext caller,
+        params TypeWriteTarget[] targets) => Find(Policy(), caller, targets);
+
+    private static TypeWriteTarget Create(string type) =>
+        new(Rt(type), OctoObjectId.GenerateNewId(), TypeWriteAccessGuard.OperationCreate, ExactType: true);
+
+    private static TypeWriteTarget Update(string type) =>
+        new(Rt(type), OctoObjectId.GenerateNewId(), TypeWriteAccessGuard.OperationUpdate);
+
+    private static TypeWriteTarget Delete(string type) =>
+        new(Rt(type), OctoObjectId.GenerateNewId(), TypeWriteAccessGuard.OperationDelete);
+
+    private static TypeWriteTarget Associate(string type) =>
+        new(Rt(type), OctoObjectId.GenerateNewId(), TypeWriteAccessGuard.OperationAssociation);
+
+    private static string Name(RtCkId<CkTypeId> id) => $"{id.ModelId}/{id.ElementId.Name}";
+
+    private static void AssertRefusedByTypeSet(IReadOnlyList<DefaultWriteViolation> violations, string type,
+        RtDefaultWriteMode mode = RtDefaultWriteMode.Enforce)
+    {
+        var violation = Assert.Single(violations);
+        Assert.True(violation.ByTypeWriterSet);
+        Assert.Equal(type, Name(violation.CkTypeId));
+        Assert.Equal(mode, violation.Mode);
+        Assert.Equal(new[] { CommunicationManagement, TenantManagement }, violation.WriterRoles);
+    }
+
+    public static TheoryData<string, string> GuardedTypesAndOperations()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var type in new[]
+                 {
+                     DeployableWorkloadType, AdapterType, ApplicationType, AdapterPoolType, EdgeWorkloadType,
+                     DeploymentSiteType, HelmRepositoryType, ServiceAccountType
+                 })
+        {
+            foreach (var operation in new[]
+                     {
+                         TypeWriteAccessGuard.OperationCreate, TypeWriteAccessGuard.OperationUpdate,
+                         TypeWriteAccessGuard.OperationDelete, TypeWriteAccessGuard.OperationAssociation
+                     })
+            {
+                data.Add(type, operation);
+            }
+        }
+
+        return data;
+    }
+
+    // Abuse cases 1-5: a broad writer (DataModelManagement, Development) writes a deploy-deciding type.
+    [Theory]
+    [MemberData(nameof(GuardedTypesAndOperations))]
+    public void BroadWriterWithoutCommunicationRole_IsRefusedOnEveryGuardedTypeAndOperation(string type,
+        string operation)
+    {
+        var target = new TypeWriteTarget(Rt(type), OctoObjectId.GenerateNewId(), operation,
+            ExactType: operation == TypeWriteAccessGuard.OperationCreate);
+
+        AssertRefusedByTypeSet(Find(Caller(DataModelManagement), target), type);
+        AssertRefusedByTypeSet(Find(Caller(Development), target), type);
+    }
+
+    [Theory]
+    [InlineData(CommunicationManagement)]
+    [InlineData(TenantManagement)]
+    public void CommunicationOrTenantManagement_WritesEveryGuardedType(string role)
+    {
+        Assert.Empty(Find(Caller(role), Create(ApplicationType), Update(AdapterType), Delete(DeploymentSiteType),
+            Update(HelmRepositoryType), Update(ServiceAccountType), Associate(AdapterPoolType),
+            Delete(DeployableEntityType)));
+    }
+
+    // Abuse case 6: a write naming an unguarded base type that may reach a stored entity of a guarded derived type.
+    [Fact]
+    public void WriteNamingABaseType_ThatReachesAGuardedDerivedType_IsRefused()
+    {
+        var violation = Assert.Single(Find(Caller(DataModelManagement), Delete(DeployableEntityType)));
+
+        Assert.True(violation.ByTypeWriterSet);
+        Assert.Equal(DeployableWorkloadType, Name(violation.CkTypeId));
+    }
+
+    [Fact]
+    public void ExactCreateOfAnUnguardedSiblingInTheSameCollectionRoot_KeepsTheBroadSet()
+    {
+        Assert.Empty(Find(Caller(DataModelManagement), Create(PipelineType), Update(MqttConfigurationType)));
+    }
+
+    // Abuse case 7: an association edge whose target end is a guarded type.
+    [Fact]
+    public void AssociationToAGuardedEnd_IsRefused()
+    {
+        var violations = Find(Caller(DataModelManagement), Associate(MqttConfigurationType),
+            Associate(HelmRepositoryType));
+
+        AssertRefusedByTypeSet(violations, HelmRepositoryType);
+    }
+
+    // Abuse case 8: a type of another model that derives from DeployableWorkload inherits the set.
+    [Fact]
+    public void TypeOfAnotherModelDerivedFromAGuardedType_InheritsTheSet()
+    {
+        AssertRefusedByTypeSet(Find(Caller(DataModelManagement, "Custom.Admin"), Create(EdgeWorkloadType)),
+            EdgeWorkloadType);
+    }
+
+    // Odin's condition 3: an entry of a derived type can narrow, never widen, its base type's set.
+    [Fact]
+    public void EntryOfADerivedType_CannotWidenTheBaseTypeSet()
+    {
+        var widening = Policy(rolesByType: new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["System.Communication/DeployableWorkload"] = [CommunicationManagement, TenantManagement],
+            ["Custom/EdgeWorkload"] = [DataModelManagement]
+        });
+
+        var violation = Assert.Single(Find(widening, Caller(DataModelManagement), Update(EdgeWorkloadType)));
+        Assert.True(violation.ByTypeWriterSet);
+        Assert.Empty(violation.WriterRoles);
+        // The base type itself keeps its own set.
+        Assert.Single(Find(widening, Caller(DataModelManagement), Update(AdapterType)));
+    }
+
+    [Fact]
+    public void EntryOfADerivedType_CanNarrowTheBaseTypeSet()
+    {
+        var narrowing = Policy(rolesByType: new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["System.Communication/DeployableWorkload"] = [CommunicationManagement, TenantManagement],
+            ["Custom/EdgeWorkload-1"] = [TenantManagement]
+        });
+
+        var violation = Assert.Single(Find(narrowing, Caller(CommunicationManagement), Update(EdgeWorkloadType)));
+        Assert.Equal(new[] { TenantManagement }, violation.WriterRoles);
+        Assert.Empty(Find(narrowing, Caller(TenantManagement), Update(EdgeWorkloadType)));
+        Assert.Empty(Find(narrowing, Caller(CommunicationManagement), Update(AdapterType)));
+    }
+
+    // Abuse case 9: a data policy grant does not stand in for the replacement set.
+    [Fact]
+    public void EnforcedDataPolicyGrantOnAGuardedType_DoesNotAdmitTheCaller()
+    {
+        var table = new RtDataPolicyTable(
+        [
+            new RtDataPolicyRule("workloads", [DeployableWorkloadType],
+                [RtDataAction.Read, RtDataAction.Write, RtDataAction.Delete], OwnedOnly: false, AuditOnly: false,
+                GrantedRoleNames: [DataModelManagement]),
+            new RtDataPolicyRule("sites.audit", [DeploymentSiteType], [RtDataAction.Write], OwnedOnly: false,
+                AuditOnly: true, GrantedRoleNames: [DataModelManagement])
+        ]);
+
+        var violations = DefaultWriteGuard.Find(Cache(), Tenant, Caller(DataModelManagement), table, Policy(),
+            [Update(ApplicationType), Update(DeploymentSiteType)]);
+
+        Assert.Equal(2, violations.Count);
+        Assert.All(violations, v => Assert.True(v.ByTypeWriterSet));
+    }
+
+    // Abuse case 10: the replacement set has its own mode.
+    [Fact]
+    public void BroadRuleOff_TypeSetEnforce_StillRefuses()
+    {
+        AssertRefusedByTypeSet(
+            Find(Policy(RtDefaultWriteMode.Off, RtDefaultWriteMode.Enforce), Caller(), Update(ApplicationType)),
+            ApplicationType);
+        Assert.Empty(Find(Policy(RtDefaultWriteMode.Off, RtDefaultWriteMode.Enforce), Caller(),
+            Update(DashboardType)));
+    }
+
+    [Fact]
+    public void TypeSetAuditOnly_BroadEnforce_AuditsABroadWriter_AndStillRefusesARoleLessCaller()
+    {
+        var policy = Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.AuditOnly);
+
+        AssertRefusedByTypeSet(Find(policy, Caller(DataModelManagement), Update(ApplicationType)), ApplicationType,
+            RtDefaultWriteMode.AuditOnly);
+        AssertRefusedByTypeSet(Find(policy, Caller(), Update(ApplicationType)), ApplicationType);
+    }
+
+    [Fact]
+    public void TypeSetOff_FallsBackToTheBroadSet()
+    {
+        var policy = Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.Off);
+
+        Assert.Empty(Find(policy, Caller(DataModelManagement), Update(ApplicationType)));
+        var violation = Assert.Single(Find(policy, Caller(), Update(ApplicationType)));
+        Assert.False(violation.ByTypeWriterSet);
+    }
+
+    [Fact]
+    public void ModeOfASingleEntry_ArmsOnlyThatEntry()
+    {
+        var policy = new RtDefaultWritePolicy(RtDefaultWriteMode.AuditOnly, RtDefaultWritePolicy.DefaultRoles,
+            RtDefaultWritePolicy.DefaultRolesByModel, new Dictionary<string, IReadOnlyList<string>>
+            {
+                ["System.Communication/DeployableWorkload"] = [CommunicationManagement, TenantManagement],
+                ["System.Communication/DeploymentSite"] = [CommunicationManagement, TenantManagement]
+            }, RtDefaultWriteMode.AuditOnly,
+            new Dictionary<string, RtDefaultWriteMode> { ["System.Communication/DeployableWorkload"] = RtDefaultWriteMode.Enforce });
+
+        AssertRefusedByTypeSet(Find(policy, Caller(DataModelManagement), Update(AdapterType)), AdapterType);
+        AssertRefusedByTypeSet(Find(policy, Caller(DataModelManagement), Update(DeploymentSiteType)),
+            DeploymentSiteType, RtDefaultWriteMode.AuditOnly);
+        Assert.False(DefaultWriteGuard.IsOff(new RtDefaultWritePolicy(RtDefaultWriteMode.Off, [], null, policy.RolesByType
+            .ToDictionary(kv => $"{kv.Key.ModelId}/{kv.Key.TypeName}", kv => (IReadOnlyList<string>)kv.Value.ToList()),
+            RtDefaultWriteMode.Off,
+            new Dictionary<string, RtDefaultWriteMode> { ["System.Communication/DeploymentSite"] = RtDefaultWriteMode.Enforce })));
+    }
+
+    [Fact]
+    public void SystemSession_IsNeverJudged()
+    {
+        Assert.Empty(Find(RtSecurityContext.System, Update(ApplicationType), Delete(HelmRepositoryType)));
+    }
+
+    [Fact]
+    public void Message_Is179_AndNamesTypeAndRoles_NeverValues()
+    {
+        var violation = Assert.Single(Find(Caller(DataModelManagement), Update(ApplicationType)));
+
+        var message = DefaultWriteGuard.ToMessage(violation, RtPrincipalKind.Client, [DataModelManagement]);
+
+        Assert.Equal(179, message.MessageNumber);
+        Assert.Equal(ApplicationType, message.Parameters["ckTypeId"]);
+        Assert.Equal("CommunicationManagement, TenantManagement", message.Parameters["writerRoles"]);
+        Assert.Equal(DataModelManagement, message.Parameters["roles"]);
+    }
+
+    // Odin's condition 2: the default changes no write on an existing cluster (AuditOnly only reports).
+    [Fact]
+    public void Defaults_StageTheTypeSetsInAuditOnly()
+    {
+        var options = new RtDefaultWriteOptions();
+        var policy = options.ToPolicy();
+
+        Assert.Equal(RtDefaultWriteMode.AuditOnly, policy.TypeRolesMode);
+        Assert.Equal(RtDefaultWriteMode.AuditOnly, RtDefaultWritePolicy.Default.TypeRolesMode);
+        Assert.Equal(4, policy.RolesByType.Count);
+        var withBroadEnforce = new RtDefaultWriteOptions { Mode = RtDefaultWriteMode.Enforce }.ToPolicy();
+        var violation = Assert.Single(Find(withBroadEnforce, Caller(DataModelManagement), Update(ApplicationType)));
+        Assert.Equal(RtDefaultWriteMode.AuditOnly, violation.Mode);
+    }
+
+    [Fact]
+    public void HostConfiguration_BindsTypeSetsInBothKeyForms_AndTheirMode()
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["DataPermissions:DefaultWriters:TypeRolesMode"] = "Enforce",
+            ["DataPermissions:DefaultWriters:RolesByType:System.Communication/DeployableWorkload:0"] =
+                TenantManagement,
+            ["DataPermissions:DefaultWriters:RolesByType:System.Communication_DeploymentSite:0"] = TenantManagement
+        }).Build();
+        var options = new RtDefaultWriteOptions();
+        configuration.GetSection(RtDefaultWriteOptions.SectionName).Bind(options);
+
+        var policy = options.ToPolicy();
+
+        Assert.Equal(RtDefaultWriteMode.Enforce, policy.TypeRolesMode);
+        Assert.Equal(2, policy.RolesByType.Count);
+        Assert.Contains(("System.Communication", "DeploymentSite"), policy.RolesByType.Keys);
+        Assert.Single(Find(policy, Caller(CommunicationManagement), Update(AdapterType)));
+        Assert.Empty(Find(policy, Caller(CommunicationManagement), Update(HelmRepositoryType)));
+    }
+
+    [Theory]
+    [InlineData("System.Communication/DeployableWorkload", "System.Communication", "DeployableWorkload")]
+    [InlineData("System.Communication@4/DeployableWorkload-2", "System.Communication", "DeployableWorkload")]
+    [InlineData("System.Communication_DeployableWorkload", "System.Communication", "DeployableWorkload")]
+    public void TypeKeys_AreParsedWithoutVersions(string key, string model, string type)
+    {
+        Assert.True(RtDefaultWritePolicy.TryParseTypeKey(key, out var parsed));
+        Assert.Equal((model, type), parsed);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("DeployableWorkload")]
+    [InlineData("/DeployableWorkload")]
+    public void InvalidTypeKeys_AreIgnored(string key)
+    {
+        Assert.False(RtDefaultWritePolicy.TryParseTypeKey(key, out _));
+    }
+}

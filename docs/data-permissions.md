@@ -499,6 +499,38 @@ Sources: `RtDefaultWritePolicy`, `RtDefaultWriteOptions` (Runtime.Contracts/Data
 - System sessions (pipelines, blueprint seeds and installs, migrations, the system path of the RT import): never judged.
 - Reads: not affected.
 
+### Replacement writer sets per type (AB#10487)
+
+Some types need a **narrower** writer set than the broad one: the `System.Communication` types that decide what a deploy
+installs or where it goes. For them the rule takes a **replacement writer set** per type, which applies to the type and
+every type derived from it (also in another model):
+
+| Type (and its derived types) | Writer set |
+|------------------------------|------------|
+| `System.Communication/DeployableWorkload` (Adapter, Application, AdapterPool, ...) | `CommunicationManagement`, `TenantManagement` |
+| `System.Communication/DeploymentSite` | `CommunicationManagement`, `TenantManagement` |
+| `System.Communication/HelmRepositoryConfiguration` | `CommunicationManagement`, `TenantManagement` |
+| `System.Communication/ServiceAccountConfiguration` | `CommunicationManagement`, `TenantManagement` |
+
+Rules:
+
+- **Replacement, not addition**: the broad roles (`Development`, `DataModelManagement`), the model roles and a role an
+  AuditOnly data policy grants do not admit a caller to such a type. An enforced data policy that targets the type
+  still decides on its own as well (both must pass); unlike the broad set, the replacement set is not skipped for it.
+- **A derived type can only narrow**: when several types along the base chain have an entry, the caller needs a role
+  of **every** entry. An entry `Custom/EdgeWorkload: [DataModelManagement]` below `DeployableWorkload` therefore
+  admits nobody but a caller holding both, never a DataModelManagement-only caller.
+- Every write path the broad rule runs on (write funnel, filter writes, bulk import, caller path of the RT import), so
+  generic GraphQL, REST ImportRt, MCP CRUD tools and mesh adapter pipelines are judged by one rule. Types other than the
+  listed ones (pipeline configurations such as `MqttConfiguration`, runtime state, triggers) keep the broad set.
+- System sessions and channel writes listed by every `writeAccess` block stay unjudged, as for the broad set.
+- **Own staging mode** `TypeRolesMode` (default **AuditOnly**): a caller that holds a broad role but no role of the
+  replacement set is judged in `TypeRolesMode`; a caller that holds no broad role either is judged by the stricter of
+  `Mode` and `TypeRolesMode`. With the defaults (both AuditOnly) no write changes on an existing cluster; the survey
+  line and the counter below name every would-be refusal (`... ({type} writer set)`).
+- Refusal: message **179** (below). The asset repository answers it on a `System.Communication` type with the GraphQL
+  code `CommunicationManagementRequired` (asset-repo `docs/communication-write-guard.md`).
+
 ### Mode and configuration
 
 Section `DataPermissions:DefaultWriters` of every host that embeds the engine (asset repository, MCP service, mesh
@@ -510,6 +542,9 @@ adapter, bot services). The data-permission resolver reads it once at start; a r
 | `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused |
 | `Roles` | the four roles above | roles every type admits; a set list replaces the default |
 | `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
+| `RolesByType:<Model/Type>` | the four communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map replaces the default, an entry with an empty list admits no non-system writer |
+| `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce` |
+| `TypeRolesModeByType:<Model/Type>` | none | mode of a single replacement entry, replacing `TypeRolesMode` for that entry only (a host arms one entry without the others; the asset repository uses it for its lower bound) |
 
 Environment variable form: `DataPermissions__DefaultWriters__Mode=Enforce`. Without configuration, and without a resolver,
 the rule runs in AuditOnly, never Off.
@@ -524,6 +559,19 @@ whether or not an audit sink is registered ("Default writer rule (AuditOnly, not
 only in the tenant's event repository and is lost where the tenant cannot store it (no `System.Notification/Event`
 type); the log line reaches the cluster's log store either way. This log is the survey of the principals that need a
 grant before a cluster switches to Enforce.
+
+### Decision counter
+
+`octo.datapermissions.default_write.decisions` (meter `Meshmakers.Octo.DataPermissions`): one count per write the rule
+refuses (`outcome` = `denied`) or would refuse (`would_deny`). Labels: `outcome`, `writer_set` (`default` or `type`),
+`operation`, `path`, `principal_kind`; never tenant, subject, type or values. A cluster moves a mode to Enforce once
+`would_deny` stays at zero for its legitimate callers (the survey log line names them).
+
+### Runtime refusal by a replacement writer set (message 179)
+
+`Write refused: the <operation> of entity '<rtId>' of type '<type>' needs one of the roles [<writerRoles>], the writer
+set the host configures for this type (DataPermissions:DefaultWriters:RolesByType); the caller (principal '<kind>')
+holds [<roles>]`. Same parameters as message 178; the RT import fails the whole file with it (`ExchangeException`).
 
 ### Runtime refusal (message 178)
 
@@ -546,4 +594,9 @@ unknown caller roles count as none.
 `writeAccess` and channel writes, enforced and AuditOnly policies, system session, Off, message, options and host
 configuration), `DefaultWriteRepositoryTests` (write funnel, delete, association, filter write, bulk import, AuditOnly
 event, Off, unconfigured resolver), `ImportRtModelCommandDefaultWriteTests` (caller path YAML/JSON, unknown roles,
-writer role, AuditOnly, system path).
+writer role, AuditOnly, system path, replacement writer set 179). Replacement writer sets:
+`DefaultWriteTypeWriterSetTests` (every guarded type and operation for DataModelManagement and Development, base-type
+writes reaching a derived guarded type, association ends, a type of another model, a derived entry cannot widen,
+data-policy grants, staging modes, defaults, host configuration in both key forms) and
+`DefaultWriteTypeWriterSetRepositoryTests` (write funnel, mesh-adapter pipeline identity, delete, association, filter
+write, bulk import, AuditOnly, system session).

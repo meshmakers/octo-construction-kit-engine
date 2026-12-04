@@ -17,7 +17,7 @@ public class Builder
     {
         return new CkCompiledModelRoot
         {
-            ModelId = new CkModelId(ModelName, "3.10.0"),
+            ModelId = new CkModelId(ModelName, "1.0.0"),
             CkLanguage = 2,
             Dependencies = [new("System", "1.0.0")],
             Attributes =

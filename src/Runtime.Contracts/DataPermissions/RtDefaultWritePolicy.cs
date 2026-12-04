@@ -324,8 +324,10 @@ public sealed class RtDefaultWriteOptions
     ///     Replacement writer sets of single CK types (key <c>Model/Type</c> without versions, e.g.
     ///     <c>System.Communication/DeployableWorkload</c>, in an environment variable
     ///     <c>System.Communication_DeployableWorkload</c>). An entry applies to the type and its derived types; a caller needs a role of every entry along the
-    ///     type's base chain. Unset keeps <see cref="RtDefaultWritePolicy.DefaultRolesByType" />; a set map replaces it
-    ///     (an entry with an empty list admits no non-system writer).
+    ///     type's base chain. A set map is merged onto <see cref="RtDefaultWritePolicy.DefaultRolesByType" />: an entry
+    ///     for a default type (in any key spelling) replaces that default entry, every other entry is added, and a default
+    ///     entry is never removed by leaving it out or by a misspelt key (fail closed). A default entry is staged or
+    ///     switched off with <see cref="TypeRolesModeByType" />. An entry with an empty list admits no non-system writer.
     /// </summary>
     public Dictionary<string, string[]>? RolesByType { get; set; }
 
@@ -345,10 +347,24 @@ public sealed class RtDefaultWriteOptions
             ? RtDefaultWritePolicy.DefaultRolesByModel
             : RolesByModel.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)(kv.Value ?? []),
                 StringComparer.Ordinal);
-        var rolesByType = RolesByType == null
-            ? RtDefaultWritePolicy.DefaultRolesByType
-            : RolesByType.ToDictionary(kv => kv.Key, kv => (IReadOnlyList<string>)(kv.Value ?? []),
-                StringComparer.Ordinal);
+        var rolesByType = new Dictionary<string, IReadOnlyList<string>>(RtDefaultWritePolicy.DefaultRolesByType,
+            StringComparer.Ordinal);
+        foreach (var (key, roles) in RolesByType ?? [])
+        {
+            // An entry for a default type, in any spelling, replaces the default entry; the policy refuses a key that is
+            // not Model/Type, so a misspelt default never coexists silently with its replacement.
+            if (RtDefaultWritePolicy.TryParseTypeKey(key, out var typeKey))
+            {
+                foreach (var defaultKey in rolesByType.Keys.Where(k =>
+                             RtDefaultWritePolicy.TryParseTypeKey(k, out var other) && other == typeKey).ToList())
+                {
+                    rolesByType.Remove(defaultKey);
+                }
+            }
+
+            rolesByType[key] = roles ?? [];
+        }
+
         return new RtDefaultWritePolicy(Mode, Roles ?? (IEnumerable<string>)RtDefaultWritePolicy.DefaultRoles,
             rolesByModel, rolesByType, TypeRolesMode, TypeRolesModeByType);
     }

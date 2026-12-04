@@ -17,7 +17,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `TenantManagement`, so a `DataModelManagement` or `Development` holder no longer writes workloads through ImportRt,
   MCP or pipelines either (before: only the asset repository's GraphQL guard narrowed it). Staged with its own mode
   `TypeRolesMode` (default `AuditOnly`: no write changes until a cluster sets `Enforce`), and per entry with
-  `TypeRolesModeByType:<Model/Type>` (a host arms one entry without the others). New message 179 and the
+  `TypeRolesModeByType:<Model/Type>` (a host arms one entry without the others). A configured `RolesByType` map is
+  merged onto the default entries (a default entry is never dropped by omission or a misspelt type name), and a key that
+  is not `Model/Type` makes the rule refuse to start; a base-type write is judged on every derived type, strictest first. New message 179 and the
   decision counter `octo.datapermissions.default_write.decisions` (labels `outcome`, `writer_set`, `operation`, `path`,
   `principal_kind`). Details: `docs/data-permissions.md`, "Replacement writer sets per type".
 

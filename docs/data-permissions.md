@@ -535,7 +535,9 @@ Rules:
   the broad set is refused while the broad rule is enforced; only an enforced entry replaces the broad set.
 - **Fail closed on configuration**: a `RolesByType` or `TypeRolesModeByType` key that is not `Model/Type` (or
   `Model_Type`) makes the rule refuse to start (`ArgumentException` naming the key), because a set map replaces the
-  default entries and a dropped key would remove a protection silently.
+  default entries and a dropped key would remove a protection silently. A key that parses but names no existing
+  type (`System.Communication/DeployableWorkLoad`) only adds an inert entry: the default entries stay, because the map is
+  merged onto them.
 - Refusal: message **179** (below). The asset repository answers it on a `System.Communication` type with the GraphQL
   code `CommunicationManagementRequired` (asset-repo `docs/communication-write-guard.md`).
 
@@ -550,7 +552,7 @@ adapter, bot services). The data-permission resolver reads it once at start; a r
 | `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused |
 | `Roles` | the four roles above | roles every type admits; a set list replaces the default |
 | `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
-| `RolesByType:<Model/Type>` | the four communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map replaces the default, an entry with an empty list admits no non-system writer |
+| `RolesByType:<Model/Type>` | the four communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map is merged onto the defaults: an entry for a default type (any key spelling) replaces it, other entries are added, a default entry is never dropped by omission or by a misspelt type name (fail closed; stage or switch it off with `TypeRolesModeByType`); an entry with an empty list admits no non-system writer |
 | `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce` |
 | `TypeRolesModeByType:<Model/Type>` | none | mode of a single replacement entry, replacing `TypeRolesMode` for that entry only (a host arms one entry without the others; the asset repository uses it for its lower bound) |
 

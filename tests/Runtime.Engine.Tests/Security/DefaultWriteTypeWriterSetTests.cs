@@ -302,7 +302,7 @@ public class DefaultWriteTypeWriterSetTests
         var policy = options.ToPolicy();
 
         Assert.Equal(RtDefaultWriteMode.Enforce, policy.TypeRolesMode);
-        Assert.Equal(2, policy.RolesByType.Count);
+        Assert.Equal(4, policy.RolesByType.Count); // merged onto the defaults: two replaced, two kept
         Assert.Contains(("System.Communication", "DeploymentSite"), policy.RolesByType.Keys);
         Assert.Single(Find(policy, Caller(CommunicationManagement), Update(AdapterType)));
         Assert.Empty(Find(policy, Caller(CommunicationManagement), Update(HelmRepositoryType)));
@@ -316,6 +316,26 @@ public class DefaultWriteTypeWriterSetTests
     {
         Assert.True(RtDefaultWritePolicy.TryParseTypeKey(key, out var parsed));
         Assert.Equal((model, type), parsed);
+    }
+
+    // Odin, after review round 2: a key that parses but names no existing type (a misspelt type name) must not replace
+    // the defaults: the configured map is merged onto them, so the protection of the real type stays.
+    [Theory]
+    [InlineData("System.Communication/DeployableWorkLoad")]
+    [InlineData("System.Communication_DeployableWorkloads")]
+    public void MisspeltTypeName_KeepsTheDefaultEntries(string key)
+    {
+        var policy = new RtDefaultWriteOptions
+        {
+            TypeRolesMode = RtDefaultWriteMode.Enforce,
+            RolesByType = new Dictionary<string, string[]> { [key] = ["DataModelManagement"] }
+        }.ToPolicy();
+
+        Assert.Equal(5, policy.RolesByType.Count);
+        Assert.Contains(("System.Communication", "DeployableWorkload"), policy.RolesByType.Keys);
+        var violation = Assert.Single(Find(policy, Caller(DataModelManagement), Update(AdapterType)));
+        Assert.True(violation.ByTypeWriterSet);
+        Assert.Equal(RtDefaultWriteMode.Enforce, violation.Mode);
     }
 
     // Review round 1, finding 2: a misspelt key must not silently remove the protections (a set map replaces the

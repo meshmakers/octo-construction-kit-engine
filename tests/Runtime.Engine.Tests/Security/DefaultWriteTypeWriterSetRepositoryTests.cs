@@ -199,6 +199,48 @@ public class DefaultWriteTypeWriterSetRepositoryTests
         Assert.Equal(AdapterType, auditEvent.Metadata!["CkTypeId"]);
     }
 
+    // The decision counter: one count per refused (denied) and would-be refused (would_deny) write, labelled with the
+    // writer set, never tenant, subject or type. Other tests may count in parallel, so the assertion is "contains".
+    [Fact]
+    public async Task DecisionCounter_CountsDeniedAndWouldDeny_WithTheTypeWriterSet_AndNoIdentifyingLabels()
+    {
+        var measurements = new List<string>();
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Meter.Name == DataPermissionAudit.MeterName &&
+                instrument.Name == DataPermissionAudit.DefaultWriteDecisionsMetricName)
+            {
+                l.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            var tagArray = tags.ToArray();
+            lock (measurements)
+            {
+                measurements.Add(string.Join(",", tagArray.OrderBy(t => t.Key).Select(t => $"{t.Key}={t.Value}")));
+            }
+        });
+        listener.Start();
+
+        await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            ApplyAsync(Repository(), Session(Caller(DataModelManagement)), Update(ApplicationType)));
+        await ApplyAsync(Repository(RtDefaultWriteMode.AuditOnly), Session(Caller(DataModelManagement)),
+            Update(ApplicationType));
+
+        lock (measurements)
+        {
+            Assert.Contains("operation=update,outcome=denied,path=write funnel,principal_kind=Client,writer_set=type",
+                measurements);
+            Assert.Contains(
+                "operation=update,outcome=would_deny,path=write funnel,principal_kind=Client,writer_set=type",
+                measurements);
+            Assert.DoesNotContain(measurements, m => m.Contains("tenant") || m.Contains("subject") ||
+                                                     m.Contains("System.Communication"));
+        }
+    }
+
     [Fact]
     public async Task SystemSession_KeepsItsBypass()
     {

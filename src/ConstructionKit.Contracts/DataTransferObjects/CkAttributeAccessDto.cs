@@ -49,7 +49,10 @@ public static class AttributeAccess
         assignment ?? CkAttributeAccessDto.ReadWrite;
 
     /// <summary>
-    ///     True when the attribute appears in GraphQL output types (everything except <see cref="CkAttributeAccessDto.Hidden" />).
+    ///     True when the access level lets the attribute appear in GraphQL output types (everything except
+    ///     <see cref="CkAttributeAccessDto.Hidden" />). Judges the enum only and does not know
+    ///     <see cref="WithheldAttributeValues" />: a read path asks <c>CkTypeAttributeGraph.IsExposedInOutput</c> instead
+    ///     (AB#10520).
     /// </summary>
     public static bool IsExposedInOutput(CkAttributeAccessDto access) => access != CkAttributeAccessDto.Hidden;
 
@@ -70,7 +73,9 @@ public static class AttributeAccess
     /// <summary>
     ///     AB#7767: true when a value may be read outside a CK method — in a generic query, an RT export, a pipeline
     ///     or any other tool (everything except <see cref="CkAttributeAccessDto.Hidden" />). Same rule as
-    ///     <see cref="IsExposedInOutput" />, named for the question the non-GraphQL consumers ask.
+    ///     <see cref="IsExposedInOutput" />, named for the question the non-GraphQL consumers ask. Judges the enum only and
+    ///     does not know <see cref="WithheldAttributeValues" />: a read path asks
+    ///     <c>CkTypeAttributeGraph.IsReadableOutsideMethod</c> instead (AB#10520).
     /// </summary>
     public static bool IsReadableOutsideMethod(CkAttributeAccessDto access) => IsExposedInOutput(access);
 

@@ -174,8 +174,27 @@ public class CkTypeAttributeGraph
     ///     Consumers such as the RT export, the mesh adapter and the MCP service ask this instead of testing
     ///     <see cref="Access" /> inline.
     /// </summary>
+    /// <remarks>
+    ///     also <c>false</c> for an attribute of <see cref="WithheldAttributeValues" /> (the stored client and
+    ///     API resource secret values), whose declared access is not Hidden. Writes are unaffected.
+    /// </remarks>
     [JsonIgnore]
-    public bool IsReadableOutsideMethod => AttributeAccess.IsReadableOutsideMethod(Access);
+    public bool IsReadableOutsideMethod => AttributeAccess.IsReadableOutsideMethod(Access) && !IsWithheldValue;
+
+    /// <summary>
+    ///     True when the attribute appears in GraphQL output types: not <see cref="CkAttributeAccessDto.Hidden" /> and not
+    ///     withheld (<see cref="WithheldAttributeValues" />). Same answer as <see cref="IsReadableOutsideMethod" />,
+    ///     named for the question GraphQL asks.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsExposedInOutput => IsReadableOutsideMethod;
+
+    /// <summary>
+    ///     true when the value is withheld from every generic read path although the declared access is not
+    ///     Hidden (<see cref="WithheldAttributeValues" />).
+    /// </summary>
+    [JsonIgnore]
+    public bool IsWithheldValue => WithheldAttributeValues.IsWithheld(CkAttributeId);
 
     /// <summary>
     ///     AB#7767: true when the value may be written outside a CK method — by an import, a seed or a migration step

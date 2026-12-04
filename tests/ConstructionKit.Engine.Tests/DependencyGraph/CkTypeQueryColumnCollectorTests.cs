@@ -519,6 +519,25 @@ public class CkTypeQueryColumnCollectorTests
         ], result.Select(x => x.Path));
     }
 
+    /// <summary>
+    ///     The stored client secret value (<c>System.Identity/Value</c>, declared ReadWrite) is withheld like a Hidden
+    ///     attribute: it is no default column, the secret type and the client id stay.
+    /// </summary>
+    [Fact]
+    public void WithheldIdentityValue_IsNoDefaultColumn_TheMetadataStays()
+    {
+        var modelGraph = BuildResolvedModelGraph(Builder.Build(), sampleData.withheldColumns.Builder.Build());
+        var collector = new CkTypeQueryColumnCollector(modelGraph);
+
+        var paths = collector.GetColumns("System.Identity/Client",
+            new CkTypeQueryColumnOptions { IgnoreNavigationProperties = true }).Select(x => x.Path).ToList();
+
+        Assert.Contains("clientId", paths);
+        Assert.Contains("clientSecrets[0].type", paths);
+        Assert.Contains("clientSecrets[*].type", paths);
+        Assert.DoesNotContain(paths, p => p.EndsWith(".value", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void HiddenAndSecret_TypeAttributes_AreOmitted_ReadOnlyAndMethodOnlyKept()
     {

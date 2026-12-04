@@ -68,7 +68,8 @@ the root `System/Entity` type allocated >60 GB and killed the asset-repo service
   overflow.
 - **No Secret or Hidden columns**: the collector never emits a column for a `Secret` attribute
   (not filterable, sortable or projectable) or for an attribute whose effective `access` is `Hidden`
-  (`CkTypeAttributeGraph.IsReadableOutsideMethod == false`). The skip applies on every level - type
+  or whose value is withheld (`WithheldAttributeValues`, the stored identity secret values; both
+  `CkTypeAttributeGraph.IsReadableOutsideMethod == false`). The skip applies on every level - type
   attributes, record and record-array members (a Hidden member drops out of the record's columns, a Hidden
   record attribute drops the whole record) and attributes reached through navigation. `ReadOnly` and
   `MethodOnly` attributes stay default columns (both are readable). This only shapes the **default** column

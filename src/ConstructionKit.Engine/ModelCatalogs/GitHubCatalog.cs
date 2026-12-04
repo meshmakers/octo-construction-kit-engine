@@ -103,6 +103,7 @@ public abstract class GitHubCatalog : CachedCatalog, IReplaceablePublishCatalog,
     private static readonly System.Text.Json.JsonSerializerOptions CatalogJsonWriteOptions = new()
     {
         WriteIndented = true,
+        NewLine = "\n", // AB#10363: LF on every platform
         PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
     };
 

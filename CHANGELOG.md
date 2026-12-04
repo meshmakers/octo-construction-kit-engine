@@ -9,6 +9,22 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Compiled CK output is LF on every platform (AB#10363).** The compiled model YAML (`ck-*.yaml`, YamlDotNet
+  `WithNewLine("\n")`), the catalog JSON (`ck-*-<version>.json`, `CkJsonSerializer`) and the index files of the local
+  and GitHub CK model catalogs (`JsonSerializerOptions.NewLine = "\n"`) were written with `Environment.NewLine`, so a model
+  compiled on Windows had CRLF and differed byte for byte from the Linux-built release; the CK cache JSON is written
+  without indentation and had no line breaks before either. Linux-built (released) models are byte-identical before
+  and after (the golden tests `CkV1CompileOutputUnchangedTests` prove it), no CK model change, no catalog format change.
+  Nothing compares stored catalog or cache files by bytes or hash across runs (the publish equivalence compares
+  re-serialised models in memory, the GitHub catalog state token hashes the remote index it reads twice in one
+  publish), so Windows-built local catalogs need no forced republish: their CRLF files are read as before. A publish
+  of a new version writes its model file and the model-version index with LF; the root and library indexes are
+  rewritten only when a publish adds a new model or a new major version, and the files of other versions stay as they
+  are. Blueprint catalogs are not changed. The repository gets a `.gitattributes` (`* text=auto eol=lf`, binary
+  exceptions): test sources, sample data and golden files are LF in every checkout whatever `core.autocrlf` says, so
+  `ConstructionKit.Compiler.Tests` is green on Windows. An existing Windows checkout keeps its CRLF files until they
+  are checked out again (new lane worktrees are LF).
+
 - **Security: the stored-type invariant closes its remaining gaps (AB#10499, after AB#10489).** In the write funnel a
   **replace** now needs the stored record to be of exactly the named type (before: any type derived from it), so naming
   a concrete base no longer turns an entity of a stricter derived type into a base record; an **insert written in bulk

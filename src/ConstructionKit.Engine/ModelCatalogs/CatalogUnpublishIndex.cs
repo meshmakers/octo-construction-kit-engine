@@ -21,6 +21,7 @@ internal static class CatalogUnpublishIndex
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
         WriteIndented = true,
+        NewLine = "\n", // AB#10363: LF on every platform
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 

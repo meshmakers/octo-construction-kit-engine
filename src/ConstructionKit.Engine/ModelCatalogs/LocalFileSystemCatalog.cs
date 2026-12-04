@@ -532,6 +532,7 @@ public class LocalFileSystemCatalog : CachedCatalog
     private static readonly JsonSerializerOptions IndexJsonOptions = new()
     {
         WriteIndented = true,
+        NewLine = "\n", // AB#10363: LF on every platform
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase
     };
 

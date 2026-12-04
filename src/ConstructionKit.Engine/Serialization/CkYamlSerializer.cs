@@ -32,6 +32,8 @@ internal class CkYamlSerializer : ICkYamlSerializer
         _ckSchemaValidator = ckSchemaValidator;
 
         _serializer = new SerializerBuilder()
+            // AB#10363: LF on every platform, so a Windows-built compiled model is byte-identical to a Linux-built one.
+            .WithNewLine("\n")
             .WithNamingConvention(CamelCaseNamingConvention.Instance)
             .WithTypeConverter(new CkModelIdConverter())
             .WithTypeConverter(new CkModelIdVersionRangeConverter())

@@ -318,12 +318,63 @@ public class DefaultWriteTypeWriterSetTests
         Assert.Equal((model, type), parsed);
     }
 
+    // Review round 1, finding 2: a misspelt key must not silently remove the protections (a set map replaces the
+    // defaults): the rule refuses to start with it.
     [Theory]
     [InlineData("")]
     [InlineData("DeployableWorkload")]
     [InlineData("/DeployableWorkload")]
-    public void InvalidTypeKeys_AreIgnored(string key)
+    [InlineData("System.Communication.DeployableWorkload")]
+    public void InvalidTypeKeys_FailClosed(string key)
     {
         Assert.False(RtDefaultWritePolicy.TryParseTypeKey(key, out _));
+        Assert.Throws<ArgumentException>(() => new RtDefaultWriteOptions
+        {
+            RolesByType = new Dictionary<string, string[]> { [key] = ["TenantManagement"] }
+        }.ToPolicy());
+        Assert.Throws<ArgumentException>(() => new RtDefaultWriteOptions
+        {
+            TypeRolesModeByType = new Dictionary<string, RtDefaultWriteMode> { [key] = RtDefaultWriteMode.Enforce }
+        }.ToPolicy());
+    }
+
+    // Review round 1, finding 1: with the broad rule in AuditOnly and the communication entries enforced (what the
+    // asset repository's lower bound sets), a caller without any broad role names a base type: the AuditOnly
+    // violation of the base type must not hide the Enforce violation of a derived, guarded type.
+    [Theory]
+    [InlineData(TypeWriteAccessGuard.OperationDelete)]
+    [InlineData(TypeWriteAccessGuard.OperationUpdate)]
+    [InlineData(TypeWriteAccessGuard.OperationAssociation)]
+    public void BaseTypeWrite_BroadAuditOnly_EnforcedEntry_IsEnforcedForTheDerivedType(string operation)
+    {
+        var policy = new RtDefaultWritePolicy(RtDefaultWriteMode.AuditOnly, RtDefaultWritePolicy.DefaultRoles,
+            RtDefaultWritePolicy.DefaultRolesByModel, RtDefaultWritePolicy.DefaultRolesByType,
+            RtDefaultWriteMode.AuditOnly,
+            RtDefaultWritePolicy.DefaultRolesByType.Keys.ToDictionary(k => k, _ => RtDefaultWriteMode.Enforce));
+        var target = new TypeWriteTarget(Rt(DeployableEntityType), OctoObjectId.GenerateNewId(), operation);
+
+        var violation = Assert.Single(Find(policy, Caller("DashboardManagement"), target));
+
+        Assert.Equal(RtDefaultWriteMode.Enforce, violation.Mode);
+        Assert.True(violation.ByTypeWriterSet);
+        Assert.Equal(DeployableWorkloadType, Name(violation.CkTypeId));
+    }
+
+    // Review round 1, finding 3: an entry still in its AuditOnly stage does not admit a role the broad set does not
+    // hold while the broad rule is enforced; once the entry is enforced its set alone decides.
+    [Fact]
+    public void StagedEntry_DoesNotWidenTheEnforcedBroadSet()
+    {
+        var rolesByType = new Dictionary<string, IReadOnlyList<string>>
+        {
+            ["System.Communication/DeployableWorkload"] = ["WorkloadOperations"]
+        };
+        var staged = Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.AuditOnly, rolesByType);
+        var enforced = Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.Enforce, rolesByType);
+
+        var violation = Assert.Single(Find(staged, Caller("WorkloadOperations"), Update(ApplicationType)));
+        Assert.False(violation.ByTypeWriterSet);
+        Assert.Equal(RtDefaultWriteMode.Enforce, violation.Mode);
+        Assert.Empty(Find(enforced, Caller("WorkloadOperations"), Update(ApplicationType)));
     }
 }

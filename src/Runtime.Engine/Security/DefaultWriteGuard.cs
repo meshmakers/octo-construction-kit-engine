@@ -184,8 +184,10 @@ internal static class DefaultWriteGuard
     }
 
     /// <summary>
-    ///     The first type of the write that the caller may not write: the target's type, and when the target is not
-    ///     exact also each derived type (a write naming a base type may hit a stored entity of a derived type).
+    ///     The strictest violation of the write: the target's type, and when the target is not exact also every derived
+    ///     type (a write naming a base type may hit a stored entity of a derived type). Every type is judged, because the
+    ///     modes can differ per type: an AuditOnly violation of the named base type must not hide an Enforce violation of
+    ///     a derived type (Enforce wins, then the first AuditOnly).
     /// </summary>
     private static Judgement? FindRefusedType(ICkCacheService ckCacheService, string tenantId,
         RtSecurityContext securityContext, RtDataPolicyTable policyTable, RtDefaultWritePolicy policy,
@@ -196,26 +198,27 @@ internal static class DefaultWriteGuard
             return null;
         }
 
-        if (Judge(ckCacheService, tenantId, securityContext, policyTable, policy, ckTypeId, action) is { } own)
+        IEnumerable<RtCkId<CkTypeId>> candidates = exactType
+            ? [ckTypeId]
+            : new[] { ckTypeId }.Concat(typeGraph.GetAllDerivedTypes(false).Select(d => d.ToRtCkId()));
+        Judgement? strictest = null;
+        foreach (var candidate in candidates)
         {
-            return own;
-        }
-
-        if (exactType)
-        {
-            return null;
-        }
-
-        foreach (var derivedTypeId in typeGraph.GetAllDerivedTypes(false))
-        {
-            if (Judge(ckCacheService, tenantId, securityContext, policyTable, policy, derivedTypeId.ToRtCkId(),
-                    action) is { } derived)
+            if (Judge(ckCacheService, tenantId, securityContext, policyTable, policy, candidate, action) is not
+                { } judgement)
             {
-                return derived;
+                continue;
             }
+
+            if (judgement.Mode == RtDefaultWriteMode.Enforce)
+            {
+                return judgement;
+            }
+
+            strictest ??= judgement;
         }
 
-        return null;
+        return strictest;
     }
 
     /// <summary>The violation of one type, or null when the caller may write it.</summary>
@@ -246,7 +249,15 @@ internal static class DefaultWriteGuard
             var failed = replacements.Where(r => !securityContext.Roles.Any(r.Roles.Contains)).ToList();
             if (failed.Count == 0)
             {
-                return null;
+                // A replacement set admits on its own only while all its entries are enforced; an entry still in its
+                // AuditOnly stage does not widen what the broad set allows (a role only the entry lists, not the broad
+                // set, would otherwise pass a broad Enforce).
+                if (broadAllowed || replacements.All(r => r.Mode == RtDefaultWriteMode.Enforce))
+                {
+                    return null;
+                }
+
+                return new Judgement(ckTypeId, policy.WriterRolesOf(ModelIdsOf(selfAndBase)), policy.Mode, false);
             }
 
             var mode = failed.Aggregate(broadAllowed ? RtDefaultWriteMode.Off : policy.Mode,

@@ -528,6 +528,14 @@ Rules:
   replacement set is judged in `TypeRolesMode`; a caller that holds no broad role either is judged by the stricter of
   `Mode` and `TypeRolesMode`. With the defaults (both AuditOnly) no write changes on an existing cluster; the survey
   line and the counter below name every would-be refusal (`... ({type} writer set)`).
+- A write that names a base type is judged on the base type **and every derived type**, and the strictest judgement
+  counts (Enforce before AuditOnly): an AuditOnly violation of the named base type never hides an Enforce violation of
+  a derived, guarded type.
+- An entry still in AuditOnly does not admit on its own: a caller that holds a role of the replacement set but none of
+  the broad set is refused while the broad rule is enforced; only an enforced entry replaces the broad set.
+- **Fail closed on configuration**: a `RolesByType` or `TypeRolesModeByType` key that is not `Model/Type` (or
+  `Model_Type`) makes the rule refuse to start (`ArgumentException` naming the key), because a set map replaces the
+  default entries and a dropped key would remove a protection silently.
 - Refusal: message **179** (below). The asset repository answers it on a `System.Communication` type with the GraphQL
   code `CommunicationManagementRequired` (asset-repo `docs/communication-write-guard.md`).
 

@@ -169,6 +169,33 @@ public class DefaultWriteTypeWriterSetRepositoryTests
             A<BulkOperationOptions>._)).MustNotHaveHappened();
     }
 
+    // Review round 1, finding 1 at the repository: the broad rule in AuditOnly, the communication entries enforced (the
+    // asset repository's lower bound), a caller without any broad role; a filter write and a delete name the base type
+    // DeployableEntity and could reach a workload: refused with 179, nothing written.
+    [Fact]
+    public async Task BroadAuditOnly_EnforcedEntries_BaseTypeFilterWriteAndDelete_AreRefused()
+    {
+        var resolver = A.Fake<IDataPermissionResolver>();
+        A.CallTo(() => resolver.GetPolicyTableAsync(A<IRuntimeRepository>._)).Returns(PolicyTable());
+        A.CallTo(() => resolver.DefaultWritePolicy).Returns(new RtDefaultWritePolicy(RtDefaultWriteMode.AuditOnly,
+            RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
+            RtDefaultWritePolicy.DefaultRolesByType, RtDefaultWriteMode.AuditOnly,
+            RtDefaultWritePolicy.DefaultRolesByType.Keys.ToDictionary(k => k, _ => RtDefaultWriteMode.Enforce)));
+        var repository = new SecretBypassWritePathTests.StubRepository(_cache, _dataSource, _mutation, resolver, _sink);
+        var session = Session(Caller("DashboardManagement"));
+
+        var filterWrite = await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            repository.UpdateManyRtEntityAsync(session, FieldFilterCriteria.Create(),
+                new RtEntity(Rt(DeployableEntityType), OctoObjectId.GenerateNewId())));
+        var delete = await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            repository.DeleteOneRtEntityByRtIdAsync(session, Rt(DeployableEntityType), OctoObjectId.GenerateNewId(),
+                new DeleteOptions()));
+
+        Assert.Equal(179, Assert.Single(filterWrite.OperationResult.Messages).MessageNumber);
+        Assert.Equal(179, Assert.Single(delete.OperationResult.Messages).MessageNumber);
+        AssertPersisted(false);
+    }
+
     [Theory]
     [InlineData("CommunicationManagement")]
     [InlineData("TenantManagement")]

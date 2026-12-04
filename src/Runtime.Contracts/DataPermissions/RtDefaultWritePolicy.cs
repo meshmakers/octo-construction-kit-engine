@@ -99,20 +99,16 @@ public sealed class RtDefaultWritePolicy
         var byType = new Dictionary<(string, string), IReadOnlySet<string>>();
         foreach (var (key, value) in rolesByType ?? new Dictionary<string, IReadOnlyList<string>>())
         {
-            if (TryParseTypeKey(key, out var typeKey))
-            {
-                byType[typeKey] = ToRoleSet(value);
-            }
+            // Fail closed: a set map replaces the default entries, so a silently dropped misspelt key would remove a
+            // protection without a trace.
+            byType[ParseTypeKeyOrThrow(key, "RolesByType")] = ToRoleSet(value);
         }
 
         _rolesByType = byType;
         var modeByType = new Dictionary<(string, string), RtDefaultWriteMode>();
         foreach (var (key, value) in typeRolesModeByType ?? new Dictionary<string, RtDefaultWriteMode>())
         {
-            if (TryParseTypeKey(key, out var typeKey))
-            {
-                modeByType[typeKey] = value;
-            }
+            modeByType[ParseTypeKeyOrThrow(key, "TypeRolesModeByType")] = value;
         }
 
         _typeRolesModeByType = modeByType;
@@ -200,7 +196,7 @@ public sealed class RtDefaultWritePolicy
     /// <summary>
     ///     Parses a <see cref="RolesByType" /> key <c>Model/Type</c> (or <c>Model_Type</c>, the form an environment
     ///     variable can carry); a model version after <c>@</c> and an element version (<c>DeployableWorkload-1</c>) are
-    ///     dropped. False for a key without a model or a type (such an entry is ignored).
+    ///     dropped. False for a key without a model or a type; the policy refuses such a key (fail closed).
     /// </summary>
     public static bool TryParseTypeKey(string? key, out (string ModelId, string TypeName) typeKey)
     {
@@ -237,6 +233,13 @@ public sealed class RtDefaultWritePolicy
         typeKey = (model, type);
         return true;
     }
+
+    private static (string ModelId, string TypeName) ParseTypeKeyOrThrow(string key, string setting) =>
+        TryParseTypeKey(key, out var typeKey)
+            ? typeKey
+            : throw new ArgumentException(
+                $"Invalid key '{key}' in DataPermissions:DefaultWriters:{setting}: expected 'Model/Type' (or 'Model_Type' " +
+                "in an environment variable). The default writer rule refuses to start with it (fail closed).");
 
     private static IReadOnlySet<string> ToRoleSet(IEnumerable<string>? roles) =>
         new HashSet<string>((roles ?? []).Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),

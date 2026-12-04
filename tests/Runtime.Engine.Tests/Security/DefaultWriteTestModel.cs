@@ -20,6 +20,13 @@ internal static class DefaultWriteTestModel
     internal const string AdapterType = "System.Communication/Adapter";
     internal const string ApplicationType = "System.Communication/Application";
     internal const string AdapterPoolType = "System.Communication/AdapterPool";
+    internal const string DeployableEntityType = "System.Communication/DeployableEntity";
+    internal const string PipelineType = "System.Communication/Pipeline";
+    internal const string DeploymentSiteType = "System.Communication/DeploymentSite";
+    internal const string HelmRepositoryType = "System.Communication/HelmRepositoryConfiguration";
+    internal const string ServiceAccountType = "System.Communication/ServiceAccountConfiguration";
+    internal const string MqttConfigurationType = "System.Communication/MqttConfiguration";
+    internal const string EdgeWorkloadType = "Custom/EdgeWorkload";
     internal const string AgentEvalResultType = "System.Ai/AgentEvalResult";
     internal const string AiAgentConfigType = "System.Ai/AiAgentConfig";
     internal const string AiQuotaLimitType = "System.Ai/AiQuotaLimit";
@@ -83,9 +90,18 @@ internal static class DefaultWriteTestModel
     {
         var graphs = new List<CkTypeGraph>
         {
+            Graph(DeployableEntityType, null, null, DeployableWorkloadType, AdapterType, ApplicationType,
+                AdapterPoolType, EdgeWorkloadType, PipelineType),
+            Graph(PipelineType, null, DeployableEntityType),
             Graph(DeployableWorkloadType,
                 new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive, CkWritePrincipals.Client] },
-                null, AdapterType, ApplicationType, AdapterPoolType),
+                DeployableEntityType, AdapterType, ApplicationType, AdapterPoolType, EdgeWorkloadType),
+            Graph(EdgeWorkloadType, null, DeployableWorkloadType),
+            Graph(DeploymentSiteType),
+            Graph(HelmRepositoryType,
+                new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive, CkWritePrincipals.Client] }),
+            Graph(ServiceAccountType),
+            Graph(MqttConfigurationType),
             Graph(AdapterType, null, DeployableWorkloadType),
             Graph(ApplicationType, null, DeployableWorkloadType),
             Graph(AdapterPoolType, null, DeployableWorkloadType),

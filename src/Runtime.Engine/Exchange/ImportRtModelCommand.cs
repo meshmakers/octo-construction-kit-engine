@@ -312,8 +312,8 @@ internal class ImportRtModelCommand(
                                                    runtimeRepository.TenantId);
                     // The default writer rule, caller path only (off: nothing to collect).
                     var checkDefaultWriters = caller != null &&
-                                              (dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default)
-                                              .Mode != RtDefaultWriteMode.Off;
+                                              !DefaultWriteGuard.IsOff(dataPermissionResolver.DefaultWritePolicy ??
+                                                                       RtDefaultWritePolicy.Default);
                     if (checkGenericCreate || checkBlueprintLock || checkAttributeAccess || checkIdentityOwned ||
                         checkTypeWriteAccess || checkDefaultWriters)
                     {
@@ -599,7 +599,7 @@ internal class ImportRtModelCommand(
         RtImportCallerContext? caller, IEnumerable<TypeWriteTarget> targets)
     {
         var policy = dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
-        if (caller == null || policy.Mode == RtDefaultWriteMode.Off)
+        if (caller == null || DefaultWriteGuard.IsOff(policy))
         {
             return;
         }
@@ -618,12 +618,14 @@ internal class ImportRtModelCommand(
             return;
         }
 
-        if (policy.Mode == RtDefaultWriteMode.Enforce)
+        DefaultWriteGuard.CountDecisions(violations, caller.PrincipalKind, DefaultWriteGuard.PathRtImport);
+        var enforced = violations.Where(v => v.Mode == RtDefaultWriteMode.Enforce).ToList();
+        if (enforced.Count > 0)
         {
             logger.LogWarning(
                 "Import into '{TenantId}' rejected: {Count} write(s) of types the caller holds no writer role for (subject '{SubjectId}', principal {PrincipalKind}, roles passed: {RolesKnown})",
-                tenantId, violations.Count, caller.SubjectId, caller.PrincipalKind, caller.Roles != null);
-            throw ExchangeException.DefaultWriteDenied(violations
+                tenantId, enforced.Count, caller.SubjectId, caller.PrincipalKind, caller.Roles != null);
+            throw ExchangeException.DefaultWriteDenied(enforced
                 .Select(v => DefaultWriteGuard.ToMessage(v, securityContext.PrincipalKind, securityContext.Roles))
                 .ToList());
         }

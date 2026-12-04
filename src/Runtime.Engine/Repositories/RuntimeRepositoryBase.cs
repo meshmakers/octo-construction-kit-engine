@@ -590,9 +590,10 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
     ///     on tenants without policies; the stored-type step (AB#10489) holds for every non-system caller; denied
     ///     changes reject the whole set atomically with a <see cref="RuntimeRepositoryException" />.
     ///     <paramref name="addressedCkTypeIdOfDelete" /> is the type a delete by id was addressed with; a record the
-    ///     caller may not see is then refused under that type, as a missing record of it is.
+    ///     caller may not see is then refused under that type, as a missing record of it is. Internal (not private)
+    ///     only so the tests can pass options the public API does not offer (bulk mode, AB#10499).
     /// </summary>
-    private async Task ApplyChangesGuardedAsync(IOctoSession session, ICkCacheService cacheService,
+    internal async Task ApplyChangesGuardedAsync(IOctoSession session, ICkCacheService cacheService,
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         BulkRtMutationOptions options, OperationResult? operationResult = null, bool checkArchiveDefinitions = false,
@@ -652,7 +653,7 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
             {
                 BeforeApplyAsync = () => ThrowIfATargetIsStoredAsAnotherTypeAsync(session, cacheService,
                     entityUpdateInfoList, associationUpdateInfoList, rawStoredEntities, options.DeleteStrategy,
-                    addressedCkTypeIdOfDelete)
+                    addressedCkTypeIdOfDelete, options.UseBulkMode)
             };
         }
 
@@ -674,10 +675,13 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
         IReadOnlyDictionary<RtEntityId, RtEntity?> rawReadsOfTheGuard, DeleteStrategies deleteStrategy,
-        RtCkId<CkTypeId>? addressedCkTypeIdOfDelete)
+        RtCkId<CkTypeId>? addressedCkTypeIdOfDelete, bool insertsCanOverwrite)
     {
+        // A bulk-mode insert can overwrite a stored record (an archived one with InsertOnly, any with Upsert), so it is
+        // judged like a replace (AB#10499); a plain insert of a stored rtId fails with the persistence's duplicate key.
         var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(session,
-                RepositoryDataSource, cacheService, entityUpdateInfoList, associationUpdateInfoList, rawReadsOfTheGuard)
+                RepositoryDataSource, cacheService, entityUpdateInfoList, associationUpdateInfoList, rawReadsOfTheGuard,
+                insertsCanOverwrite)
             .ConfigureAwait(false);
         if (refusal == null)
         {

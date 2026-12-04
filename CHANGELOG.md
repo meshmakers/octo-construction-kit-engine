@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: the stored-type invariant closes its remaining gaps (AB#10499, after AB#10489).** In the write funnel a
+  **replace** now needs the stored record to be of exactly the named type (before: any type derived from it), so naming
+  a concrete base no longer turns an entity of a stricter derived type into a base record; an **insert written in bulk
+  mode** (it replaces an archived record, or any record with `Upsert`) is judged the same way. A plain insert is
+  unchanged: the persistence refuses a stored rtId with its duplicate-key error. **Behaviour change** for the caller
+  path of the RT import: an association edge whose target is stored as another type is dropped like an edge to a
+  missing target (same audit event and skipped list) instead of failing the import, so the answer no longer tells
+  whether the rtId exists (decided by Odin, option A). The graph validation now counts the association ends it answers
+  like missing ones in `octo.datapermissions.stored_type.refusals` (new `path` label value `graph_validation`). Tests
+  cover the default writer rule through a concrete base whose derived type has another writer set, and the bounded
+  upsert oracle of the JSON import. Details: `docs/data-permissions.md`, "Stored-type invariant".
+
 - **Security: a write never reaches an entity stored as another type (AB#10489).** Types share the collection of
   their collection root (every configuration type under `System/Configuration`), and the persistence writes by id, so a
   non-system caller on a tenant without data-policy rules could name an unguarded sibling type (e.g.

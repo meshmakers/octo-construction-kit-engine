@@ -49,22 +49,57 @@ internal static class StoredTypeTargets
         CkTypeGraph addressedTypeGraph, RtCkId<CkTypeId> addressedTypeId, IReadOnlyList<OctoObjectId> rtIds);
 
     /// <summary>
-    ///     The targets of a change set of the write funnel: every update, replace and delete, and both ends of every
-    ///     association change - also an end the same change set inserts: its rtId may already be stored as another type
-    ///     (an insert under a sibling name with the rtId of a guarded entity), and a record that does not exist yet is
-    ///     left to the write path anyway.
+    ///     The targets of a change set of the write funnel, in two groups:
+    ///     <list type="bullet">
+    ///         <item>
+    ///             <c>Subtree</c>: every update and delete, and both ends of every association change - also an end the
+    ///             same change set inserts: its rtId may already be stored as another type (an insert under a sibling
+    ///             name with the rtId of a guarded entity), and a record that does not exist yet is left to the write
+    ///             path anyway. The stored record may be of the named type or a type derived from it.
+    ///         </item>
+    ///         <item>
+    ///             <c>Exact</c> (AB#10499): every replace, and every insert when the change set is written in bulk mode
+    ///             (<paramref name="insertsCanOverwrite" />: the bulk write replaces an archived record under the rtId,
+    ///             or any record with <c>Upsert</c>). Such a write replaces the whole stored record with one of the
+    ///             named type, and the type checks judge a create as exactly the named type, so the stored record must
+    ///             be of exactly that type - otherwise naming a concrete base would turn a record of a stricter derived
+    ///             type into a base record, judged at the base. A plain insert never overwrites: the persistence
+    ///             refuses an rtId that is stored in the collection (any type, archived too) with its duplicate-key
+    ///             error, the same answer for every stored type.
+    ///         </item>
+    ///     </list>
     /// </summary>
-    internal static List<DataPermissionWriteGuard.NotVisibleChange> CollectWriteTargets(
-        IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
-        IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList)
+    internal static (List<DataPermissionWriteGuard.NotVisibleChange> Subtree,
+        List<DataPermissionWriteGuard.NotVisibleChange> Exact) CollectWriteTargets(
+            IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
+            IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList, bool insertsCanOverwrite = false)
     {
-        var targets = new List<DataPermissionWriteGuard.NotVisibleChange>();
+        var subtree = new List<DataPermissionWriteGuard.NotVisibleChange>();
+        var exact = new List<DataPermissionWriteGuard.NotVisibleChange>();
         foreach (var item in entityUpdateInfoList)
         {
-            if (item.ModOption != EntityModOptions.Insert && item.RtId != null)
+            switch (item.ModOption)
             {
-                targets.Add(new DataPermissionWriteGuard.NotVisibleChange(item.CkTypeId, item.RtId.Value,
-                    item.ModOption == EntityModOptions.Delete ? RtDataAction.Delete : RtDataAction.Write));
+                case EntityModOptions.Insert:
+                    if (insertsCanOverwrite && (item.RtEntity?.RtId ?? item.RtId) is { } insertedRtId)
+                    {
+                        exact.Add(new DataPermissionWriteGuard.NotVisibleChange(item.CkTypeId, insertedRtId,
+                            RtDataAction.Write));
+                    }
+
+                    break;
+                case EntityModOptions.Replace when item.RtId != null:
+                    exact.Add(new DataPermissionWriteGuard.NotVisibleChange(item.CkTypeId, item.RtId.Value,
+                        RtDataAction.Write));
+                    break;
+                default:
+                    if (item.RtId != null)
+                    {
+                        subtree.Add(new DataPermissionWriteGuard.NotVisibleChange(item.CkTypeId, item.RtId.Value,
+                            item.ModOption == EntityModOptions.Delete ? RtDataAction.Delete : RtDataAction.Write));
+                    }
+
+                    break;
             }
         }
 
@@ -72,28 +107,33 @@ internal static class StoredTypeTargets
         {
             foreach (var end in new[] { association.Origin, association.Target })
             {
-                targets.Add(new DataPermissionWriteGuard.NotVisibleChange(end.CkTypeId, end.RtId, RtDataAction.Write));
+                subtree.Add(new DataPermissionWriteGuard.NotVisibleChange(end.CkTypeId, end.RtId, RtDataAction.Write));
             }
         }
 
-        return targets;
+        return (subtree, exact);
     }
 
     /// <summary>
-    ///     The first target of the write funnel whose record is stored as a type outside the named type's subtree, or
-    ///     <c>null</c>. The raw reads of the data-permission guard are reused; the others cost one read per named type.
+    ///     The first target of the write funnel whose record is stored as a type outside the named type's subtree (a
+    ///     replace or an overwriting insert: not exactly the named type), or <c>null</c>. The raw reads of the
+    ///     data-permission guard are reused; the others cost one read per named type and group.
     /// </summary>
-    internal static Task<Refusal?> FindFirstStoredAsAnotherTypeAsync(
+    internal static async Task<Refusal?> FindFirstStoredAsAnotherTypeAsync(
         IOctoSession session, IRepositoryDataSource repositoryDataSource, ICkCacheService ckCacheService,
         IReadOnlyList<IEntityUpdateInfo<RtEntity>> entityUpdateInfoList,
         IReadOnlyList<AssociationUpdateInfo> associationUpdateInfoList,
-        IReadOnlyDictionary<RtEntityId, RtEntity?> rawReadsOfTheGuard)
+        IReadOnlyDictionary<RtEntityId, RtEntity?> rawReadsOfTheGuard, bool insertsCanOverwrite = false)
     {
-        return FindFirstStoredAsAnotherTypeAsync(repositoryDataSource.TenantId, ckCacheService,
-            CollectWriteTargets(entityUpdateInfoList, associationUpdateInfoList),
-            (addressedTypeGraph, addressedTypeId, rtIds) => ReadStoredRecordsAsync(session,
-                repositoryDataSource.GetRtCollection<RtEntity>(addressedTypeGraph), addressedTypeId, rtIds,
-                rawReadsOfTheGuard));
+        var (subtree, exact) = CollectWriteTargets(entityUpdateInfoList, associationUpdateInfoList,
+            insertsCanOverwrite);
+        StoredRecordReader read = (addressedTypeGraph, addressedTypeId, rtIds) => ReadStoredRecordsAsync(session,
+            repositoryDataSource.GetRtCollection<RtEntity>(addressedTypeGraph), addressedTypeId, rtIds,
+            rawReadsOfTheGuard);
+        return await FindFirstStoredAsAnotherTypeAsync(repositoryDataSource.TenantId, ckCacheService, exact, read,
+                   exactType: true).ConfigureAwait(false) ??
+               await FindFirstStoredAsAnotherTypeAsync(repositoryDataSource.TenantId, ckCacheService, subtree, read)
+                   .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -113,15 +153,35 @@ internal static class StoredTypeTargets
     /// </param>
     internal static async Task<Refusal?> FindFirstStoredAsAnotherTypeAsync(
         string tenantId, ICkCacheService ckCacheService, IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets,
-        StoredRecordReader readStoredRecords, bool exactType = false)
+        StoredRecordReader readStoredRecords, bool exactType = false) =>
+        (await FindStoredAsAnotherTypeAsync(tenantId, ckCacheService, targets, readStoredRecords, exactType,
+            firstOnly: true).ConfigureAwait(false)).FirstOrDefault();
+
+    /// <summary>
+    ///     Every one of <paramref name="targets" /> that <see cref="FindFirstStoredAsAnotherTypeAsync(string, ICkCacheService, IEnumerable{DataPermissionWriteGuard.NotVisibleChange}, StoredRecordReader, bool)" />
+    ///     would refuse, in the order of the named types (or only the first, <paramref name="firstOnly" />).
+    /// </summary>
+    internal static async Task<IReadOnlyList<Refusal>> FindStoredAsAnotherTypeAsync(
+        string tenantId, ICkCacheService ckCacheService, IEnumerable<DataPermissionWriteGuard.NotVisibleChange> targets,
+        StoredRecordReader readStoredRecords, bool exactType = false, bool firstOnly = false)
     {
+        var refusals = new List<Refusal>();
         foreach (var targetsOfType in targets.GroupBy(target => target.CkTypeId))
         {
             if (!ckCacheService.TryGetRtCkType(tenantId, targetsOfType.Key, out var addressedTypeGraph) ||
                 addressedTypeGraph == null)
             {
                 // Fail closed: a type the CK cache does not know cannot be judged.
-                return new Refusal(targetsOfType.First(), StoredTypeWriteRefusals.Reasons.UnknownType);
+                foreach (var target in targetsOfType)
+                {
+                    refusals.Add(new Refusal(target, StoredTypeWriteRefusals.Reasons.UnknownType));
+                    if (firstOnly)
+                    {
+                        return refusals;
+                    }
+                }
+
+                continue;
             }
 
             var hasDerivedTypes = addressedTypeGraph.GetAllDerivedTypes(false).Any();
@@ -143,14 +203,18 @@ internal static class StoredTypeTargets
                 if (storedByRtId.TryGetValue(target.RtId, out var storedRecord) &&
                     !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(storedRecord, acceptedTypeNames))
                 {
-                    return new Refusal(target, storedRecord.CkTypeId == null
+                    refusals.Add(new Refusal(target, storedRecord.CkTypeId == null
                         ? StoredTypeWriteRefusals.Reasons.UntypedRecord
-                        : StoredTypeWriteRefusals.Reasons.AnotherType);
+                        : StoredTypeWriteRefusals.Reasons.AnotherType));
+                    if (firstOnly)
+                    {
+                        return refusals;
+                    }
                 }
             }
         }
 
-        return null;
+        return refusals;
     }
 
     /// <summary>

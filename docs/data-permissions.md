@@ -139,7 +139,8 @@ AB#10108 completes the import path:
   decided first; the check runs before anything of the bulk is written or deleted. An edge whose origin is not part of
   the bulk is refused when the caller may not write that origin: Denied type, a record stored as another type, or under
   an owned-only grant a record of another owner or no stored record at all (4973). An edge target stored as a type
-  outside the named target type's subtree is refused earlier by the stored-type step, answered like a missing entity.
+  outside the named target type's subtree is dropped like an edge to a missing target (AB#10499, see "Stored-type
+  invariant"); the rest of the file is imported.
 - **Stored derived type.** Since AB#10489 an import under a base type of a stored derived record is refused by the
   stored-type step (an upsert must name exactly the stored type), answered like a missing entity, before the data-policy
   check. The data-policy check still judges by the stricter of the imported type's and the stored type's access
@@ -262,16 +263,31 @@ lies in the named type's subtree, so `writeAccess` and the default writer rule j
 
 | Path | Check |
 |---|---|
-| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation; both ends of every association change, also an end the same change set inserts. Before it, the graph validation answers an association end stored outside the named subtree like a missing end (caller sessions) |
+| Write funnel (`ApplyChangesAsync`, `UpdateOneRtEntityByIdAsync`, `DeleteOneRtEntityByRtIdAsync`, ... - GraphQL, REST, MCP, adapters on caller sessions) | `StoredTypeTargets` in `BeforeApplyAsync`, after the type-only checks and the rule validation; both ends of every association change, also an end the same change set inserts; a replace, and an insert written in bulk mode, with the exact type (AB#10499, below). Before it, the graph validation answers an association end stored outside the named subtree like a missing end (caller sessions) |
 | Filter writes (engine-mongodb `Mutation`) | the match filter carries the `ckTypeId` pre-filter of the named type's subtree, like every read; a sibling or untyped record never matches. This part ships in engine-mongodb (PR 304, same release as this engine package); an engine package without it leaves filter writes open |
 | `BulkInsertRtEntitiesAsync` (upsert), `BulkRtAssociationsAsync` | `StoredTypeTargets` before the batch, non-system sessions |
-| RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction) |
+| RT import, caller path (`ImportAsCallerAsync`, runs on a system session) | YAML: the whole file before the first write; JSON: each bulk before it is written (one transaction). An entity stored as another type fails the import; an association edge whose target is stored as another type is dropped like an edge to a missing target (AB#10499, below) |
 
-**Creates and upserts name the exact type.** The type checks judge a create or replace of the bulk import and the RT
-import as exactly the named type (`ExactType`), so an existing record of such a target must be stored as exactly that
-type, not as a type derived from it (`exactType` of `StoredTypeTargets`): naming a concrete base type must not replace
-an entity of a derived type with a stricter `writeAccess` block or another writer set. For a named type with derived
-types this reads the record even where the collection holds no type outside the subtree.
+**Creates, replaces and upserts name the exact type.** A write that replaces the whole stored record writes it as the
+named type, and the type checks judge a create as exactly the named type (`ExactType`). So an existing record of such a
+target must be stored as exactly that type, not as a type derived from it (`exactType` of `StoredTypeTargets`): naming
+a concrete base type must not turn an entity of a derived type with a stricter `writeAccess` block or another writer
+set into a base record. This holds for the bulk import and the RT import (create or replace), and since AB#10499 in the
+write funnel for every **replace** and for an **insert written in bulk mode** (`BulkRtMutationOptions.UseBulkMode`: the
+bulk write replaces an archived record under the rtId with `InsertOnly`, any record with `Upsert`). A plain funnel
+insert never overwrites: the persistence refuses an rtId stored in the collection (any type, archived included) with
+its duplicate-key error, the same answer whatever the stored type (engine-mongodb
+`StoredTypeWriteInvariantIntegrationTests`). For a named type with derived types this reads the record even where the
+collection holds no type outside the subtree. An update, delete or association end accepts the subtree; there
+`writeAccess` and the default writer rule judge every derived type of the named one (tested for both, AB#10499).
+
+**RT import edge targets (AB#10499, decided by Odin 2026-12-03, option A).** On the caller path an association edge
+whose target rtId is stored as a type outside the named type's subtree is answered exactly like an edge to a missing
+target: the dangling-edge filter (AB#5005) drops it, with the same audit event and the same entry in the skipped
+associations; the entity of the file is imported, nothing is attached to the stored record, and the refusal is counted
+(`rt_import`). Before, the import failed for such a target while an edge to a missing target was dropped, so a caller
+learned that the rtId exists. A named type the CK cache does not know still fails the import (whether or not the rtId
+exists). Refusing a missing target instead (option B) would have broken partial imports and JSON forward references.
 
 **Fail closed.**
 
@@ -288,7 +304,8 @@ types this reads the record even where the collection holds no type outside the 
   is read; only an **abstract** type above the collection roots skips the read.
 
 Every refusal is counted in `octo.datapermissions.stored_type.refusals` (meter `Meshmakers.Octo.DataPermissions`,
-labels `path` = `write_funnel` / `bulk_import` / `rt_import` and `reason` = `another_type` / `unknown_type` /
+labels `path` = `write_funnel` / `bulk_import` / `rt_import` / `graph_validation` (a caller's association end the
+graph validation answers like a missing one, AB#10499) and `reason` = `another_type` / `unknown_type` /
 `untyped_record` / `untyped_target`; no tenant, subject, type or id label).
 
 **Cost.** One raw `DocumentsAsync` per named type and change set, only for a type whose collection holds a concrete type
@@ -309,20 +326,30 @@ the named type's input, creates and upserts of the imports name the exact type).
 
 **Known limitations.**
 
-- **Upsert existence oracle.** A bulk-import or RT-import upsert of an rtId that does not exist creates the entity,
+- **Upsert existence oracle.** A bulk-import or RT-import upsert (and a bulk-mode funnel insert) of an rtId that does not exist creates the entity,
   while an rtId stored as another type is refused. A caller who may write the named type therefore learns that an rtId
   it already holds exists under another type. The answers cannot be made identical without creating a second record
   under the same `_id`. The oracle needs a known ObjectId (not guessable), reveals no content and writes nothing. The
   type-only checks (`writeAccess`, the default writer rule) run first, on the JSON path over the whole file before any
-  bulk, so a caller they refuse learns nothing.
+  bulk, so a caller they refuse learns nothing (tested: `ImportRtModelCommandStoredTypeTests`
+  `Json_ACallerTheTypeOnlyChecksRefuse_GetsTheSameAnswerForAStoredAndAMissingRtId`). An RT-import edge target is no
+  oracle any more (above).
 - System sessions (pipelines on system sessions, blueprint seeds, migrations) are not judged.
+- **Exception details in Development.** A refused write and a write of a missing rtId carry the same message and codes,
+  but not the same stack trace: a host that exposes exception details (asset-repo GraphQL `extensions.details`, on in
+  the Development environment or with `GraphQl:ExposeExceptionDetails=true`) shows where the refusal was raised. Keep
+  details off on shared environments (the default outside Development).
 
 **Tests.** `StoredTypeWriteInvariantTests` (the five governance rewrites of the repro, the MCP update and delete paths,
-replace, both association ends, an end inserted in the same change set, default writer rule in Enforce, fail closed for
+replace, a replace named as a concrete base of a stored derived type, a bulk-mode insert with a guarded rtId, both
+association ends, an end inserted in the same change set, default writer rule in Enforce (also through a concrete base
+whose derived type has another writer set), fail closed for
 an unknown named type (rule validation in the funnel, the step on the bulk path), an untyped record, an untyped bulk
 entity and a concrete type without a root, bulk import,
 controls, the refusal counter), `HiddenOrMissingAddressingTests` (without policies), `ImportRtModelCommandStoredTypeTests`
-(YAML, JSON, association target, untyped entity or edge target), `CkV2CompileTests` (no tightening of inherited access), `GraphRuleEngineTests` (a caller end stored as another type answered like a missing end),
+(YAML, JSON, an edge target stored as another type answered like a missing target, the bounded upsert oracle, untyped
+entity or edge target), `CkV2CompileTests` (no tightening of inherited access), `GraphRuleEngineTests` (a caller end
+stored as another type answered like a missing end, and counted),
 engine-mongodb `StoredTypeWriteInvariantIntegrationTests` (funnel, delete by id, filter writes, raw reads of archived
 records, and a sibling-stored association end answered exactly like a missing one, on MongoDB with the real graph
 validation).

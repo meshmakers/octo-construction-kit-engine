@@ -73,6 +73,10 @@ internal class ImportRtModelCommand(
     // AB#9651: the edges the dangling filter (AB#5005) dropped in the last import; blueprint seeds defer them.
     private readonly List<RtImportSkippedAssociation> _skippedAssociations = [];
 
+    // AB#10499: edge targets of a caller import that are stored as a type outside the named one. They are answered
+    // like a missing target: the dangling-edge filter drops the edge (same audit event, same skipped list).
+    private readonly HashSet<(RtCkId<CkTypeId> CkTypeId, OctoObjectId RtId)> _edgeTargetsAnsweredAsMissing = [];
+
     // AB#8255: formula changes the seed declares for computed columns of activated archives, applied as versioned changes
     // with backfill through the archive lifecycle after the commit; and the outcome of each.
     private readonly ConcurrentQueue<(OctoObjectId ArchiveRtId, string? ArchiveName, ArchiveSeedFormulaChange Change)>
@@ -112,6 +116,7 @@ internal class ImportRtModelCommand(
         _pendingArchiveColumns.Clear();
         _archiveColumnAdditions.Clear();
         _skippedAssociations.Clear();
+        _edgeTargetsAnsweredAsMissing.Clear();
         _pendingFormulaChanges.Clear();
         _archiveFormulaChanges.Clear();
         _archiveLifecycle = null;
@@ -486,7 +491,10 @@ internal class ImportRtModelCommand(
     /// record without a stored type, or a named type the CK cache does not know): the import writes by id, so naming
     /// an unguarded sibling would otherwise overwrite a guarded entity past <c>writeAccess</c> and the default writer
     /// rule. Runs over the whole YAML file before the first write, and over each bulk of a JSON file before that bulk is
-    /// written (the import is one transaction); fails the import answered like a missing entity. An entity or edge target
+    /// written (the import is one transaction); an entity fails the import answered like a missing entity, an edge target
+    /// stored as another type is answered like a missing edge target (AB#10499, option A: the dangling-edge filter drops
+    /// the edge with the same audit event and skipped list). A named type the CK cache does not know fails the import
+    /// (fail closed, whether or not the rtId exists). An entity or edge target
     /// without a CK type cannot be judged and fails the import with its own message (fail closed). Every refusal is
     /// counted (<see cref="StoredTypeWriteRefusals" />). The system path (no caller: blueprint seed,
     /// <c>ImportModelAsync</c>, <c>ImportTextAsync</c>) is not checked.
@@ -525,12 +533,31 @@ internal class ImportRtModelCommand(
             return StoredTypeTargets.ByRtId(records);
         };
         var refusal = await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
-                          cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false) ??
-                      await StoredTypeTargets.FindFirstStoredAsAnotherTypeAsync(runtimeRepository.TenantId,
-                          cacheService, targets.AssociationTargets, read).ConfigureAwait(false);
+            cacheService, targets.Entities, read, exactType: true).ConfigureAwait(false);
         if (refusal == null)
         {
-            return;
+            // AB#10499 (decided by Odin, option A): an edge target stored as another type is answered exactly like a
+            // missing target - the dangling-edge filter drops the edge with the same audit event and skipped list, and
+            // nothing is written to the stored record. A named type the CK cache does not know still fails the import
+            // (it is refused whether or not the target exists, so it tells nothing).
+            foreach (var edgeRefusal in await StoredTypeTargets.FindStoredAsAnotherTypeAsync(
+                         runtimeRepository.TenantId, cacheService, targets.AssociationTargets, read)
+                         .ConfigureAwait(false))
+            {
+                if (edgeRefusal.Reason == StoredTypeWriteRefusals.Reasons.UnknownType)
+                {
+                    refusal = edgeRefusal;
+                    break;
+                }
+
+                StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.RtImport, edgeRefusal.Reason);
+                _edgeTargetsAnsweredAsMissing.Add((edgeRefusal.Target.CkTypeId, edgeRefusal.Target.RtId));
+            }
+
+            if (refusal == null)
+            {
+                return;
+            }
         }
 
         StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.RtImport, refusal.Reason);
@@ -1218,7 +1245,10 @@ internal class ImportRtModelCommand(
             }
         }
 
-        var (kept, skippedCount, samples) = PartitionDanglingAssociations(validIds, importAssociations);
+        // AB#10499: an edge target the caller preflight found stored as another type does not exist under the named
+        // type, whatever the typed read or the entities of the file say: the edge is dropped like a dangling one.
+        var (kept, skippedCount, samples) = PartitionDanglingAssociations(validIds, importAssociations,
+            answeredAsMissing: _edgeTargetsAnsweredAsMissing);
         if (skippedCount == 0)
         {
             return kept;
@@ -1428,11 +1458,13 @@ internal class ImportRtModelCommand(
     /// <summary>
     /// Pure partition of import associations into kept (both endpoints in
     /// <paramref name="validEndpointIds"/>) and skipped (dangling), with a bounded human-readable
-    /// sample of the skipped edges. Exposed as the testable seam of the AB#5005 filter.
+    /// sample of the skipped edges. Exposed as the testable seam of the AB#5005 filter. A target named in
+    /// <paramref name="answeredAsMissing"/> (stored as another type, AB#10499) counts as missing.
     /// </summary>
     internal static (List<RtAssociation> Kept, int SkippedCount, List<string> SkippedSamples)
         PartitionDanglingAssociations(ISet<OctoObjectId> validEndpointIds,
-            IReadOnlyList<RtAssociation> importAssociations, int sampleCap = 10)
+            IReadOnlyList<RtAssociation> importAssociations, int sampleCap = 10,
+            IReadOnlySet<(RtCkId<CkTypeId> CkTypeId, OctoObjectId RtId)>? answeredAsMissing = null)
     {
         var kept = new List<RtAssociation>(importAssociations.Count);
         var samples = new List<string>();
@@ -1441,7 +1473,8 @@ internal class ImportRtModelCommand(
         foreach (var association in importAssociations)
         {
             var originOk = validEndpointIds.Contains(association.OriginRtId);
-            var targetOk = validEndpointIds.Contains(association.TargetRtId);
+            var targetOk = validEndpointIds.Contains(association.TargetRtId) &&
+                           answeredAsMissing?.Contains((association.TargetCkTypeId, association.TargetRtId)) != true;
             if (originOk && targetOk)
             {
                 kept.Add(association);

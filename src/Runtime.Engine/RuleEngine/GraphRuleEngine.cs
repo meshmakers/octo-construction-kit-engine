@@ -7,6 +7,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.RuleEngine;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Messages;
 using Meshmakers.Octo.Runtime.Engine.Security;
 
@@ -589,8 +590,20 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 : StoredTypeMatch.AcceptedStoredTypeNames(ckTypeGraph);
             foreach (var rtEntity in rtEntityIdGrouping)
             {
-                if (!d.TryGetValue(rtEntity.RtId, out var rtEntityValue) || (acceptedTypeNames != null &&
-                        !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(rtEntityValue, acceptedTypeNames)))
+                var isStored = d.TryGetValue(rtEntity.RtId, out var rtEntityValue);
+                var isStoredAsAnotherType = isStored && acceptedTypeNames != null &&
+                                            !StoredTypeMatch.IsStoredStrictlyAsAcceptedType(rtEntityValue!,
+                                                acceptedTypeNames);
+                if (isStoredAsAnotherType)
+                {
+                    // AB#10499: counted like every other refusal of the stored-type step (bounded labels only).
+                    StoredTypeWriteRefusals.Count(StoredTypeWriteRefusals.Paths.GraphValidation,
+                        rtEntityValue!.CkTypeId == null
+                            ? StoredTypeWriteRefusals.Reasons.UntypedRecord
+                            : StoredTypeWriteRefusals.Reasons.AnotherType);
+                }
+
+                if (!isStored || isStoredAsAnotherType)
                 {
                     operationResult.AddMessage(MessageCodes.EntityNotFound(
                         originFileResolver.Resolve(repositoryDataSource.TenantId),
@@ -599,7 +612,7 @@ internal class GraphRuleEngine(ICkCacheService ckCache) : IGraphRuleEngine
                 }
                 else
                 {
-                    result.Add(rtEntity, rtEntityValue);
+                    result.Add(rtEntity, rtEntityValue!);
                 }
             }
         }

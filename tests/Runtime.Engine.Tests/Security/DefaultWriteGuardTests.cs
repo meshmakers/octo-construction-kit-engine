@@ -303,7 +303,8 @@ public class DefaultWriteGuardTests
         var result = new OperationResult();
 
         await DefaultWriteGuard.ReportAsync([violation], Tenant,
-            RtSecurityContext.ForUser("client-x", [], RtPrincipalKind.Client), "write funnel", sink, logger, result);
+            RtSecurityContext.ForUser("client-x", [], RtPrincipalKind.Client) with { ClientId = "client-x" },
+            "write funnel", sink, logger, result);
 
         Assert.False(result.HasErrors);
 

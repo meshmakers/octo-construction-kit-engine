@@ -14,9 +14,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   warning per type, operation and mode of a write call, on every write path including the RT import:
   `Default writer rule (Enforce, refused)` or `(AuditOnly, not blocked)`, with client id, principal kind, the caller's
   roles, operation, type, tenant, path, channel and writer set. The AuditOnly line no longer names the subject: it
-  carries the client id of a client-credentials caller and `none` for users, so neither line ever contains a user's
-  `sub`, a token, an entity id or attribute values (the audit event in the tenant keeps the subject). Details:
-  `docs/data-permissions.md`, "Service log line (both modes)".
+  names the client id from the new `RtSecurityContext.ClientId` (the token's `client_id`, set by the service; `none`
+  when unset), never the subject, which is a user's `sub` also for delegated tokens of principal kind Client. So no
+  line contains a user's `sub`, a token, an entity id or attribute values (the audit event in the tenant keeps the
+  subject). An AuditOnly violation of a change set an Enforce violation refused is logged as `(AuditOnly, change set
+  refused)`. Details: `docs/data-permissions.md`, "Service log line (both modes)".
 
 - **Security: per-type replacement writer sets in the default writer rule (AB#10487).** `RtDefaultWritePolicy` takes
   `RolesByType` (`DataPermissions:DefaultWriters:RolesByType:<Model/Type>`): a type listed there, and every type derived

@@ -25,6 +25,10 @@ public class DefaultWriteRefusalLogTests
         new(mode, RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
             RtDefaultWritePolicy.DefaultRolesByType, typeRolesMode);
 
+    // A client-credentials caller: its subject is its client id, and the service sets ClientId from the client_id claim.
+    private static RtSecurityContext ClientCaller() =>
+        RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client) with { ClientId = ClientId };
+
     private static ICkCacheService Cache()
     {
         var cache = A.Fake<ICkCacheService>();
@@ -52,7 +56,7 @@ public class DefaultWriteRefusalLogTests
     {
         // The observed case: TypeRolesMode=Enforce, a role-less client creates a HelmRepositoryConfiguration (179).
         var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
-            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(HelmRepositoryType));
+            ClientCaller(), Create(HelmRepositoryType));
 
         Assert.True(result.HasErrors);
         Assert.Equal(179, Assert.Single(result.Messages).MessageNumber);
@@ -74,7 +78,7 @@ public class DefaultWriteRefusalLogTests
     public async Task Enforce_BroadWriterSetRefusal_IsLoggedWithTheDefaultWriterSet()
     {
         var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.Enforce),
-            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(DashboardType));
+            ClientCaller(), Create(DashboardType));
 
         Assert.Equal(178, Assert.Single(result.Messages).MessageNumber);
         var entry = Assert.Single(logger.Entries);
@@ -87,7 +91,7 @@ public class DefaultWriteRefusalLogTests
     public async Task AuditOnly_SameWrite_LogsTheSameFieldsWithItsModeAndPasses()
     {
         var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.AuditOnly),
-            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(HelmRepositoryType));
+            ClientCaller(), Create(HelmRepositoryType));
 
         Assert.False(result.HasErrors);
         var entry = Assert.Single(logger.Entries);
@@ -106,7 +110,7 @@ public class DefaultWriteRefusalLogTests
 
         var (logger, result, violations) =
             await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
-                RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), targets);
+                ClientCaller(), targets);
 
         Assert.Equal(50, violations.Count);
         Assert.Equal(50, result.Messages.Count);
@@ -143,32 +147,59 @@ public class DefaultWriteRefusalLogTests
     }
 
     [Theory]
-    [InlineData(RtPrincipalKind.Client, ClientId, ClientId)]
-    [InlineData(RtPrincipalKind.Interactive, UserSub, "none")]
-    [InlineData(RtPrincipalKind.Unknown, UserSub, "none")]
-    [InlineData(RtPrincipalKind.Client, null, "none")]
-    [InlineData(RtPrincipalKind.Client, "bad\nclient", "bad_client")]
-    public void LoggableClientId_NamesOnlyClientCredentialCallers(RtPrincipalKind kind, string? subjectId,
-        string expected)
+    [InlineData(ClientId, ClientId)]
+    [InlineData(null, "none")]
+    [InlineData("  ", "none")]
+    [InlineData("bad\nclient", "bad_client")]
+    public void LoggableClientId_NamesTheClientIdOnly(string? clientId, string expected)
     {
-        Assert.Equal(expected, DefaultWriteGuard.LoggableClientId(subjectId, kind));
+        Assert.Equal(expected, DefaultWriteGuard.LoggableClientId(clientId));
     }
 
     [Fact]
-    public void LogDecisions_RtImportPath_LogsTheEnforceRefusal()
+    public async Task Enforce_DelegatedCallerOfKindClient_LogsItsClientIdNeverTheUsersSub()
     {
-        // The RT import refuses the whole file; it logs through the same helper before it throws.
-        var logger = new CapturingLogger();
-        var violation = new DefaultWriteViolation(Create(DeploymentSiteType), Rt(DeploymentSiteType),
-            ["CommunicationManagement", "TenantManagement"], RtDefaultWriteMode.Enforce, ByTypeWriterSet: true);
+        // An on-behalf-of or impersonating token is rated principal kind Client, but its subject is the user's sub.
+        var delegated = RtSecurityContext.ForUser(UserSub, ["Development"], RtPrincipalKind.Client) with
+        {
+            ClientId = "mcp-agent"
+        };
 
-        DefaultWriteGuard.LogDecisions([violation], Tenant, UserSub, RtPrincipalKind.Interactive, [], null,
-            DefaultWriteGuard.PathRtImport, logger);
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            delegated, Create(HelmRepositoryType));
+
+        Assert.True(result.HasErrors);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal("mcp-agent", entry.Value("ClientId"));
+        Assert.DoesNotContain(UserSub, entry.Message);
+        Assert.All(entry.Values, v => Assert.NotEqual(UserSub, v.Value?.ToString()));
+    }
+
+    [Fact]
+    public async Task ClientCallerWithoutClientId_IsNamedNone_NotByItsSubject()
+    {
+        var (logger, _, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            RtSecurityContext.ForUser(UserSub, [], RtPrincipalKind.Client), Create(HelmRepositoryType));
 
         var entry = Assert.Single(logger.Entries);
-        Assert.StartsWith("Default writer rule (Enforce, refused)", entry.Message);
-        Assert.Equal(DefaultWriteGuard.PathRtImport, entry.Value("Path"));
+        Assert.Equal("none", entry.Value("ClientId"));
         Assert.DoesNotContain(UserSub, entry.Message);
+    }
+
+    [Fact]
+    public async Task MixedCall_AuditOnlyViolationOfARefusedChangeSet_IsNotCalledNotBlocked()
+    {
+        // The broad set is AuditOnly (Dashboard), the type set Enforce (HelmRepositoryConfiguration): the whole change
+        // set is refused, so the AuditOnly line must not claim the write went ahead.
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            ClientCaller(), Create(DashboardType), Create(HelmRepositoryType));
+
+        Assert.True(result.HasErrors);
+        Assert.Equal(2, logger.Entries.Count);
+        Assert.Contains(logger.Entries, e => e.Message.StartsWith("Default writer rule (Enforce, refused)"));
+        Assert.Contains(logger.Entries,
+            e => e.Message.StartsWith("Default writer rule (AuditOnly, change set refused)") &&
+                 e.Value("CkTypeId").Contains(DashboardType));
     }
 
     internal sealed class CapturingLogger : ILogger

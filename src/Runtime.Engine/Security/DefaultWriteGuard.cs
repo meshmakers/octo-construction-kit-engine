@@ -113,7 +113,7 @@ internal static class DefaultWriteGuard
         }
 
         CountDecisions(violations, securityContext.PrincipalKind, path);
-        LogDecisions(violations, tenantId, securityContext.SubjectId, securityContext.PrincipalKind,
+        LogDecisions(violations, tenantId, securityContext.ClientId, securityContext.PrincipalKind,
             securityContext.Roles, securityContext.WriteChannel, path, logger);
         foreach (var violation in violations.Where(v => v.Mode == RtDefaultWriteMode.Enforce))
         {
@@ -129,26 +129,26 @@ internal static class DefaultWriteGuard
     }
 
     /// <summary>
-    ///     The client id the service log may name for a caller: the subject of a client-credentials caller (its subject
-    ///     is its client id), <c>none</c> for every other caller. A user's <c>sub</c> is never logged.
+    ///     The client id the service log names for a caller: the token's <c>client_id</c> as the service set it on the
+    ///     session (<see cref="RtSecurityContext.ClientId" />), on one line and at most 128 characters; <c>none</c> when
+    ///     it is not known. Never the subject id: a delegated or impersonating token of principal kind Client carries the
+    ///     user's <c>sub</c> as its subject.
     /// </summary>
-    internal static string LoggableClientId(string? subjectId, RtPrincipalKind principalKind) =>
-        principalKind == RtPrincipalKind.Client && !string.IsNullOrWhiteSpace(subjectId)
-            ? Sanitize(subjectId)
-            : "none";
+    internal static string LoggableClientId(string? clientId) =>
+        string.IsNullOrWhiteSpace(clientId) ? "none" : Sanitize(clientId);
 
     /// <summary>
     ///     One structured warning in the service log per violated type, operation and mode of a write call (a batch of
-    ///     50 creates of one type is one line), in both modes: Enforce (<c>refused</c>) and AuditOnly
-    ///     (<c>not blocked</c>). The log is how operators see in the cluster's log store which callers and types the rule
-    ///     refuses, or would refuse before a cluster switches to Enforce; the audit event lands in the tenant's event
-    ///     repository only. Fields: mode, outcome, writer set (<c>default</c> or <c>type</c>), writer roles, operation,
-    ///     type, path, write channel, principal kind, the caller's role names, the client id of a client-credentials
-    ///     caller (<see cref="LoggableClientId" />) and the tenant id. Never a token, a user's <c>sub</c> or name, an
-    ///     entity id or attribute values.
+    ///     50 creates of one type is one line), in both modes: Enforce (<c>refused</c>) and AuditOnly (<c>not blocked</c>,
+    ///     or <c>change set refused</c> when an Enforce violation of the same call refuses the whole change set). The log
+    ///     is how operators see in the cluster's log store which callers and types the rule refuses, or would refuse
+    ///     before a cluster switches to Enforce; the audit event lands in the tenant's event repository only. Fields:
+    ///     mode, outcome, writer set (<c>default</c> or <c>type</c>), writer roles, operation, type, path, write channel,
+    ///     principal kind, the caller's role names, the client id (<see cref="LoggableClientId" />) and the tenant id.
+    ///     Never a token, a user's <c>sub</c> or name, an entity id or attribute values.
     /// </summary>
     internal static void LogDecisions(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
-        string? subjectId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
+        string? clientId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
         string path, ILogger? logger)
     {
         if (logger == null || violations.Count == 0)
@@ -156,14 +156,17 @@ internal static class DefaultWriteGuard
             return;
         }
 
-        var clientId = LoggableClientId(subjectId, principalKind);
+        var loggedClientId = LoggableClientId(clientId);
+        var changeSetRefused = violations.Any(v => v.Mode == RtDefaultWriteMode.Enforce);
         var callerRoles = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
         foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation, v.Mode)))
         {
-            var enforced = violation.Mode == RtDefaultWriteMode.Enforce;
+            var outcome = violation.Mode == RtDefaultWriteMode.Enforce ? "refused"
+                : changeSetRefused ? "change set refused"
+                : "not blocked";
             logger.LogWarning(
                 "Default writer rule ({Mode}, {Outcome}): client '{ClientId}' ({PrincipalKind}, roles: {Roles}) operation '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}] ({WriterSet} writer set)",
-                violation.Mode, enforced ? "refused" : "not blocked", clientId, principalKind, callerRoles,
+                violation.Mode, outcome, loggedClientId, principalKind, callerRoles,
                 violation.Target.Operation, violation.CkTypeId.SemanticVersionedFullName, tenantId, path,
                 writeChannel ?? "none",
                 violation.WriterRoles.Count == 0 ? "none" : string.Join(", ", violation.WriterRoles),

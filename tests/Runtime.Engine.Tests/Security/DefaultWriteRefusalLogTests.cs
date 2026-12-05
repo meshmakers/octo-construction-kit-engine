@@ -1,0 +1,196 @@
+using FakeItEasy;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
+using Meshmakers.Octo.Runtime.Engine.Security;
+using Microsoft.Extensions.Logging;
+using Xunit;
+using static Meshmakers.Octo.Runtime.Engine.Tests.Security.DefaultWriteTestModel;
+
+namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
+
+/// <summary>
+///     The service log line of the default writer rule (AB#10584): every refusal in Enforce is logged once per type,
+///     operation and mode of a write call, with the same fields as the AuditOnly line (type, writer set, mode, outcome,
+///     client id where known), and no line ever carries a user's <c>sub</c>, a token, an entity id or attribute values.
+/// </summary>
+public class DefaultWriteRefusalLogTests
+{
+    private const string Tenant = "tenant1";
+    private const string ClientId = "pipeline-client";
+    private const string UserSub = "3f6c1a2e-user-sub-4711";
+
+    private static RtDefaultWritePolicy Policy(RtDefaultWriteMode mode, RtDefaultWriteMode typeRolesMode) =>
+        new(mode, RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
+            RtDefaultWritePolicy.DefaultRolesByType, typeRolesMode);
+
+    private static ICkCacheService Cache()
+    {
+        var cache = A.Fake<ICkCacheService>();
+        Register(cache, Tenant);
+        return cache;
+    }
+
+    private static TypeWriteTarget Create(string type) =>
+        new(Rt(type), OctoObjectId.GenerateNewId(), TypeWriteAccessGuard.OperationCreate, ExactType: true);
+
+    private static async Task<(CapturingLogger Logger, OperationResult Result, IReadOnlyList<DefaultWriteViolation>
+            Violations)>
+        RunAsync(RtDefaultWritePolicy policy, RtSecurityContext caller, params TypeWriteTarget[] targets)
+    {
+        var violations = DefaultWriteGuard.Find(Cache(), Tenant, caller, PolicyTable(), policy, targets);
+        var logger = new CapturingLogger();
+        var result = new OperationResult();
+        await DefaultWriteGuard.ReportAsync(violations, Tenant, caller, DefaultWriteGuard.PathWriteFunnel, null,
+            logger, result);
+        return (logger, result, violations);
+    }
+
+    [Fact]
+    public async Task Enforce_RoleLessClientCreateOfTypeWriterSetType_IsRefusedAndLoggedOnce()
+    {
+        // The observed case: TypeRolesMode=Enforce, a role-less client creates a HelmRepositoryConfiguration (179).
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(HelmRepositoryType));
+
+        Assert.True(result.HasErrors);
+        Assert.Equal(179, Assert.Single(result.Messages).MessageNumber);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(LogLevel.Warning, entry.Level);
+        Assert.StartsWith("Default writer rule (Enforce, refused)", entry.Message);
+        Assert.Equal("Enforce", entry.Value("Mode"));
+        Assert.Equal("refused", entry.Value("Outcome"));
+        Assert.Equal(ClientId, entry.Value("ClientId"));
+        Assert.Equal("Client", entry.Value("PrincipalKind"));
+        Assert.Equal("none", entry.Value("Roles"));
+        Assert.Equal(TypeWriteAccessGuard.OperationCreate, entry.Value("Operation"));
+        Assert.Contains(HelmRepositoryType, entry.Value("CkTypeId"));
+        Assert.Equal("type", entry.Value("WriterSet"));
+        Assert.Equal(DefaultWriteGuard.PathWriteFunnel, entry.Value("Path"));
+    }
+
+    [Fact]
+    public async Task Enforce_BroadWriterSetRefusal_IsLoggedWithTheDefaultWriterSet()
+    {
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.Enforce, RtDefaultWriteMode.Enforce),
+            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(DashboardType));
+
+        Assert.Equal(178, Assert.Single(result.Messages).MessageNumber);
+        var entry = Assert.Single(logger.Entries);
+        Assert.StartsWith("Default writer rule (Enforce, refused)", entry.Message);
+        Assert.Equal("default", entry.Value("WriterSet"));
+        Assert.Contains(DashboardType, entry.Value("CkTypeId"));
+    }
+
+    [Fact]
+    public async Task AuditOnly_SameWrite_LogsTheSameFieldsWithItsModeAndPasses()
+    {
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.AuditOnly),
+            RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), Create(HelmRepositoryType));
+
+        Assert.False(result.HasErrors);
+        var entry = Assert.Single(logger.Entries);
+        Assert.StartsWith("Default writer rule (AuditOnly, not blocked)", entry.Message);
+        Assert.Equal("AuditOnly", entry.Value("Mode"));
+        Assert.Equal("not blocked", entry.Value("Outcome"));
+        Assert.Equal(ClientId, entry.Value("ClientId"));
+        Assert.Equal("type", entry.Value("WriterSet"));
+        Assert.Contains(HelmRepositoryType, entry.Value("CkTypeId"));
+    }
+
+    [Fact]
+    public async Task Enforce_BatchOfOneTypeAndOperation_IsOneLine()
+    {
+        var targets = Enumerable.Range(0, 50).Select(_ => Create(HelmRepositoryType)).ToArray();
+
+        var (logger, result, violations) =
+            await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+                RtSecurityContext.ForUser(ClientId, [], RtPrincipalKind.Client), targets);
+
+        Assert.Equal(50, violations.Count);
+        Assert.Equal(50, result.Messages.Count);
+        Assert.Single(logger.Entries);
+    }
+
+    [Fact]
+    public async Task Enforce_UserCaller_LogsNeitherSubNorTokenNorEntityId()
+    {
+        // A signed-in user: its subject id is the token's sub; the line names no client id for it, and neither the
+        // message nor any structured value carries the sub or the entity id. (The guard never receives a token.)
+        var target = Create(HelmRepositoryType);
+        var (logger, result, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            RtSecurityContext.ForUser(UserSub, ["Reader"], RtPrincipalKind.Interactive), target);
+
+        Assert.True(result.HasErrors);
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal("none", entry.Value("ClientId"));
+        Assert.Equal("Interactive", entry.Value("PrincipalKind"));
+        Assert.DoesNotContain(UserSub, entry.Message);
+        Assert.DoesNotContain(target.RtId!.Value.ToString(), entry.Message);
+        Assert.All(entry.Values, v => Assert.NotEqual(UserSub, v.Value?.ToString()));
+    }
+
+    [Fact]
+    public async Task AuditOnly_UserCaller_LogsNoSubEither()
+    {
+        var (logger, _, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.AuditOnly),
+            RtSecurityContext.ForUser(UserSub, [], RtPrincipalKind.Interactive), Create(HelmRepositoryType));
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.DoesNotContain(UserSub, entry.Message);
+        Assert.Equal("none", entry.Value("ClientId"));
+    }
+
+    [Theory]
+    [InlineData(RtPrincipalKind.Client, ClientId, ClientId)]
+    [InlineData(RtPrincipalKind.Interactive, UserSub, "none")]
+    [InlineData(RtPrincipalKind.Unknown, UserSub, "none")]
+    [InlineData(RtPrincipalKind.Client, null, "none")]
+    [InlineData(RtPrincipalKind.Client, "bad\nclient", "bad_client")]
+    public void LoggableClientId_NamesOnlyClientCredentialCallers(RtPrincipalKind kind, string? subjectId,
+        string expected)
+    {
+        Assert.Equal(expected, DefaultWriteGuard.LoggableClientId(subjectId, kind));
+    }
+
+    [Fact]
+    public void LogDecisions_RtImportPath_LogsTheEnforceRefusal()
+    {
+        // The RT import refuses the whole file; it logs through the same helper before it throws.
+        var logger = new CapturingLogger();
+        var violation = new DefaultWriteViolation(Create(DeploymentSiteType), Rt(DeploymentSiteType),
+            ["CommunicationManagement", "TenantManagement"], RtDefaultWriteMode.Enforce, ByTypeWriterSet: true);
+
+        DefaultWriteGuard.LogDecisions([violation], Tenant, UserSub, RtPrincipalKind.Interactive, [], null,
+            DefaultWriteGuard.PathRtImport, logger);
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.StartsWith("Default writer rule (Enforce, refused)", entry.Message);
+        Assert.Equal(DefaultWriteGuard.PathRtImport, entry.Value("Path"));
+        Assert.DoesNotContain(UserSub, entry.Message);
+    }
+
+    internal sealed class CapturingLogger : ILogger
+    {
+        public List<Entry> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add(new Entry(logLevel, formatter(state, exception),
+                state as IReadOnlyList<KeyValuePair<string, object?>> ?? []));
+
+        internal sealed record Entry(
+            LogLevel Level,
+            string Message,
+            IReadOnlyList<KeyValuePair<string, object?>> Values)
+        {
+            public string Value(string key) =>
+                Values.Single(v => v.Key == key).Value?.ToString() ?? throw new InvalidOperationException(key);
+        }
+    }
+}

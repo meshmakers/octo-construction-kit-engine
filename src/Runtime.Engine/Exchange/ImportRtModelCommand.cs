@@ -619,19 +619,22 @@ internal class ImportRtModelCommand(
         }
 
         DefaultWriteGuard.CountDecisions(violations, caller.PrincipalKind, DefaultWriteGuard.PathRtImport);
+        DefaultWriteGuard.LogDecisions(violations, tenantId, caller.SubjectId, caller.PrincipalKind,
+            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, logger);
         var enforced = violations.Where(v => v.Mode == RtDefaultWriteMode.Enforce).ToList();
         if (enforced.Count > 0)
         {
             logger.LogWarning(
-                "Import into '{TenantId}' rejected: {Count} write(s) of types the caller holds no writer role for (subject '{SubjectId}', principal {PrincipalKind}, roles passed: {RolesKnown})",
-                tenantId, enforced.Count, caller.SubjectId, caller.PrincipalKind, caller.Roles != null);
+                "Import into '{TenantId}' rejected: {Count} write(s) of types the caller holds no writer role for (client '{ClientId}', principal {PrincipalKind}, roles passed: {RolesKnown})",
+                tenantId, enforced.Count, DefaultWriteGuard.LoggableClientId(caller.SubjectId, caller.PrincipalKind),
+                caller.PrincipalKind, caller.Roles != null);
             throw ExchangeException.DefaultWriteDenied(enforced
                 .Select(v => DefaultWriteGuard.ToMessage(v, securityContext.PrincipalKind, securityContext.Roles))
                 .ToList());
         }
 
         await DefaultWriteGuard.PublishAuditAsync(violations, tenantId, caller.SubjectId, caller.PrincipalKind,
-            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, auditEventSink, logger)
+            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, auditEventSink)
             .ConfigureAwait(false);
     }
 

@@ -565,13 +565,30 @@ the rule runs in AuditOnly, never Off.
 **AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
 occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
 `SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
-`bulk import`, `rt import`) and `WriteChannel`; never a token. Every violation is also written as a warning to the
-service log - one line per type and operation of each write call (a batch of 50 creates of one type is one line) -
-whether or not an audit sink is registered ("Default writer rule (AuditOnly, not blocked): subject '…'
-(…, roles: …) performed '…' on '…' in tenant '…' through the … (channel …) without a role of […]"). The audit event lands
-only in the tenant's event repository and is lost where the tenant cannot store it (no `System.Notification/Event`
-type); the log line reaches the cluster's log store either way. This log is the survey of the principals that need a
-grant before a cluster switches to Enforce.
+`bulk import`, `rt import`) and `WriteChannel`; never a token. The audit event lands only in the tenant's event
+repository and is lost where the tenant cannot store it (no `System.Notification/Event` type).
+
+### Service log line (both modes)
+
+Every violation is written as a warning to the service log, in **Enforce** (the write is refused) and in **AuditOnly**
+(it passes): one line per type, operation and mode of each write call (a batch of 50 creates of one type is one line),
+whether or not an audit sink is registered, on every path (`write funnel`, `filter write`, `bulk import`, `rt import`):
+
+```
+Default writer rule (Enforce, refused): client 'pipeline-client' (Client, roles: none) operation 'create' on
+'System.Communication/HelmRepositoryConfiguration-1' in tenant 'acme' through the write funnel (channel none) without a
+role of [CommunicationManagement, TenantManagement] (type writer set)
+```
+
+AuditOnly writes the same line with `(AuditOnly, not blocked)`. Structured fields: `Mode`, `Outcome` (`refused`,
+`not blocked`), `ClientId`, `PrincipalKind`, `Roles` (the caller's role names), `Operation`, `CkTypeId`, `TenantId`,
+`Path`, `WriteChannel`, `WriterRoles`, `WriterSet` (`default` = broad writer set, message 178; `type` = replacement
+writer set, message 179). `ClientId` is the subject of a client-credentials caller (`PrincipalKind` `Client`, whose
+subject is its client id) and `none` for every other caller: the line never carries a user's `sub` or name, a token, an
+entity id or attribute values. The line reaches the cluster's log store either way: in AuditOnly it is the survey of
+the principals that need a grant before a cluster switches to Enforce, in Enforce it shows which callers and types are
+refused. The RT import in Enforce additionally logs one summary line per refused file
+(`Import into '...' rejected: <n> write(s) ...`, with the same client id rule).
 
 ### Decision counter
 

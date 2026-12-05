@@ -206,8 +206,11 @@ public sealed class StreamDataCkLanguage2Tests : IDisposable
         // Pinned exactly: a higher value means every service below it can no longer import System.StreamData. A feature that
         // raises it is a deliberate rollout decision and updates this assertion. 1.30.0 (AB#9056) raised it from 3.5.1 to the
         // engine that reads execution.mode (released 2026-11-07), for the asynchronous Recompute-2 and BackfillFromSource-2.
-        Assert.Equal(CkEngineVersion.ExecutionModeMinEngineVersion, compiled.MinEngineVersion);
-        Assert.Equal("3.5.67", compiled.MinEngineVersion);
+        Assert.Equal(CkEngineVersion.ExecutionModeMinEngineVersion, CkEngineVersion.GetRequiredMinEngineVersion(compiled));
+        Assert.Equal("3.5.67", CkEngineVersion.GetRequiredMinEngineVersion(compiled));
+        // The compiled value also carries the minimum of the dependencies: System 2.11.0 declares writeAccess blocks on
+        // its registry types and needs the writeAccess engine, which is higher than the model's own minimum.
+        Assert.Equal(CkEngineVersion.WriteAccessMinEngineVersion, compiled.MinEngineVersion);
         Assert.True(CkCatalogLayout.RequiresV3(compiled));
         Assert.Equal(CkCatalogLayout.V3Root, CkCatalogLayout.GetPublishRoot(compiled));
     }
@@ -849,7 +852,8 @@ public sealed class StreamDataCkLanguage2Tests : IDisposable
         var methods = compiled.Types!.Single(t => t.TypeId.Name == "RollupArchive").Methods!;
         Assert.DoesNotContain(methods, m => m.MethodId is "Recompute-2" or "BackfillFromSource-2");
         Assert.Contains(methods, m => m.MethodId == "Recompute-1");
-        Assert.Equal("3.5.1", compiled.MinEngineVersion);
+        // The model's own minimum; the compiled value is raised by System 2.11.0 (see the test above).
+        Assert.Equal("3.5.1", CkEngineVersion.GetRequiredMinEngineVersion(compiled));
         await _fixture.Services.GetRequiredService<ICatalogService>().PublishAsync(InMemoryPublishedCatalog.Name, compiled,
             new OriginFileResolver(baseline), isForced: true);
 

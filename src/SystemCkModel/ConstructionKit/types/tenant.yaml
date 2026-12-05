@@ -2,6 +2,10 @@
 types:
   - typeId: Tenant
     derivable: Any
+    # System 2.11.0: only system sessions write this type (no service sets the channel).
+    writeAccess:
+      channels:
+        - System/PlatformRegistry
     description: "Represents a tenant in the multi-tenant system with its unique identifier, parent relationship, and database mapping."
     derivedFromCkTypeId: ${this}/Entity
     isFinal: true

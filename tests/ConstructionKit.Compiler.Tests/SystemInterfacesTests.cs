@@ -53,8 +53,10 @@ public sealed class SystemInterfacesTests : IDisposable
             var relative = Path.GetRelativePath(source, file);
             var destination = Path.Combine(target, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+            var path = relative.Replace('\\', '/');
+            // Every copy here is an older System: the 2.11.0 registry blocks are cut off first.
             File.WriteAllText(destination, relative.EndsWith(".yaml", StringComparison.Ordinal)
-                ? transform(relative.Replace('\\', '/'), File.ReadAllText(file))
+                ? transform(path, System211Additions.Remove(path, File.ReadAllText(file)))
                 : File.ReadAllText(file));
         }
 
@@ -169,6 +171,10 @@ public sealed class SystemInterfacesTests : IDisposable
         DeleteFiles(dir, SyncOriginFiles);
         return dir;
     }
+
+    /// <summary>System 2.10.0 as it was published: the 2.11.0 sources without the registry write blocks.</summary>
+    private string CopySystem2100() =>
+        CopySystem("system-2.10.0", (path, yaml) => path == "ckModel.yaml" ? SetVersion(yaml, "2.10.0") : yaml);
 
     /// <summary>System 2.8.0 as it was published: the 2.9.0 sources without the number-range and document-audit additions (AB#9752).</summary>
     private string CopySystem280() => CopySystemBefore29("system-2.8.0", "2.8.0", (_, yaml) => yaml);
@@ -328,7 +334,7 @@ public sealed class SystemInterfacesTests : IDisposable
         // AB#9770: System/SyncOrigin (source tenant, source RtId, sync time) and the optional System/Entity attribute
         // RtSyncOrigin. Purely additive: no element is removed or changed, nothing is required, so no data migration.
         await PublishAsync(CopySystem290(), InMemoryPublishedCatalog.Name);
-        var against290 = await RunGateAsync(RealSystemSource());
+        var against290 = await RunGateAsync(CopySystem2100());
 
         Assert.Empty(Errors(against290));
         Assert.Equal(CkSemVerLevel.Minor, against290.Verdict!.RequiredLevel);
@@ -348,6 +354,70 @@ public sealed class SystemInterfacesTests : IDisposable
         Assert.Contains(structural, c => c.Change.ElementKind == CkModelElementKind.TypeAttribute &&
                                          c.Change.ElementId.Contains("Entity", StringComparison.Ordinal) &&
                                          c.Change.ElementId.Contains("RtSyncOrigin", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task System211_AgainstSystem2100_IsAMinor_WithOnlyAcknowledgedWriteAccessBlocks()
+    {
+        // The platform registries are closed to caller writes: one writeAccess block per registry type (row T8,
+        // Minor + acknowledge). The acknowledgements in ckModel.yaml cover exactly these changes, so the gate passes.
+        await PublishAsync(CopySystem2100(), InMemoryPublishedCatalog.Name);
+        var against2100 = await RunGateAsync(RealSystemSource());
+
+        Assert.Empty(Errors(against2100));
+        Assert.Equal(CkSemVerLevel.Minor, against2100.Verdict!.RequiredLevel);
+        Assert.Contains("2.10.0", against2100.Verdict.BaselineId.ToString());
+        var structural = against2100.Verdict.ClassifiedChanges
+            .Where(c => c.Change.ElementKind != CkModelElementKind.Model)
+            .ToList();
+        Assert.Equal(System211Additions.RestrictedTypes.Select(t => $"{t}-1").Order(),
+            structural.Select(c => c.Change.ElementId).Order());
+        Assert.All(structural, c =>
+        {
+            Assert.Equal(CkModelChangeKind.Modified, c.Change.ChangeKind);
+            Assert.Equal("writeAccess", c.Change.Property);
+            Assert.Equal(CkSemVerLevel.Minor, c.Level);
+            Assert.True(c.RequiresAcknowledge, c.Change.ElementId);
+        });
+    }
+
+    [Fact]
+    public async Task System211_ClosesThePlatformRegistries_ToEveryCallerPrincipal_AndLeavesTheUserEditedTypesWritable()
+    {
+        var compiled = await _fixture.CompileAsync(RealSystemSource());
+        var types = compiled.Types!.ToDictionary(t => t.TypeId.Name);
+
+        foreach (var name in System211Additions.RestrictedTypes)
+        {
+            var block = types[name].WriteAccess;
+            Assert.NotNull(block);
+            // No principal kind is admitted by itself (an interactive tenant owner or a client), only the channel that no
+            // service sets: in effect only system sessions write the type.
+            Assert.True(block.Principals is null or { Count: 0 }, name);
+            Assert.Equal([System211Additions.Channel], block.Channels);
+        }
+
+        foreach (var name in System211Additions.WritableTypes)
+        {
+            Assert.Null(types[name].WriteAccess);
+        }
+
+        // The writeAccess minimum engine version is required, so an older engine refuses the model instead of
+        // ignoring the blocks.
+        Assert.Equal(Meshmakers.Octo.ConstructionKit.Engine.Versioning.CkEngineVersion.WriteAccessMinEngineVersion,
+            compiled.MinEngineVersion);
+    }
+
+    [Fact]
+    public void System211_TheSourceFiles_DeclareOneBlockPerRegistryType_AndNoOther()
+    {
+        var source = RealSystemSource();
+        var blocks = Directory.EnumerateFiles(source, "*.yaml", SearchOption.AllDirectories)
+            .Sum(f => System211Additions.CountBlocks(File.ReadAllText(f)));
+
+        // The older-version copies of these tests cut the blocks off by text; a block written differently would survive
+        // the cut and make the 2.10.0 baseline wrong.
+        Assert.Equal(System211Additions.RestrictedTypes.Length, blocks);
     }
 
     [Fact]

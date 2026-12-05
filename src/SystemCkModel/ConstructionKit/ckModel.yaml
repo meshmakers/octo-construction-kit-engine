@@ -1,4 +1,24 @@
 "$schema": "https://schemas.meshmakers.cloud/construction-kit-meta.schema.json"
-modelId: "System-2.10.0"
+# 2.11.0 closes the platform-managed registries to caller writes: Tenant, BlueprintInstallation, BlueprintHistory,
+# BlueprintBackup and MigrationHistory declare writeAccess { channels: [ System/PlatformRegistry ] }. No service opens a
+# session on that channel, so only system sessions write these types (tenant create/attach/detach/delete, the registry
+# reconcile, the blueprint service, CK model migrations, blueprint seeds, the system path of ImportRt); every caller-scoped
+# write (generic GraphQL mutations, the caller path of ImportRt, adapter write nodes) is refused with message 144.
+# A writeAccess block added to a type is Minor + acknowledge (row T8 of docs/ck-semver-rules.md); the acknowledgements
+# below are valid for this release only (OCTO-CK204 afterwards). The block raises minEngineVersion to the writeAccess
+# minimum. No attribute, record, id or default changes; no data migration; System-[2.x,3.0) ranges stay satisfied.
+modelId: "System-2.11.0"
 ckLanguage: 2
+compatibility:
+  acknowledge:
+    - change: "Type:Tenant-1#Modified:writeAccess"
+      reason: "Security: only the platform writes the tenant registry; a forged child row reached other tenants' databases"
+    - change: "Type:BlueprintInstallation-1#Modified:writeAccess"
+      reason: "Security: only the blueprint service writes the blueprint registry"
+    - change: "Type:BlueprintHistory-1#Modified:writeAccess"
+      reason: "Security: only the blueprint service writes the blueprint registry"
+    - change: "Type:BlueprintBackup-1#Modified:writeAccess"
+      reason: "Security: only the blueprint service writes the blueprint registry"
+    - change: "Type:MigrationHistory-1#Modified:writeAccess"
+      reason: "Security: only CK model migrations write the migration history"
 description: "Core system model library providing foundational types for entity management, multi-tenant configuration, auto-increment sequences with fiscal-year number ranges and release configuration, an append-only audit trail of released documents, a comprehensive query system with support for filtering/sorting/aggregations/text-search, the System/TimeRange record used by stream-data archives, and per-tenant blueprint registry types (Installation/History/Backup) that track which blueprints have been applied, and the System/SyncOrigin record that marks entities written by a cross-tenant master-data sync."

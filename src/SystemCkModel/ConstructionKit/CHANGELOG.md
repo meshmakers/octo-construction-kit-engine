@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.11.0 - 2026-12-05
+
+_Required bump level: minor (acknowledged)._
+
+### Changed
+
+- `writeAccess` added to `Tenant-1`, `BlueprintInstallation-1`, `BlueprintHistory-1`, `BlueprintBackup-1` and
+  `MigrationHistory-1`: `channels: [ System/PlatformRegistry ]`, a channel no service sets, so only system sessions
+  write these types _(minor + acknowledge — security: write access restricted, row T8)_ (AB#10583)
+
+### Compatibility
+
+- Every writer of these types already runs on a system session: tenant create, attach, detach, delete and the registry
+  reconcile, the blueprint service, CK model migrations, blueprint seeds and the system path of `ImportRt`. Caller-scoped
+  writes (generic GraphQL mutations, the caller path of `ImportRt`, adapter write nodes) are refused with message 144.
+  Before, a tenant owner could write `System/Tenant` rows of its own registry, and the engine trusted them when it
+  resolved a child tenant. Generic reads are unchanged.
+- Left writable on purpose, because users edit them: `Configuration` (the base of every configuration type of other
+  models), `TenantConfiguration` (Studio beta features), `TenantModeConfiguration` (Studio tenant mode settings) and
+  `AutoIncrement` (Studio number ranges).
+- The blocks raise `minEngineVersion` to the writeAccess minimum (`CkEngineVersion.WriteAccessMinEngineVersion`); every
+  service of an environment must run an engine at or above it before this System reaches it. No data migration, no
+  attribute change; `System-[2.x,3.0)` ranges resolve 2.11.0. Roll out like every System minor (service-managed with the
+  services' release).
+
 ## 2.10.0 - 2026-11-25
 
 _Required bump level: minor._

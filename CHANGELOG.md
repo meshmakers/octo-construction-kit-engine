@@ -9,6 +9,16 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Security: System 2.11.0 closes the platform registries to caller writes (AB#10583).** `System/Tenant`,
+  `BlueprintInstallation`, `BlueprintHistory`, `BlueprintBackup` and `MigrationHistory` declare
+  `writeAccess: { channels: [ System/PlatformRegistry ] }`, a channel no service sets: only system sessions write them,
+  every caller-scoped write (GraphQL mutations, the caller path of `ImportRt`, adapter write nodes) is refused with
+  message 144. Before, a tenant owner could write `System/Tenant` rows into its own registry, which the MongoDB engine
+  followed when it resolved a child tenant. `Configuration`, `TenantConfiguration`, `TenantModeConfiguration` and
+  `AutoIncrement` stay writable (users edit them). Minor + acknowledge (row T8); the model's `minEngineVersion` is the
+  writeAccess minimum, and so is the compiled `minEngineVersion` of every model built against it (publish equivalence:
+  compiler-stamped metadata, no version bump of dependents). Details: `docs/system-ck-models.md`, "Platform registries".
+
 - **Security: per-type replacement writer sets in the default writer rule (AB#10487).** `RtDefaultWritePolicy` takes
   `RolesByType` (`DataPermissions:DefaultWriters:RolesByType:<Model/Type>`): a type listed there, and every type derived
   from it, is written only by a role of that set, whatever the broad set, the model roles or a data-policy grant say;

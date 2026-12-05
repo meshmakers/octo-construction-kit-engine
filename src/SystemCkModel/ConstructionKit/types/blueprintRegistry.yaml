@@ -2,6 +2,10 @@
 types:
   - typeId: BlueprintInstallation
     derivable: Any
+    # System 2.11.0: only system sessions write this type (no service sets the channel).
+    writeAccess:
+      channels:
+        - System/PlatformRegistry
     description: "Records a blueprint that is currently installed in the tenant. One entity per installed blueprint; replaced on update or re-apply, removed on uninstall."
     derivedFromCkTypeId: ${this}/Entity
     isFinal: true
@@ -31,6 +35,10 @@ types:
 
   - typeId: BlueprintHistory
     derivable: Any
+    # System 2.11.0: only system sessions write this type (no service sets the channel).
+    writeAccess:
+      channels:
+        - System/PlatformRegistry
     description: "Append-only audit log of blueprint apply operations in the tenant. One entity per apply (install, update, rollback, re-apply)."
     derivedFromCkTypeId: ${this}/Entity
     isFinal: true
@@ -68,6 +76,10 @@ types:
 
   - typeId: BlueprintBackup
     derivable: Any
+    # System 2.11.0: only system sessions write this type (no service sets the channel).
+    writeAccess:
+      channels:
+        - System/PlatformRegistry
     description: "Snapshot of seed entities captured immediately before a blueprint apply, used to support rollback."
     derivedFromCkTypeId: ${this}/Entity
     isFinal: true

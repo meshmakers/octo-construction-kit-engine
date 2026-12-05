@@ -13,7 +13,7 @@ using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
-using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Logging;
 using Xunit;
 using static Meshmakers.Octo.Runtime.Engine.Tests.Security.DefaultWriteTestModel;
 
@@ -85,10 +85,10 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         public IOctoSession Session { get; } = A.Fake<IOctoSession>();
         public List<RtEntity> Written { get; } = [];
         public List<AuditEvent> Events { get; } = [];
+        public CapturingLogger Logger { get; } = new();
 
         public ImportRtModelCommand CreateCommand() =>
-            new(NullLogger<ImportRtModelCommand>.Instance, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(),
-                new RtImportOptions(), Resolver, Sink);
+            new(Logger, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(), new RtImportOptions(), Resolver, Sink);
 
         public void YamlReturns(params RtEntityTcDto[] entities)
         {
@@ -101,6 +101,24 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         {
             A.CallTo(() => Json.DeserializeStreamAsync(A<Stream>._, A<CancellationToken?>._))
                 .ReturnsLazily(() => Task.FromResult<IRtDeserializeStream>(new FakeRtDeserializeStream(bulks)));
+        }
+    }
+
+    private sealed class CapturingLogger : ILogger<ImportRtModelCommand>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
         }
     }
 
@@ -223,5 +241,38 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
             ImportStrategy.Upsert, Caller("CommunicationManagement"));
 
         Assert.Single(h.Written);
+    }
+
+    // The refusal is logged on the rt import path too, with the client named 'none' (the import caller context carries
+    // only the subject, which may be a user's sub) and never the subject itself.
+    [Fact]
+    public async Task Enforce_RefusedImport_LogsTheRefusal_WithoutTheSubject()
+    {
+        var h = new Harness(TypeSetsEnforced());
+        h.YamlReturns(Dto(ApplicationType));
+
+        await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            RtImportCallerContext.UserInitiated("user-sub-4711", RtPrincipalKind.Interactive, ["DataModelManagement"])));
+
+        var line = Assert.Single(h.Logger.Warnings, w => w.StartsWith("Default writer rule (Enforce, refused)"));
+        Assert.Contains("client 'none'", line);
+        Assert.Contains(ApplicationType, line);
+        Assert.Contains("through the rt import", line);
+        Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("user-sub-4711", w));
+    }
+
+    [Fact]
+    public async Task AuditOnly_Import_LogsTheSurveyLine_WithoutTheSubject()
+    {
+        var h = new Harness(RtDefaultWriteMode.AuditOnly);
+        h.YamlReturns(Dto(AdapterType));
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, Caller());
+
+        var line = Assert.Single(h.Logger.Warnings, w => w.StartsWith("Default writer rule (AuditOnly, not blocked)"));
+        Assert.Contains("through the rt import", line);
+        Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("caller-1", w));
     }
 }

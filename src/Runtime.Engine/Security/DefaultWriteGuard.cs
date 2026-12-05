@@ -99,8 +99,9 @@ internal static class DefaultWriteGuard
     /// <summary>
     ///     Adds one message (178, or 179 for a replacement writer set) per Enforce violation to
     ///     <paramref name="operationResult" />; publishes the AuditOnly ones (one audit event per violated type and
-    ///     operation, aggregated by the sink, and a warning in the log) and lets them pass. Counts every violation in
-    ///     <see cref="DataPermissionAudit.DefaultWriteDecisionsMetricName" />.
+    ///     operation, aggregated by the sink) and lets them pass. Counts every violation in
+    ///     <see cref="DataPermissionAudit.DefaultWriteDecisionsMetricName" /> and writes one warning per violated type,
+    ///     operation and mode to the service log (<see cref="LogDecisions" />), in Enforce as in AuditOnly.
     /// </summary>
     internal static async Task ReportAsync(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
         RtSecurityContext securityContext, string path, IAuditEventSink? auditEventSink, ILogger? logger,
@@ -112,6 +113,8 @@ internal static class DefaultWriteGuard
         }
 
         CountDecisions(violations, securityContext.PrincipalKind, path);
+        LogDecisions(violations, tenantId, securityContext.ClientId, securityContext.PrincipalKind,
+            securityContext.Roles, securityContext.WriteChannel, path, logger);
         foreach (var violation in violations.Where(v => v.Mode == RtDefaultWriteMode.Enforce))
         {
             operationResult.AddMessage(ToMessage(violation, securityContext.PrincipalKind, securityContext.Roles));
@@ -121,8 +124,61 @@ internal static class DefaultWriteGuard
         if (audited.Count > 0)
         {
             await PublishAuditAsync(audited, tenantId, securityContext.SubjectId, securityContext.PrincipalKind,
-                securityContext.Roles, securityContext.WriteChannel, path, auditEventSink, logger).ConfigureAwait(false);
+                securityContext.Roles, securityContext.WriteChannel, path, auditEventSink).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    ///     The client id the service log names for a caller: the token's <c>client_id</c> as the service set it on the
+    ///     session (<see cref="RtSecurityContext.ClientId" />), on one line and at most 128 characters; <c>none</c> when
+    ///     it is not known. Never the subject id: a delegated or impersonating token of principal kind Client carries the
+    ///     user's <c>sub</c> as its subject.
+    /// </summary>
+    internal static string LoggableClientId(string? clientId) =>
+        string.IsNullOrWhiteSpace(clientId) ? "none" : Sanitize(clientId);
+
+    /// <summary>
+    ///     One structured warning in the service log per violated type, operation and mode of a write call (a batch of
+    ///     50 creates of one type is one line), in both modes: Enforce (<c>refused</c>) and AuditOnly (<c>not blocked</c>,
+    ///     or <c>change set refused</c> when an Enforce violation of the same call refuses the whole change set). The log
+    ///     is how operators see in the cluster's log store which callers and types the rule refuses, or would refuse
+    ///     before a cluster switches to Enforce; the audit event lands in the tenant's event repository only. Fields:
+    ///     mode, outcome, writer set (<c>default</c> or <c>type</c>), writer roles, operation, type, path, write channel,
+    ///     principal kind, the caller's role names, the client id (<see cref="LoggableClientId" />) and the tenant id.
+    ///     Never a token, a user's <c>sub</c> or name, an entity id or attribute values.
+    /// </summary>
+    internal static void LogDecisions(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
+        string? clientId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
+        string path, ILogger? logger)
+    {
+        if (logger == null || violations.Count == 0)
+        {
+            return;
+        }
+
+        var loggedClientId = LoggableClientId(clientId);
+        var changeSetRefused = violations.Any(v => v.Mode == RtDefaultWriteMode.Enforce);
+        var callerRoles = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
+        foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation, v.Mode)))
+        {
+            var outcome = violation.Mode == RtDefaultWriteMode.Enforce ? "refused"
+                : changeSetRefused ? "change set refused"
+                : "not blocked";
+            logger.LogWarning(
+                "Default writer rule ({Mode}, {Outcome}): client '{ClientId}' ({PrincipalKind}, roles: {Roles}) operation '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}] ({WriterSet} writer set)",
+                violation.Mode, outcome, loggedClientId, principalKind, callerRoles,
+                violation.Target.Operation, violation.CkTypeId.SemanticVersionedFullName, tenantId, path,
+                writeChannel ?? "none",
+                violation.WriterRoles.Count == 0 ? "none" : string.Join(", ", violation.WriterRoles),
+                violation.ByTypeWriterSet ? "type" : "default");
+        }
+    }
+
+    /// <summary>Keeps a caller-derived value on one log line: control characters become '_', at most 128 characters.</summary>
+    private static string Sanitize(string value)
+    {
+        var cleaned = new string(value.Select(c => char.IsControl(c) ? '_' : c).ToArray());
+        return cleaned.Length <= 128 ? cleaned : cleaned[..128];
     }
 
     /// <summary>
@@ -147,25 +203,19 @@ internal static class DefaultWriteGuard
     }
 
     /// <summary>
-    ///     The AuditOnly report: one audit event per violated type and operation, and always one structured warning in
-    ///     the service log. The log is the cluster-wide survey before Enforce: the audit event lands in the tenant's event
-    ///     repository only (and is lost where the tenant cannot store it, e.g. without the System.Notification event type).
+    ///     The AuditOnly report: one audit event per violated type and operation (the event carries the subject for the
+    ///     tenant's own audit trail). The service log line comes from <see cref="LogDecisions" />, which callers run for
+    ///     every violation whatever its mode.
     /// </summary>
     internal static async Task PublishAuditAsync(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
         string? subjectId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
-        string path, IAuditEventSink? auditEventSink, ILogger? logger)
+        string path, IAuditEventSink? auditEventSink)
     {
         foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation)))
         {
-            var ckTypeId = violation.CkTypeId.SemanticVersionedFullName;
             await DataPermissionAudit.PublishDefaultWriteViolationAsync(auditEventSink, tenantId, subjectId,
-                principalKind.ToString(), roles, ckTypeId, violation.Target.Operation, path, writeChannel)
-                .ConfigureAwait(false);
-            logger?.LogWarning(
-                "Default writer rule (AuditOnly, not blocked): subject '{SubjectId}' ({PrincipalKind}, roles: {Roles}) performed '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}] ({WriterSet} writer set)",
-                subjectId ?? "<unknown>", principalKind, roles.Count == 0 ? "none" : string.Join(", ", roles),
-                violation.Target.Operation, ckTypeId, tenantId, path, writeChannel ?? "none",
-                string.Join(", ", violation.WriterRoles), violation.ByTypeWriterSet ? "type" : "default");
+                principalKind.ToString(), roles, violation.CkTypeId.SemanticVersionedFullName,
+                violation.Target.Operation, path, writeChannel).ConfigureAwait(false);
         }
     }
 

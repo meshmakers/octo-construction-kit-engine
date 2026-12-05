@@ -45,6 +45,15 @@ public sealed record RtSecurityContext
     public string? WriteChannel { get; init; }
 
     /// <summary>
+    ///     The OAuth client the caller's token was issued to (its <c>client_id</c> claim), e.g. a service account or the
+    ///     application a user signed in with; <c>null</c> when the service that opened the session does not set it. Used
+    ///     only to name the caller in service log lines (the default writer rule's refusal and survey lines); it is never
+    ///     derived from <see cref="SubjectId" />, which may be a user's <c>sub</c> (also for a delegated or impersonating
+    ///     token of principal kind Client), and it grants nothing.
+    /// </summary>
+    public string? ClientId { get; init; }
+
+    /// <summary>
     ///     Creates a context for an authenticated end user or client principal.
     /// </summary>
     /// <param name="subjectId">Subject id of the caller</param>

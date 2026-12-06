@@ -13,7 +13,7 @@ Source: `src/ConstructionKit.Engine/Versioning/CkEngineVersion.cs`.
 |----------------|--------------------|
 | `ckLanguage: 1`, no range retention, v1 dependencies | not written (output byte-identical to before) |
 | `ckLanguage: 2` or range-retaining | `3.5.1` (`CkEngineVersion.CkV2MinEngineVersion`) |
-| v1 model on a dependency that carries one | the highest value of its resolved dependencies |
+| any model (v1 or v2) whose resolved dependencies carry a higher minimum, e.g. every model built against System 2.11.0 (`3.5.71`, writeAccess) | the highest value of its own minimum and its resolved dependencies |
 | a type or interface method uses a key that an older CK v2 engine would drop silently | the highest of the matching feature minimums below and the values above |
 
 Feature minimums (`CkEngineVersion.GetRequiredMinEngineVersion`; each one is the first libs release that ships the key):
@@ -85,7 +85,7 @@ variable `OctoCkRangeRetention` and `octo-ckc -rr` are **obsolete and ignored** 
 them logs the deprecation warning **`OCTO-CK300`** (`CkCompile` task warning; `ObsoleteOptionFilteringEnvironmentService`
 strips `-rr` from the ckc arguments and warns on stderr). `CkCompilerOptions.RangeRetention` (default `true`)
 remains only as a code seam for tests and re-pin tooling (`RangeRetention = false` = classic exact pins).
-Compiled output of unchanged sources therefore differs (added `dependencyRanges`, `minEngineVersion: 3.5.1`,
+Compiled output of unchanged sources therefore differs (added `dependencyRanges`, `minEngineVersion` - at least 3.5.1, 3.5.71 when built against System 2.11.0 or later -,
 `Name@major/` references); the first publish of an existing model needs a MINOR bump (SemVer row D6).
 Audit sources before rebuilding: `octo-ckc -c AuditRanges -p <dir>` / `scripts/audit-ck-ranges.sh`.
 Merge/release only after the O1 lift.

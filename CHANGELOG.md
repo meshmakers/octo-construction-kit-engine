@@ -16,7 +16,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   message 144. Before, a tenant owner could write `System/Tenant` rows into its own registry, which the MongoDB engine
   followed when it resolved a child tenant. `Configuration`, `TenantConfiguration`, `TenantModeConfiguration` and
   `AutoIncrement` stay writable (users edit them). Minor + acknowledge (row T8); the model's `minEngineVersion` is the
-  writeAccess minimum, and so is the compiled `minEngineVersion` of every model built against it (publish equivalence:
+  writeAccess minimum 3.5.71 (was 3.5.1), and so is the compiled `minEngineVersion` of every model built against it (publish equivalence:
   compiler-stamped metadata, no version bump of dependents). Details: `docs/system-ck-models.md`, "Platform registries".
 
 - **Security: the default writer rule logs its Enforce refusals (AB#10584).** In Enforce the rule refused a write

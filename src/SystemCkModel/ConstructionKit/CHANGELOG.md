@@ -20,7 +20,7 @@ _Required bump level: minor (acknowledged)._
 - Left writable on purpose, because users edit them: `Configuration` (the base of every configuration type of other
   models), `TenantConfiguration` (Studio beta features), `TenantModeConfiguration` (Studio tenant mode settings) and
   `AutoIncrement` (Studio number ranges).
-- The blocks raise `minEngineVersion` to the writeAccess minimum (`CkEngineVersion.WriteAccessMinEngineVersion`); every
+- The blocks raise `minEngineVersion` from 3.5.1 to the writeAccess minimum 3.5.71 (`CkEngineVersion.WriteAccessMinEngineVersion`); every
   service of an environment must run an engine at or above it before this System reaches it. No data migration, no
   attribute change; `System-[2.x,3.0)` ranges resolve 2.11.0. Roll out like every System minor (service-managed with the
   services' release).

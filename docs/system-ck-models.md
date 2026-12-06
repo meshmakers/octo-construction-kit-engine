@@ -97,7 +97,7 @@ Tests (Compiler.Tests): `SystemInterfacesTests.System211_AgainstSystem2100_IsAMi
   `Entity` and `Configuration` are stable bases by declaration (public, not final, `derivable: Any`): row B4 (unique index = Major +
   acknowledge) is judged through `CkSemVerClassifier.IsStableBase`. The v1 name branch of `IsStableBase` stays for System versions up to 2.5.x
   (their sources and published files are ckLanguage 1 and are still compared) and goes with the last ckLanguage 1 System.
-- **minEngineVersion 3.5.1 (since 2.11.0 the writeAccess minimum, `CkEngineVersion.WriteAccessMinEngineVersion`), `ck-models/v3/` only.** The compiler derives it from `ckLanguage: 2` and, since 2.11.0, from the `writeAccess` blocks. An engine below 3.5.1 does not see System 2.6
+- **minEngineVersion 3.5.71 since 2.11.0 (the writeAccess minimum, `CkEngineVersion.WriteAccessMinEngineVersion`; 2.6.0-2.10.0: 3.5.1), `ck-models/v3/` only.** The compiler derives 3.5.1 from `ckLanguage: 2` and, since 2.11.0, 3.5.71 from the `writeAccess` blocks; every model compiled against System 2.11.0 or later inherits 3.5.71 (the highest minimum of its dependencies). An engine below 3.5.71 refuses System 2.11.0 (message 126); an engine below 3.5.1 does not see System 2.6
   (message 126 / catalog path); the embedded-import downgrade guard keeps a newer installed System when an older service starts
   (`EmbeddedCkModelImportGuard.Decide`: embedded `System-2.5.0` against installed `System-2.6.0` = `SkipNewerInstalled`, covered by
   `CkModelImportGuardDecisionTests` in engine-mongodb).

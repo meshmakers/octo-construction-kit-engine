@@ -298,10 +298,15 @@ public class DefaultWriteGuardTests
         // System.Notification event type; the log line must not depend on the sink.
         var sink = A.Fake<IAuditEventSink>();
         var logger = new CapturingLogger();
-        var violation = new DefaultWriteViolation(Create(DashboardType), Rt(DashboardType), ["DashboardManagement"]);
+        var violation = new DefaultWriteViolation(Create(DashboardType), Rt(DashboardType), ["DashboardManagement"],
+            RtDefaultWriteMode.AuditOnly);
+        var result = new OperationResult();
 
-        await DefaultWriteGuard.PublishAuditAsync([violation], Tenant, "client-x", RtPrincipalKind.Client, [],
-            null, "write funnel", sink, logger);
+        await DefaultWriteGuard.ReportAsync([violation], Tenant,
+            RtSecurityContext.ForUser("client-x", [], RtPrincipalKind.Client) with { ClientId = "client-x" },
+            "write funnel", sink, logger, result);
+
+        Assert.False(result.HasErrors);
 
         A.CallTo(() => sink.PublishAsync(A<AuditEvent>._, A<CancellationToken>._)).MustHaveHappenedOnceExactly();
         var entry = Assert.Single(logger.Entries);

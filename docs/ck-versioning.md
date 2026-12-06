@@ -85,7 +85,7 @@ variable `OctoCkRangeRetention` and `octo-ckc -rr` are **obsolete and ignored** 
 them logs the deprecation warning **`OCTO-CK300`** (`CkCompile` task warning; `ObsoleteOptionFilteringEnvironmentService`
 strips `-rr` from the ckc arguments and warns on stderr). `CkCompilerOptions.RangeRetention` (default `true`)
 remains only as a code seam for tests and re-pin tooling (`RangeRetention = false` = classic exact pins).
-Compiled output of unchanged sources therefore differs (added `dependencyRanges`, `minEngineVersion` - at least 3.5.1, 3.5.71 when built against System 2.11.0 or later -,
+Compiled output of unchanged sources therefore differs (added `dependencyRanges`, `minEngineVersion` (at least 3.5.1; 3.5.71 when built against System 2.11.0 or later),
 `Name@major/` references); the first publish of an existing model needs a MINOR bump (SemVer row D6).
 Audit sources before rebuilding: `octo-ckc -c AuditRanges -p <dir>` / `scripts/audit-ck-ranges.sh`.
 Merge/release only after the O1 lift.

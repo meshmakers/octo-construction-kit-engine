@@ -1170,7 +1170,7 @@ compiled System 2.5.0 and 2.6.0 are identical after the version, the explicit mo
 
 New elements of the System default to `derivable: Model` like in any v2 model; a type that other models should derive
 from needs the explicit `derivable: Any`. The compiled System carries `minEngineVersion: 3.5.1` (3.5.71 since 2.11.0, the writeAccess minimum) and is published under
-`ck-models/v3/` only, so an engine below 3.5.1 never sees it: a tenant served by such a service stays on 2.5.0, and the
+`ck-models/v3/` only, so an engine below 3.5.1 never sees it (and an engine below 3.5.71 refuses 2.11.0 with message 126): a tenant served by such a service stays on 2.5.0, and the
 embedded-import downgrade guard keeps a newer installed System when an older service starts. **Publishing is not part of
 the story:** a service that embeds System 2.6 brings it to every tenant, and an exact-pinned model that is still
 installed would go `ResolveFailed`, so the publish waits for the exact-pin scan (F2.6).

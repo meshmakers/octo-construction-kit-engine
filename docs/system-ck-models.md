@@ -60,10 +60,34 @@ content, the first publish from here is the idempotent "already exists" skip. Th
 publishing it together with the removal of its model project. A search of all `azure-pipelines.yml`
 files for `SystemFilesCkModel` must therefore find only this repository.
 
+## Platform registries (System 2.11.0)
+
+`Tenant`, `BlueprintInstallation`, `BlueprintHistory`, `BlueprintBackup` and `MigrationHistory` declare
+`writeAccess: { channels: [ System/PlatformRegistry ] }`. No service sets that channel, so only system sessions write them:
+the tenant registry code of the MongoDB engine (create, attach, detach, delete, reconcile), the blueprint service, CK model
+migrations, blueprint seeds and the system path of `ImportRt`. Every caller-scoped write is refused with message 144
+(`TypeWriteAccessGuard`, see `data-permissions.md`). Do not open a session on this channel in service code. The tenant
+rows say which database a child tenant lives in; the MongoDB engine checks every child resolve against the platform
+registry in the system tenant, and the block keeps callers from writing either registry in the first place.
+
+`Configuration`, `TenantConfiguration`, `TenantModeConfiguration` and `AutoIncrement` stay writable: users edit them (Studio
+settings, beta features, tenant mode, number ranges), and `Configuration` is the base of the configuration types of other
+models, which would inherit a block.
+
+Every model compiled against System 2.11.0 carries at least the writeAccess minimum as `minEngineVersion`, because the
+compiler takes the highest minimum of the dependencies; the model's own minimum is unchanged
+(`CkEngineVersion.GetRequiredMinEngineVersion`). The publish equivalence treats `minEngineVersion` as compiler-stamped
+metadata, so a rebuild of a published dependent needs no version bump.
+
+Tests (Compiler.Tests): `SystemInterfacesTests.System211_AgainstSystem2100_IsAMinor_WithOnlyAcknowledgedWriteAccessBlocks`,
+`System211_ClosesThePlatformRegistries_ToEveryCallerPrincipal_AndLeavesTheUserEditedTypesWritable` and
+`System211_TheSourceFiles_DeclareOneBlockPerRegistryType_AndNoOther`. The refusal of a caller write itself is the generic
+`TypeWriteAccessGuard` behaviour (`TypeWriteAccessRepositoryTests`).
+
 ## System on ckLanguage 2
 
-`src/SystemCkModel` is **System-2.9.0**, `ckLanguage: 2` (2.5.0 was ckLanguage 1; 2.6.0 switched the language, 2.7.0 adds the interfaces, see
-"System interfaces" below; 2.8.0 adds the `AggregationTypes` value `Integral` = 7; 2.9.0 adds number ranges, the release configuration and `DocumentAuditEntry`, see `concept-number-ranges-and-released-documents.md`; unpublished until the explicit System publish).
+`src/SystemCkModel` is **System-2.11.0**, `ckLanguage: 2` (2.5.0 was ckLanguage 1; 2.6.0 switched the language, 2.7.0 adds the interfaces, see
+"System interfaces" below; 2.8.0 adds the `AggregationTypes` value `Integral` = 7; 2.9.0 adds number ranges, the release configuration and `DocumentAuditEntry`, see `concept-number-ranges-and-released-documents.md`; 2.10.0 adds the `SyncOrigin` record; 2.11.0 closes the platform registries to caller writes, see "Platform registries" below; unpublished until the explicit System publish).
 `src/SystemCkModel/ConstructionKit/CHANGELOG.md` records each version from 2.8.0 on (`ValidateVersion -cl` plus a Compatibility section). Every release of the line is a **Minor** against its predecessor and against 2.5.0 and must stay one:
 
 - **Every type and record declares `derivable: Any`.** Raising the language flips the default from `Any` to `Model`; without the explicit
@@ -73,7 +97,7 @@ files for `SystemFilesCkModel` must therefore find only this repository.
   `Entity` and `Configuration` are stable bases by declaration (public, not final, `derivable: Any`): row B4 (unique index = Major +
   acknowledge) is judged through `CkSemVerClassifier.IsStableBase`. The v1 name branch of `IsStableBase` stays for System versions up to 2.5.x
   (their sources and published files are ckLanguage 1 and are still compared) and goes with the last ckLanguage 1 System.
-- **minEngineVersion 3.5.1, `ck-models/v3/` only.** The compiler derives it from `ckLanguage: 2`. An engine below 3.5.1 does not see System 2.6
+- **minEngineVersion 3.5.71 since 2.11.0 (the writeAccess minimum, `CkEngineVersion.WriteAccessMinEngineVersion`; 2.6.0-2.10.0: 3.5.1), `ck-models/v3/` only.** The compiler derives 3.5.1 from `ckLanguage: 2` and, since 2.11.0, 3.5.71 from the `writeAccess` blocks; every model compiled against System 2.11.0 or later inherits 3.5.71 (the highest minimum of its dependencies). An engine below 3.5.71 refuses System 2.11.0 (message 126); an engine below 3.5.1 does not see System 2.6
   (message 126 / catalog path); the embedded-import downgrade guard keeps a newer installed System when an older service starts
   (`EmbeddedCkModelImportGuard.Decide`: embedded `System-2.5.0` against installed `System-2.6.0` = `SkipNewerInstalled`, covered by
   `CkModelImportGuardDecisionTests` in engine-mongodb).

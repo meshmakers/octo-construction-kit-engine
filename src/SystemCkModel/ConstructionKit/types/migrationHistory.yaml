@@ -2,6 +2,10 @@
 types:
   - typeId: MigrationHistory
     derivable: Any
+    # System 2.11.0: only system sessions write this type (no service sets the channel).
+    writeAccess:
+      channels:
+        - System/PlatformRegistry
     description: "Records executed CK model migrations per tenant. Each instance represents one migration execution from a source version to a target version."
     derivedFromCkTypeId: ${this}/Entity
     isFinal: true

@@ -82,12 +82,13 @@ public sealed class SystemCkLanguage2Tests : IDisposable
     /// </summary>
     private string CopyV1System(string version)
     {
-        var dir = CopySystem($"system-v1-{version}", (path, yaml) => path switch
+        // writeAccess (System 2.11.0) needs ckLanguage 2: the blocks and their acknowledgements are cut off first.
+        var dir = CopySystem($"system-v1-{version}", (path, yaml) => (path, System211Additions.Remove(path, yaml)) switch
         {
-            "ckModel.yaml" => RemoveLine(SetVersion(yaml, version), "ckLanguage: 2"),
-            "types/query.yaml" => RemoveLine(RemoveLine(RemoveLine(RemoveLine(yaml, "implements:"), "- ${this}/Named-1"),
-                "- ${this}/Describable-1"), "derivable: Any"),
-            _ => RemoveLine(yaml, "derivable: Any")
+            ("ckModel.yaml", var model) => RemoveLine(SetVersion(model, version), "ckLanguage: 2"),
+            ("types/query.yaml", var query) => RemoveLine(RemoveLine(RemoveLine(RemoveLine(query, "implements:"),
+                "- ${this}/Named-1"), "- ${this}/Describable-1"), "derivable: Any"),
+            (_, var other) => RemoveLine(other, "derivable: Any")
         });
         Directory.Delete(Path.Combine(dir, "interfaces"), true);
         return dir;
@@ -125,11 +126,13 @@ public sealed class SystemCkLanguage2Tests : IDisposable
         var compiled = await _fixture.CompileAsync(RealSystemSource());
 
         Assert.Equal(2, compiled.EffectiveCkLanguage);
-        Assert.Equal("3.5.1", compiled.MinEngineVersion);
+        // 3.5.1 from ckLanguage 2, raised by the registry writeAccess blocks of 2.11.0.
+        Assert.Equal(Meshmakers.Octo.ConstructionKit.Engine.Versioning.CkEngineVersion.WriteAccessMinEngineVersion,
+            compiled.MinEngineVersion);
         Assert.True(CkCatalogLayout.RequiresV3(compiled));
         Assert.Equal(CkCatalogLayout.V3Root, CkCatalogLayout.GetPublishRoot(compiled));
         Assert.Equal("System", compiled.ModelId.Name);
-        Assert.Equal(new Version(2, 10, 0), new Version(compiled.ModelId.Version.ToString()));
+        Assert.Equal(new Version(2, 11, 0), new Version(compiled.ModelId.Version.ToString()));
     }
 
     [Fact]
@@ -253,13 +256,15 @@ public sealed class SystemCkLanguage2Tests : IDisposable
     public async Task AUniqueIndexOnEntity_IsAMajorWithAcknowledgement_BecauseEntityIsAStableBaseByDeclaration()
     {
         // Row B4 against the real v2 System (not the v1 name branch of the classifier): the current System is the baseline,
-        // a unique index on System/Entity in 2.10.0 is Major and needs an acknowledgement.
-        await PublishAsync(RealSystemSource(), InMemoryPublishedCatalog.Name);
-        var next = CopySystem("system-2.10.0", (path, yaml) =>
+        // a unique index on System/Entity in the next version is Major and needs an acknowledgement.
+        // The acknowledgements of the current sources are valid only against the previous release: both sides drop them.
+        await PublishAsync(CopySystem("system-current", (path, yaml) =>
+            path == "ckModel.yaml" ? System211Additions.RemoveAcknowledgements(yaml) : yaml), InMemoryPublishedCatalog.Name);
+        var next = CopySystem("system-next", (path, yaml) =>
         {
             if (path == "ckModel.yaml")
             {
-                return SetVersion(yaml, "2.10.0");
+                return SetVersion(System211Additions.RemoveAcknowledgements(yaml), "2.99.0");
             }
 
             return path == "types/entity.yaml"

@@ -288,6 +288,143 @@ public class BlueprintServiceSeedGuardTests
         Assert.Empty(_judged);
     }
 
+    // ---------------------------------------------------------------- fail closed: seeds the guard cannot see
+
+    private void GivenSeedFileMissing() =>
+        A.CallTo(() => _catalog.TryOpenBlueprintFileAsync(A<BlueprintId>._, A<string>._, A<object?>._, A<CancellationToken>._))
+            .ReturnsLazily(() => Task.FromResult<Stream?>(null));
+
+    private void GivenSeedFileUnparsable() =>
+        A.CallTo(() => _serializer.DeserializeAsync(A<Stream>._, A<string>._, A<OperationResult>._))
+            .Throws(new InvalidOperationException("mapping values are not allowed here"));
+
+    [Fact]
+    public async Task Install_SeedFileMissing_FailsClosedWithMessage56WithoutAskingTheGuard()
+    {
+        // The guard cannot judge what it cannot see: a missing seed file must not pass as an empty seed.
+        GivenResolution(App);
+        GivenSeedFileMissing();
+
+        var result = await CreateService().ApplyBlueprintAsync(TenantId, App, false,
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsSuccess);
+        var error = Assert.Single(result.OperationResult.Messages, m => m.MessageNumber == 56);
+        Assert.Contains("App-1.0.0", error.MessageText);
+        Assert.Empty(_judged);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task Install_SeedFileUnparsable_FailsClosedWithMessage56WithoutAskingTheGuard()
+    {
+        GivenResolution(App, Base);
+        GivenSeedFileUnparsable();
+
+        var result = await CreateService().ApplyBlueprintAsync(TenantId, App, false,
+            TestContext.Current.CancellationToken);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.OperationResult.Messages, m => m.MessageNumber == 56 && m.MessageText.Contains("AppBase"));
+        Assert.Empty(_judged);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task Update_TargetSeedFileUnparsable_FailsClosedAndWritesNothing()
+    {
+        GivenInstalled(App);
+        GivenSeedFileUnparsable();
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, AppV2, BlueprintUpdateMode.Merge,
+            new BlueprintUpdateOptions(), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Success);
+        Assert.Contains(result.Errors, e => e.Contains("could not load the seed") && e.Contains("App-1.1.0"));
+        Assert.Empty(_judged);
+        AssertNothingWritten();
+    }
+
+    [Fact]
+    public async Task Update_TargetNotInTheCatalog_FailsClosedAndWritesNothing()
+    {
+        GivenInstalled(App);
+        A.CallTo(() => _catalog.GetAsync(AppV2, A<OperationResult>._, A<object?>._, A<CancellationToken?>._))
+            .Returns(Task.FromResult<BlueprintMetaRootDto>(null!));
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, AppV2, BlueprintUpdateMode.Merge,
+            new BlueprintUpdateOptions(), TestContext.Current.CancellationToken);
+
+        Assert.False(result.Success);
+        Assert.Empty(_judged);
+        AssertNothingWritten();
+    }
+
+    // ---------------------------------------------------------------- which seeds are judged, and how
+
+    [Fact]
+    public async Task Install_OverAnotherInstalledVersion_IsJudgedAsReApply()
+    {
+        // App-0.9.0 is installed; installing App-1.0.0 without force imports the new seed over the old one.
+        GivenResolution(App);
+        GivenInstalled(new BlueprintId("App-0.9.0"));
+
+        await CreateService().ApplyBlueprintAsync(TenantId, App, false, TestContext.Current.CancellationToken);
+
+        var context = Assert.Single(_judged);
+        Assert.Equal(App, context.BlueprintId);
+        Assert.Equal(BlueprintSeedGuardOperation.ReApply, context.Operation);
+    }
+
+    [Fact]
+    public async Task Install_RootAlreadyInstalledInTheSameVersionWithoutForce_IsNotJudged()
+    {
+        GivenResolution(App);
+        GivenInstalled(App);
+
+        await CreateService().ApplyBlueprintAsync(TenantId, App, false, TestContext.Current.CancellationToken);
+
+        Assert.Empty(_judged);
+    }
+
+    [Fact]
+    public async Task Install_KeptNewerDependency_IsNotJudged()
+    {
+        // The tenant runs AppBase-1.2.0, newer than the resolved AppBase-1.0.0 and inside every declared range: the
+        // apply keeps it and imports no AppBase seed, so there is nothing for the guard to judge.
+        GivenResolution(App, Base);
+        GivenInstalled(new BlueprintId("AppBase-1.2.0"));
+
+        var result = await CreateService().ApplyBlueprintAsync(TenantId, App, false,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsSuccess, string.Join("; ", result.OperationResult.Messages.Select(m => m.MessageText)));
+        var context = Assert.Single(_judged);
+        Assert.Equal(App, context.BlueprintId);
+        Assert.Equal(BlueprintSeedGuardOperation.Install, context.Operation);
+    }
+
+    [Fact]
+    public async Task ReadSeedEntities_SeedFileMissing_IsNullNotEmpty()
+    {
+        // null = "cannot tell" (the caller fails closed); [] would mean "the seed declares nothing".
+        GivenSeedFileMissing();
+
+        var entities = await CreateService().ReadSeedEntitiesAsync(TenantId, App, TestContext.Current.CancellationToken);
+
+        Assert.Null(entities);
+    }
+
+    [Fact]
+    public async Task ReadSeedEntities_SeedFileUnparsable_IsNullNotEmpty()
+    {
+        GivenSeedFileUnparsable();
+
+        var entities = await CreateService().ReadSeedEntitiesAsync(TenantId, App, TestContext.Current.CancellationToken);
+
+        Assert.Null(entities);
+    }
+
     [Fact]
     public async Task ReadSeedEntities_ReturnsTheStampedSeedAndWritesNothing()
     {

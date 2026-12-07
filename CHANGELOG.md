@@ -14,8 +14,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   imported dependency blueprint, `ApplyUpdateAsync` for the target seed, before anything is written; a refusal fails the
   operation with message 57, a failing guard or unreadable seed with message 56 (fail closed). New read-only
   `IBlueprintService.ReadSeedEntitiesAsync` returns the stamped seed of a blueprint version. `BlueprintService` takes the
-  guards as an optional constructor argument; a host without a guard behaves as before. Docs: `docs/blueprints.md`
-  ("Seed guards").
+  guards as an optional constructor argument; a host without a guard behaves as before. New
+  `BlueprintSeedElementIds` (`Runtime.Contracts/Blueprints`): the one definition a seed guard and a later seed
+  comparison use to recognise a CK type or attribute in a seed (versions ignored, attributes qualified or unqualified)
+  and to find an attribute set twice. Docs: `docs/blueprints.md` ("Seed guards").
 
 ### Fixed
 

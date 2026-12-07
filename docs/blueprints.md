@@ -787,8 +787,16 @@ The asset repository registers `BlueprintPipelineRoleGrantSeedGuard`: a `System.
 scope `AllAdapters` needs a caller of the target tenant with `UserManagement`.
 
 `IBlueprintService.ReadSeedEntitiesAsync(tenantId, blueprintId)` returns the seed of a blueprint version in the same shape,
-read-only (`null` when the blueprint or its seed cannot be read). The communication controller uses it to check that a
-role grant entity in the tenant is exactly what the installed blueprint declares.
+read-only (`null` when the blueprint or its seed file cannot be read or parsed - never `[]`, which means "the seed
+declares nothing"). The communication controller uses it to check that a role grant entity in the tenant is exactly what
+the installed blueprint declares.
+
+`BlueprintSeedElementIds` (`Runtime.Contracts/Blueprints`) is the one definition both sides use to read a seed entity:
+`IsType` / `IsElement` compare a CK id without versions (`Model/Element`, `Model-1.2.3/Element-1`, and for attributes
+the bare element name), `FindAttributes` returns every attribute of an entity that names a given element, and
+`FindDuplicateAttributes` names the elements an entity sets more than once. A guard and a later comparison that use it
+accept exactly the same ids, so a value the guard overlooks cannot be one the comparison acts on; an entity with a
+duplicate attribute is refused by both (which value the import keeps is not defined).
 
 Updates do not create a tenant backup — take an external snapshot (e.g. the platform's tenant dump/backup jobs) beforehand if you need a safety net.
 

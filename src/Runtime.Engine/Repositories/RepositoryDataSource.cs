@@ -49,80 +49,74 @@ public abstract class RepositoryDataSource : IRepositoryDataSource
         ICollection<RtEntityId> rtEntityIds,
         RtAssociationExtendedQueryOptions options)
     {
+        var queryable = await RtAssociations.AsQueryableAsync(session).ConfigureAwait(false);
+
+        // Group entity IDs by CkTypeId to generate efficient $in queries instead of $anyElementTrue/$map.
+        // This allows MongoDB to use indexes on (targetCkTypeId, targetRtId) and (originCkTypeId, originRtId).
+        var entityGroups = rtEntityIds.GroupBy(e => e.CkTypeId)
+            .Select(g => (CkTypeId: g.Key, RtIds: g.Select(e => e.RtId).ToList()))
+            .ToList();
+        var inbound = options.Direction is GraphDirections.Any or GraphDirections.Inbound;
+        var outbound = options.Direction is GraphDirections.Any or GraphDirections.Outbound;
+
+        if (options.Take == 0)
+        {
+            // Count-only form (take 0): the total of every origin is counted on the server, no association document
+            // is loaded. The totals equal the item path's (inbound and outbound summed for GraphDirections.Any).
+            var counts = rtEntityIds.ToDictionary(id => id, _ => 0L);
+            foreach (var (ckTypeId, rtIds) in entityGroups)
+            {
+                if (inbound)
+                {
+                    foreach (var row in InboundAssociations(queryable, options, ckTypeId, rtIds)
+                                 .GroupBy(x => x.TargetRtId)
+                                 .Select(g => new { RtId = g.Key, Count = g.Count() }))
+                    {
+                        AddCount(counts, new RtEntityId(ckTypeId, row.RtId), row.Count);
+                    }
+                }
+
+                if (outbound)
+                {
+                    foreach (var row in OutboundAssociations(queryable, options, ckTypeId, rtIds)
+                                 .GroupBy(x => x.OriginRtId)
+                                 .Select(g => new { RtId = g.Key, Count = g.Count() }))
+                    {
+                        AddCount(counts, new RtEntityId(ckTypeId, row.RtId), row.Count);
+                    }
+                }
+            }
+
+            return new AssociationMultipleOriginResultSet(counts.ToDictionary(kvp => kvp.Key,
+                kvp => new ResultSet<RtAssociation>([], kvp.Value, null, null)));
+        }
+
         var associations = new Dictionary<RtEntityId, List<RtAssociation>>();
         foreach (var rtEntityId in rtEntityIds)
         {
             associations.Add(rtEntityId, []);
         }
 
-        var queryable = await RtAssociations.AsQueryableAsync(session).ConfigureAwait(false);
-        bool includeArchived = options.GlobalFilter?.IncludeArchived ?? false;
-        var roleId = options.RoleId;
-        var relatedRtCkTypeId = options.RelatedRtCkTypeId;
-        var relatedRtId = options.RelatedRtId;
-
-        // Group entity IDs by CkTypeId to generate efficient $in queries instead of $anyElementTrue/$map.
-        // This allows MongoDB to use indexes on (targetCkTypeId, targetRtId) and (originCkTypeId, originRtId).
-        var entityGroups = rtEntityIds.GroupBy(e => e.CkTypeId).ToList();
-
-        if (options.Direction == GraphDirections.Any ||
-            options.Direction == GraphDirections.Inbound)
+        foreach (var (ckTypeId, rtIds) in entityGroups)
         {
-            foreach (var group in entityGroups)
+            if (inbound)
             {
-                var groupCkTypeId = group.Key;
-                var groupRtIds = group.Select(e => e.RtId).ToList();
-
-                foreach (var rtAssociation in queryable.Where(x =>
-                                 (includeArchived || x.RtState != RtState.Archived) &&
-                                 (roleId == null || x.AssociationRoleId == roleId) &&
-                                 (relatedRtCkTypeId == null || x.OriginCkTypeId == relatedRtCkTypeId) &&
-                                 (relatedRtId == null || x.OriginRtId == relatedRtId) &&
-                                 x.TargetCkTypeId == groupCkTypeId &&
-                                 groupRtIds.Contains(x.TargetRtId)))
+                foreach (var rtAssociation in InboundAssociations(queryable, options, ckTypeId, rtIds))
                 {
-                    var rtEntityId = new RtEntityId(rtAssociation.TargetCkTypeId, rtAssociation.TargetRtId);
-                    if (!associations.ContainsKey(rtEntityId))
-                    {
-                        associations.Add(rtEntityId, [rtAssociation]);
-                    }
-                    else
-                    {
-                        associations[rtEntityId].Add(rtAssociation);
-                    }
+                    AddAssociation(associations,
+                        new RtEntityId(rtAssociation.TargetCkTypeId, rtAssociation.TargetRtId), rtAssociation);
+                }
+            }
+
+            if (outbound)
+            {
+                foreach (var rtAssociation in OutboundAssociations(queryable, options, ckTypeId, rtIds))
+                {
+                    AddAssociation(associations,
+                        new RtEntityId(rtAssociation.OriginCkTypeId, rtAssociation.OriginRtId), rtAssociation);
                 }
             }
         }
-
-        if (options.Direction == GraphDirections.Any ||
-            options.Direction == GraphDirections.Outbound)
-        {
-            foreach (var group in entityGroups)
-            {
-                var groupCkTypeId = group.Key;
-                var groupRtIds = group.Select(e => e.RtId).ToList();
-
-                foreach (var rtAssociation in queryable.Where(x =>
-                             (includeArchived || x.RtState != RtState.Archived) &&
-                             (roleId == null || x.AssociationRoleId == roleId) &&
-                             (relatedRtCkTypeId == null || x.TargetCkTypeId == relatedRtCkTypeId) &&
-                             (relatedRtId == null || x.TargetRtId == relatedRtId) &&
-                             x.OriginCkTypeId == groupCkTypeId &&
-                             groupRtIds.Contains(x.OriginRtId)))
-                {
-                    var rtEntityId = new RtEntityId(rtAssociation.OriginCkTypeId, rtAssociation.OriginRtId);
-                    if (!associations.ContainsKey(rtEntityId))
-                    {
-                        associations.Add(rtEntityId, [rtAssociation]);
-                    }
-                    else
-                    {
-                        associations[rtEntityId].Add(rtAssociation);
-                    }
-                }
-            }
-        }
-
 
         var multipleResult =
             associations.ToDictionary(kvp => kvp.Key,
@@ -144,6 +138,58 @@ public abstract class RepositoryDataSource : IRepositoryDataSource
         }
 
         return new AssociationMultipleOriginResultSet(multipleResult);
+    }
+
+    // The associations whose target is one of the given entities of one CK type, filtered by the options.
+    private static IQueryable<RtAssociation> InboundAssociations(IQueryable<RtAssociation> queryable,
+        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
+    {
+        var includeArchived = options.GlobalFilter?.IncludeArchived ?? false;
+        var roleId = options.RoleId;
+        var relatedRtCkTypeId = options.RelatedRtCkTypeId;
+        var relatedRtId = options.RelatedRtId;
+        return queryable.Where(x =>
+            (includeArchived || x.RtState != RtState.Archived) &&
+            (roleId == null || x.AssociationRoleId == roleId) &&
+            (relatedRtCkTypeId == null || x.OriginCkTypeId == relatedRtCkTypeId) &&
+            (relatedRtId == null || x.OriginRtId == relatedRtId) &&
+            x.TargetCkTypeId == ckTypeId &&
+            rtIds.Contains(x.TargetRtId));
+    }
+
+    // The associations whose origin is one of the given entities of one CK type, filtered by the options.
+    private static IQueryable<RtAssociation> OutboundAssociations(IQueryable<RtAssociation> queryable,
+        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
+    {
+        var includeArchived = options.GlobalFilter?.IncludeArchived ?? false;
+        var roleId = options.RoleId;
+        var relatedRtCkTypeId = options.RelatedRtCkTypeId;
+        var relatedRtId = options.RelatedRtId;
+        return queryable.Where(x =>
+            (includeArchived || x.RtState != RtState.Archived) &&
+            (roleId == null || x.AssociationRoleId == roleId) &&
+            (relatedRtCkTypeId == null || x.TargetCkTypeId == relatedRtCkTypeId) &&
+            (relatedRtId == null || x.TargetRtId == relatedRtId) &&
+            x.OriginCkTypeId == ckTypeId &&
+            rtIds.Contains(x.OriginRtId));
+    }
+
+    private static void AddAssociation(Dictionary<RtEntityId, List<RtAssociation>> associations, RtEntityId rtEntityId,
+        RtAssociation rtAssociation)
+    {
+        if (!associations.TryGetValue(rtEntityId, out var list))
+        {
+            associations.Add(rtEntityId, [rtAssociation]);
+        }
+        else
+        {
+            list.Add(rtAssociation);
+        }
+    }
+
+    private static void AddCount(Dictionary<RtEntityId, long> counts, RtEntityId rtEntityId, long count)
+    {
+        counts[rtEntityId] = counts.GetValueOrDefault(rtEntityId) + count;
     }
 
 

@@ -9,6 +9,13 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#8793** (AB#10389) — the association records of several origins have a count-only form.
+  `IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, options)` with `Take = 0` counts the records of
+  every origin on the server (grouped by origin, inbound and outbound summed for `GraphDirections.Any`) and loads none;
+  each origin's result set has the total of the item path and no item. Before, every matching record of every origin
+  was loaded and the page was cut in memory. Used by the asset repository's `associations { definitions(…) }` for a
+  `totalCount` / `pageInfo` selection. The item form (any other `Take`) is unchanged and still pages in memory.
+
 - **AB#10592** (security) — write-guard log lines name the client in every service, never the `sub`. New
   `RtLoggableCaller` (`Runtime.Contracts`): the one rule for caller names in log lines (`ClientIdFrom(ClaimsPrincipal)`,
   `ClientIdOrNull`, `ClientName`, `Name`, `Roles`; allow-list ASCII letters, digits and `. _ - : @ /`, at most 128 characters, at most

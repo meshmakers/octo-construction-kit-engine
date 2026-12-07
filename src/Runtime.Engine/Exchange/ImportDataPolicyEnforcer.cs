@@ -68,6 +68,9 @@ internal sealed class ImportDataPolicyEnforcer
     private readonly bool _rolesKnown;
     private readonly RtSecurityContext _securityContext;
     private readonly string? _subjectId;
+
+    // Service log lines name the caller's client id, never its subject (which may be a user's sub).
+    private readonly string _loggedClientId;
     private readonly string _tenantId;
     private readonly HashSet<RtCkId<CkTypeId>> _warnedTypes = new();
 
@@ -80,6 +83,7 @@ internal sealed class ImportDataPolicyEnforcer
         _tenantId = tenantId;
         _policyTable = policyTable;
         _subjectId = caller.SubjectId;
+        _loggedClientId = RtLoggableCaller.ClientName(caller.ClientId);
         _rolesKnown = caller.Roles != null;
         // Null roles are judged as no roles (fail closed): every type with an enforced write policy is then Denied.
         _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);
@@ -136,8 +140,8 @@ internal sealed class ImportDataPolicyEnforcer
         }
 
         _logger.LogWarning(
-            "Import into '{TenantId}' rejected: {Count} write(s) not allowed by the data permissions of the caller (subject '{SubjectId}', roles passed: {RolesKnown})",
-            _tenantId, offenders.Count, _subjectId, _rolesKnown);
+            "Import into '{TenantId}' rejected: {Count} write(s) not allowed by the data permissions of the caller (client '{ClientId}', roles passed: {RolesKnown})",
+            _tenantId, offenders.Count, _loggedClientId, _rolesKnown);
         throw ExchangeException.DataPolicyWriteDenied(offenders);
     }
 
@@ -461,8 +465,8 @@ internal sealed class ImportDataPolicyEnforcer
         }
 
         _logger.LogWarning(
-            "Import into '{TenantId}' by subject '{SubjectId}' writes '{CkTypeId}', which has data-permission write policies, without the caller's roles: the caller is judged as a caller without roles (fail closed)",
-            _tenantId, _subjectId, ckTypeId.SemanticVersionedFullName);
+            "Import into '{TenantId}' by client '{ClientId}' writes '{CkTypeId}', which has data-permission write policies, without the caller's roles: the caller is judged as a caller without roles (fail closed)",
+            _tenantId, _loggedClientId, ckTypeId.SemanticVersionedFullName);
     }
 
     private DataPermissionRules.TypeAccess AccessOf(RtCkId<CkTypeId> ckTypeId)

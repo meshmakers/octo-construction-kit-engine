@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#10592** (security) — write-guard log lines name the client in every service, never the `sub`. New
+  `RtLoggableCaller` (`Runtime.Contracts`): the one rule for caller names in log lines (`ClientIdFrom(ClaimsPrincipal)`,
+  `ClientIdOrNull`, `ClientName`, `Name`, `Roles`; allow-list ASCII letters, digits and `. _ - : @ /`, at most 128 characters, at most
+  20 role names), moved here from the asset repository so every service shares it. `RtSecurityContext.WithClientId`
+  and the new `RtImportCallerContext.ClientId` / `WithClientId` (additive; null names the client `none`). The default
+  writer rule's line now renders role names and the write channel through the same rule (Tyr's finding on #416: they
+  went in unsanitized, and the old `Sanitize` kept U+2028/U+2029 and bidi characters), and the RT import's lines name
+  the client the producer passed instead of `none`. The import's refusal lines (blueprint lock, data permissions,
+  generic create, stored type, identity edges, `writeAccess`) name `client '<id>'` instead of `subject '<sub>'`; audit
+  events keep the subject. Docs: `docs/data-permissions.md` (also: the example line named `HelmRepositoryConfiguration-1`,
+  the live line has no `-1`).
+
 - **Security: System 2.11.0 closes the platform registries to caller writes (AB#10583).** `System/Tenant`,
   `BlueprintInstallation`, `BlueprintHistory`, `BlueprintBackup` and `MigrationHistory` declare
   `writeAccess: { channels: [ System/PlatformRegistry ] }`, a channel no service sets: only system sessions write them,

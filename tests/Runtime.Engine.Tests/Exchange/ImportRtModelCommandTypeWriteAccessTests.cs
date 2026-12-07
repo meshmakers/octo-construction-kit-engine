@@ -13,6 +13,7 @@ using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using static Meshmakers.Octo.Runtime.Engine.Tests.Security.TypeWriteAccessTestModel;
@@ -76,8 +77,10 @@ public class ImportRtModelCommandTypeWriteAccessTests : IDisposable
         public IOctoSession Session { get; } = A.Fake<IOctoSession>();
         public List<RtEntity> Written { get; } = [];
 
+        public WarningLogger Logger { get; } = new();
+
         public ImportRtModelCommand CreateCommand() =>
-            new(NullLogger<ImportRtModelCommand>.Instance, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(),
+            new(Logger, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(),
                 new RtImportOptions(), Resolver, A.Fake<IAuditEventSink>());
 
         public void YamlReturns(params RtEntityTcDto[] entities)
@@ -232,5 +235,45 @@ public class ImportRtModelCommandTypeWriteAccessTests : IDisposable
             ImportStrategy.Upsert, Caller(RtPrincipalKind.Unknown));
 
         Assert.Equal(2, h.Written.Count);
+    }
+
+    // The import's other refusal lines (here writeAccess) name the client the producer passed, never the
+    // subject (a user's sub); a client id that reached the context without WithClientId and fails the rule is 'none'.
+    [Theory]
+    [InlineData("ci-deploy", "ci-deploy")]
+    [InlineData("two words", "none")]
+    public async Task RefusalLine_NamesTheClient_NeverTheSubject(string clientId, string logged)
+    {
+        var h = new Harness();
+        h.YamlReturns(Dto(KnowledgeType));
+        var caller = RtImportCallerContext.UserInitiated("user-sub-4711", RtPrincipalKind.Client) with
+        {
+            ClientId = clientId
+        };
+
+        await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert, caller));
+
+        var line = Assert.Single(h.Logger.Warnings, w => w.Contains("writeAccess does not admit the caller"));
+        Assert.Contains($"client '{logged}'", line);
+        Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("user-sub-4711", w));
+    }
+
+    private sealed class WarningLogger : ILogger<ImportRtModelCommand>
+    {
+        public List<string> Warnings { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel >= LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
+        }
     }
 }

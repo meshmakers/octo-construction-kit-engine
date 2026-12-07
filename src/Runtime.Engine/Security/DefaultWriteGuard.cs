@@ -130,12 +130,12 @@ internal static class DefaultWriteGuard
 
     /// <summary>
     ///     The client id the service log names for a caller: the token's <c>client_id</c> as the service set it on the
-    ///     session (<see cref="RtSecurityContext.ClientId" />), on one line and at most 128 characters; <c>none</c> when
+    ///     session (<see cref="RtSecurityContext.ClientId" />), through <see cref="RtLoggableCaller.ClientName" /> (one
+    ///     line, an allow-list of characters, at most 128 characters, else <c>none</c>); <c>none</c> when
     ///     it is not known. Never the subject id: a delegated or impersonating token of principal kind Client carries the
     ///     user's <c>sub</c> as its subject.
     /// </summary>
-    internal static string LoggableClientId(string? clientId) =>
-        string.IsNullOrWhiteSpace(clientId) ? "none" : Sanitize(clientId);
+    internal static string LoggableClientId(string? clientId) => RtLoggableCaller.ClientName(clientId);
 
     /// <summary>
     ///     One structured warning in the service log per violated type, operation and mode of a write call (a batch of
@@ -158,7 +158,9 @@ internal static class DefaultWriteGuard
 
         var loggedClientId = LoggableClientId(clientId);
         var changeSetRefused = violations.Any(v => v.Mode == RtDefaultWriteMode.Enforce);
-        var callerRoles = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
+        // Role names and the channel are caller-derived too: the same allow-list as the client id.
+        var callerRoles = RtLoggableCaller.Roles(roles);
+        var loggedChannel = RtLoggableCaller.Name(writeChannel);
         foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation, v.Mode)))
         {
             var outcome = violation.Mode == RtDefaultWriteMode.Enforce ? "refused"
@@ -168,17 +170,10 @@ internal static class DefaultWriteGuard
                 "Default writer rule ({Mode}, {Outcome}): client '{ClientId}' ({PrincipalKind}, roles: {Roles}) operation '{Operation}' on '{CkTypeId}' in tenant '{TenantId}' through the {Path} (channel {WriteChannel}) without a role of [{WriterRoles}] ({WriterSet} writer set)",
                 violation.Mode, outcome, loggedClientId, principalKind, callerRoles,
                 violation.Target.Operation, violation.CkTypeId.SemanticVersionedFullName, tenantId, path,
-                writeChannel ?? "none",
+                loggedChannel,
                 violation.WriterRoles.Count == 0 ? "none" : string.Join(", ", violation.WriterRoles),
                 violation.ByTypeWriterSet ? "type" : "default");
         }
-    }
-
-    /// <summary>Keeps a caller-derived value on one log line: control characters become '_', at most 128 characters.</summary>
-    private static string Sanitize(string value)
-    {
-        var cleaned = new string(value.Select(c => char.IsControl(c) ? '_' : c).ToArray());
-        return cleaned.Length <= 128 ? cleaned : cleaned[..128];
     }
 
     /// <summary>

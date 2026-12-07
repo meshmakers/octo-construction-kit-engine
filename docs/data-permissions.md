@@ -576,7 +576,7 @@ whether or not an audit sink is registered, on every path (`write funnel`, `filt
 
 ```
 Default writer rule (Enforce, refused): client 'pipeline-client' (Client, roles: none) operation 'create' on
-'System.Communication/HelmRepositoryConfiguration-1' in tenant 'acme' through the write funnel (channel none) without a
+'System.Communication/HelmRepositoryConfiguration' in tenant 'acme' through the write funnel (channel none) without a
 role of [CommunicationManagement, TenantManagement] (type writer set)
 ```
 
@@ -586,11 +586,37 @@ violation of the same call refuses the whole change set (nothing was written). S
 `Operation`, `CkTypeId`, `TenantId`, `Path`, `WriteChannel`, `WriterRoles`, `WriterSet` (`default` = broad writer set,
 message 178; `type` = replacement writer set, message 179).
 
+`CkTypeId` is the type's `RtCkId` text: model and type name, with an element version suffix (`-n`) only for an
+element-versioned type of a `ckLanguage: 2` model; a classic type such as `HelmRepositoryConfiguration` has none.
+
 `ClientId` is `RtSecurityContext.ClientId`: the token's `client_id` claim, set by the service that opens the session
-(the asset repository sets it from the token), sanitized to one line of at most 128 characters; `none` when the service
-does not set it. It is never taken from `SubjectId`: an on-behalf-of or impersonating token is rated principal kind
-`Client` but carries the user's `sub` as its subject. The RT import path names the client `none` (its caller context
-carries only the subject). So the line never carries a user's `sub` or name, a token, an entity id or attribute values.
+(the asset repository, bot, mesh adapter, MCP service, AI service; the communication controller names the
+caller the same way in its own lines) with `RtSecurityContext.WithClientId`; `none` when the service does not set it.
+It is never taken from `SubjectId`: an on-behalf-of or impersonating token is rated principal kind `Client` but carries
+the user's `sub` as its subject. The RT import path names the client the producer passed
+(`ImportRtCommandRequest.InitiatedByClientId` -> `RtImportCallerContext.ClientId`); a job of an older producer names it
+`none`. The import's other refusal lines (`Import into '...' rejected: ...`, blueprint lock, data permissions, generic
+create, identity edges, `writeAccess`) name `client '<client id>'` as well, never the subject; the tenant's audit events
+keep the subject for the tenant's own audit trail. So the line never carries a user's `sub` or name, a token, an entity
+id or attribute values.
+
+**One rule for caller names in log lines** (`RtLoggableCaller`, `Runtime.Contracts`). Every service uses it:
+
+- `ClientIdFrom(ClaimsPrincipal)` reads only the claim named exactly `client_id` (ordinal; never `sub`, `azp` or a
+  case variant), only from authenticated identities, and only when the token carries exactly one value;
+  `ClientIdOrNull(string)` (behind `WithClientId`) keeps a value only when it is at most 128 characters of ASCII
+  letters, digits and `. _ - : @ /`, otherwise the session carries none (the line says `none`).
+- `ClientName(string)` renders the client id of a line by the same strict rule (`none` for a value that fails it,
+  also when it reached a context without `WithClientId`), so every line of one call names the same client.
+- `Name(string)` and `Roles(...)` render the role names and the write channel of the line: every
+  character outside the same allow-list becomes `_` (control characters, quotes, blanks, line and paragraph separators
+  U+2028/U+2029, bidi and other format characters), at most 128 characters per name, at most 20 role names followed
+  by `+n more`. A role name or channel can therefore neither start a second line nor forge or reorder a field.
+
+**Volume.** The line is written once per violated type, operation and mode of a write call (a batch of 50 creates of
+one type is one line), not once per entity. There is no per-caller rate limit: a client that loops on a refused write
+writes one line per call (known limitation; the decision counter below shows the rate without reading the
+lines).
 
 The line reaches the cluster's log store either way: in AuditOnly it is the survey of the principals that need a grant
 before a cluster switches to Enforce, in Enforce it shows which callers and types are refused. The RT import in Enforce

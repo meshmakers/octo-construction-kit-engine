@@ -19,7 +19,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   both forms. The event repository (common-services) keeps `Message` with the subject: the tenant's audit trail is
   unchanged; the metadata gains `ClientId`. **Metric change:** `octo.datapermissions.audit.violations` carries the tag
   `client_id` instead of `subject` (same sanitizing, `none` when unknown) - dashboards or alerts on `subject` must
-  switch. Docs: `docs/audit-trail.md`, `docs/data-permissions.md`.
+  switch. The RT import's data-policy write violations carry the caller's client id too (the import security
+  context now sets it), not `none`. Docs: `docs/audit-trail.md`, `docs/data-permissions.md`.
 
 - **AB#8793** (AB#10389) — the association records of several origins have a count-only form.
   `IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, options)` with `Take = 0` counts the records of

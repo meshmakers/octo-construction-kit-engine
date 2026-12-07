@@ -86,7 +86,8 @@ internal sealed class ImportDataPolicyEnforcer
         _loggedClientId = RtLoggableCaller.ClientName(caller.ClientId);
         _rolesKnown = caller.Roles != null;
         // Null roles are judged as no roles (fail closed): every type with an enforced write policy is then Denied.
-        _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);
+        _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind)
+            .WithClientId(caller.ClientId);
     }
 
     /// <summary>

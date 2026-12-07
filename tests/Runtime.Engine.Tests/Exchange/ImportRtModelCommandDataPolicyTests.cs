@@ -13,6 +13,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
 using Meshmakers.Octo.Runtime.Engine.Security;
@@ -203,9 +204,11 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
             A.CallTo(() => Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
                 A<IReadOnlyCollection<OctoObjectId>>._)).MustNotHaveHappened();
 
+        public IAuditEventSink AuditSink { get; } = A.Fake<IAuditEventSink>();
+
         public ImportRtModelCommand CreateCommand() =>
             new(Logger, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(), new RtImportOptions(), Resolver,
-                A.Fake<IAuditEventSink>());
+                AuditSink);
 
         public void YamlReturns(params RtEntityTcDto[] entities)
         {
@@ -444,6 +447,31 @@ public class ImportRtModelCommandDataPolicyTests : IDisposable
 
     private static RtImportCallerContext WithoutRoles() =>
         RtImportCallerContext.UserInitiated(Caller, RtPrincipalKind.Interactive);
+
+    [Fact]
+    public async Task AuditOnlyPolicy_ClientCredentialsCaller_WriteViolationNamesTheClient_NeverTheSubject()
+    {
+        // The import's write-violation event (log form and counter tag) names the caller's client id, never the
+        // subject; without the client id on the security context it fell back to 'none'.
+        var h = new Harness();
+        A.CallTo(() => h.Resolver.GetPolicyTableAsync(A<IRuntimeRepository>._)).Returns(Task.FromResult(
+            new RtDataPolicyTable(
+            [
+                new RtDataPolicyRule("closed-audit", new HashSet<string> { ClosedType }, [RtDataAction.Write], false,
+                    true, new HashSet<string> { "Admin" })
+            ])));
+        h.YamlReturns(Dto(ClosedType, Caller));
+        var service = RtImportCallerContext.UserInitiated("svc-subject-0815", RtPrincipalKind.Client, ["Reader"])
+            .WithClientId("pipeline-sa");
+
+        await h.CreateCommand().ImportAsCallerAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Insert, service);
+
+        A.CallTo(() => h.AuditSink.PublishAsync(A<AuditEvent>.That.Matches(e =>
+            e.Category == "DataPermissions.WriteViolation" &&
+            LoggingAuditEventSink.LoggableMessage(e).StartsWith("Client 'pipeline-sa' ") &&
+            !LoggingAuditEventSink.LoggableMessage(e).Contains("svc-subject-0815")))).MustHaveHappenedOnceExactly();
+    }
 
     [Fact]
     public async Task OwnedOnlyCaller_ImportsRecordWithForeignOwner_IsRefusedWith10106_AndCommitsNothing()

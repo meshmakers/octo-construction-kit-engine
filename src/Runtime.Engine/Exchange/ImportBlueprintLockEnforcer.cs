@@ -47,6 +47,9 @@ internal sealed class ImportBlueprintLockEnforcer
     private readonly RtSecurityContext _securityContext;
     private readonly string? _subjectId;
 
+    // AB#10592: service log lines name the caller's client id, never its subject (which may be a user's sub).
+    private readonly string _loggedClientId;
+
     private readonly Dictionary<RtCkId<CkTypeId>, RtBlueprintLockProtection> _modes = new();
 
     private readonly Dictionary<RtCkId<CkTypeId>, IReadOnlyList<(RtCkId<CkAttributeId> Id, string Name)>>
@@ -59,7 +62,8 @@ internal sealed class ImportBlueprintLockEnforcer
     private int _auditedViolations;
 
     private ImportBlueprintLockEnforcer(ILogger logger, ICkCacheService ckCacheService,
-        IAuditEventSink? auditEventSink, string tenantId, RtDataPolicyTable policyTable, string? subjectId)
+        IAuditEventSink? auditEventSink, string tenantId, RtDataPolicyTable policyTable, string? subjectId,
+        string? clientId)
     {
         _logger = logger;
         _ckCacheService = ckCacheService;
@@ -67,6 +71,7 @@ internal sealed class ImportBlueprintLockEnforcer
         _tenantId = tenantId;
         _policyTable = policyTable;
         _subjectId = subjectId;
+        _loggedClientId = RtLoggableCaller.Name(clientId);
         // A non-system context for the classification: the restriction never depends on grants, only on
         // the caller not being the system.
         _securityContext = RtSecurityContext.ForUser(subjectId, null);
@@ -97,7 +102,7 @@ internal sealed class ImportBlueprintLockEnforcer
         }
 
         return new ImportBlueprintLockEnforcer(logger, ckCacheService, auditEventSink,
-            runtimeRepository.TenantId, policyTable, caller.SubjectId);
+            runtimeRepository.TenantId, policyTable, caller.SubjectId, caller.ClientId);
     }
 
     /// <summary>How the caller is restricted for the CK type (derived types inherit from their base types).</summary>
@@ -176,8 +181,8 @@ internal sealed class ImportBlueprintLockEnforcer
         if (enforceOffenders.Count > 0)
         {
             _logger.LogWarning(
-                "Import into '{TenantId}' rejected: {Count} entity(ies) are locked by blueprint (policy ProtectBlueprintLocked, subject '{SubjectId}')",
-                _tenantId, enforceOffenders.Count, _subjectId);
+                "Import into '{TenantId}' rejected: {Count} entity(ies) are locked by blueprint (policy ProtectBlueprintLocked, client '{ClientId}')",
+                _tenantId, enforceOffenders.Count, _loggedClientId);
             throw ExchangeException.BlueprintLockedEntities(
                 RtBlueprintLockProtectionNames.ForbiddenMessageNumber, enforceOffenders);
         }
@@ -252,11 +257,14 @@ internal sealed class ImportBlueprintLockEnforcer
             return;
         }
 
+        // The audit event (the tenant's own audit trail) names the subject; the service log line only the client id.
         var message =
             $"Import by '{_subjectId}' into '{_tenantId}' removed {_strippedAttributes} blueprint attribute value(s) " +
             $"(RtBlueprintLocked, RtBlueprintSource, RtBlueprintAppliedAt) from {_strippedEntities} entity(ies) of " +
             "types protected by the blueprint lock: users cannot set them. New entities are tenant-owned.";
-        _logger.LogWarning("{Message}", message);
+        _logger.LogWarning(
+            "Import by client '{ClientId}' into '{TenantId}' removed {StrippedAttributes} blueprint attribute value(s) (RtBlueprintLocked, RtBlueprintSource, RtBlueprintAppliedAt) from {StrippedEntities} entity(ies) of types protected by the blueprint lock: users cannot set them. New entities are tenant-owned.",
+            _loggedClientId, _tenantId, _strippedAttributes, _strippedEntities);
 
         if (_auditEventSink == null)
         {

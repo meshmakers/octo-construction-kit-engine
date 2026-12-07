@@ -151,6 +151,9 @@ public class DefaultWriteRefusalLogTests
     [InlineData(null, "none")]
     [InlineData("  ", "none")]
     [InlineData("bad\nclient", "bad_client")]
+    [InlineData("bad\u2028client", "bad_client")]
+    [InlineData("bad\u202Eclient", "bad_client")]
+    [InlineData("a b'c", "a_b_c")]
     public void LoggableClientId_NamesTheClientIdOnly(string? clientId, string expected)
     {
         Assert.Equal(expected, DefaultWriteGuard.LoggableClientId(clientId));
@@ -200,6 +203,47 @@ public class DefaultWriteRefusalLogTests
         Assert.Contains(logger.Entries,
             e => e.Message.StartsWith("Default writer rule (AuditOnly, change set refused)") &&
                  e.Value("CkTypeId").Contains(DashboardType));
+    }
+
+    // AB#10592 abuse case (Tyr, engine#416): role names and the write channel are caller-derived; a role with a line
+    // break, a paragraph separator or a bidi override cannot start a second line or reorder the line.
+    [Fact]
+    public async Task RoleNamesAndChannel_WithControlAndSeparatorCharacters_AreSanitized()
+    {
+        var caller = ClientCaller() with
+        {
+            Roles = ["Reader\nDefault writer rule (AuditOnly, not blocked): client 'admin'", "Ops\u2028x", "R\u202Etl"]
+        };
+        caller = caller.WithWriteChannel("System.Ai/Tools\r\nforged");
+
+        var (logger, _, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            caller, Create(HelmRepositoryType));
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.DoesNotContain('\n', entry.Message);
+        Assert.DoesNotContain('\r', entry.Message);
+        Assert.DoesNotContain('\u2028', entry.Message);
+        Assert.DoesNotContain('\u202E', entry.Message);
+        Assert.DoesNotContain("'admin'", entry.Value("Roles"));
+        Assert.Contains("Ops_x", entry.Value("Roles"));
+        Assert.Equal("System.Ai/Tools__forged", entry.Value("WriteChannel"));
+    }
+
+    // AB#10592 abuse case: an oversized client id or role name is cut; a token with very many roles stays one short line.
+    [Fact]
+    public async Task OversizedClientIdAndManyRoles_AreBounded()
+    {
+        var caller = RtSecurityContext.ForUser(UserSub, Enumerable.Range(0, 500).Select(i => $"Role{i:D3}"),
+            RtPrincipalKind.Client) with { ClientId = new string('c', 5000) };
+
+        var (logger, _, _) = await RunAsync(Policy(RtDefaultWriteMode.AuditOnly, RtDefaultWriteMode.Enforce),
+            caller, Create(HelmRepositoryType));
+
+        var entry = Assert.Single(logger.Entries);
+        Assert.Equal(RtLoggableCaller.MaxLength, entry.Value("ClientId").Length);
+        Assert.EndsWith(", +480 more", entry.Value("Roles"));
+        Assert.True(entry.Message.Length < 1500, $"line length {entry.Message.Length}");
+        Assert.DoesNotContain(UserSub, entry.Message);
     }
 
     internal sealed class CapturingLogger : ILogger

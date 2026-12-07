@@ -49,9 +49,22 @@ public sealed record RtSecurityContext
     ///     application a user signed in with; <c>null</c> when the service that opened the session does not set it. Used
     ///     only to name the caller in service log lines (the default writer rule's refusal and survey lines); it is never
     ///     derived from <see cref="SubjectId" />, which may be a user's <c>sub</c> (also for a delegated or impersonating
-    ///     token of principal kind Client), and it grants nothing.
+    ///     token of principal kind Client), and it grants nothing. Services set it with <see cref="WithClientId" />, which
+    ///     applies the strict rule of <see cref="RtLoggableCaller.ClientIdOrNull" /> (AB#10592).
     /// </summary>
     public string? ClientId { get; init; }
+
+    /// <summary>
+    ///     Returns a copy of this context that names the caller's OAuth client <paramref name="clientId" /> (the token's
+    ///     <c>client_id</c> claim) in service log lines (AB#10592). A value <see cref="RtLoggableCaller.ClientIdOrNull" />
+    ///     refuses (blank, longer than <see cref="RtLoggableCaller.MaxLength" />, a character outside its allow-list) is
+    ///     dropped: the lines then name the client <c>none</c>. Grants nothing.
+    /// </summary>
+    /// <param name="clientId">The token's <c>client_id</c>, or null</param>
+    public RtSecurityContext WithClientId(string? clientId)
+    {
+        return this with { ClientId = RtLoggableCaller.ClientIdOrNull(clientId) };
+    }
 
     /// <summary>
     ///     Creates a context for an authenticated end user or client principal.

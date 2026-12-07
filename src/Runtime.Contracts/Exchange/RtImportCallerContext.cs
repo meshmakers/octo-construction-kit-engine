@@ -50,6 +50,24 @@ public sealed record RtImportCallerContext
     public IReadOnlyCollection<string>? Roles { get; init; }
 
     /// <summary>
+    ///     AB#10592: the OAuth client the initiating caller's token was issued to (its <c>client_id</c> claim), the way the
+    ///     import's service log lines name the caller (<see cref="RtSecurityContext.ClientId" />); never its <c>sub</c>.
+    ///     Null when the producer did not pass one (an older producer or queued job): the lines then name the client
+    ///     <c>none</c>. Grants nothing.
+    /// </summary>
+    public string? ClientId { get; init; }
+
+    /// <summary>
+    ///     Returns a copy of this context that names the caller's OAuth client <paramref name="clientId" /> in the
+    ///     import's log lines; a value <see cref="RtLoggableCaller.ClientIdOrNull" /> refuses is dropped (AB#10592).
+    /// </summary>
+    /// <param name="clientId">The token's <c>client_id</c>, or null</param>
+    public RtImportCallerContext WithClientId(string? clientId)
+    {
+        return this with { ClientId = RtLoggableCaller.ClientIdOrNull(clientId) };
+    }
+
+    /// <summary>
     ///     Creates the context of an import initiated by a user or client through an API route. A missing subject
     ///     never turns the import into a system import: the protection is applied regardless.
     /// </summary>

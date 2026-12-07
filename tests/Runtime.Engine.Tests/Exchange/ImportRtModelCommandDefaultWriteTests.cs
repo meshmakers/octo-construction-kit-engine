@@ -243,8 +243,8 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         Assert.Single(h.Written);
     }
 
-    // The refusal is logged on the rt import path too, with the client named 'none' (the import caller context carries
-    // only the subject, which may be a user's sub) and never the subject itself.
+    // The refusal is logged on the rt import path too. A caller context without a client id (an older producer or queued
+    // job) names the client 'none', never the subject itself (which may be a user's sub).
     [Fact]
     public async Task Enforce_RefusedImport_LogsTheRefusal_WithoutTheSubject()
     {
@@ -274,5 +274,39 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         var line = Assert.Single(h.Logger.Warnings, w => w.StartsWith("Default writer rule (AuditOnly, not blocked)"));
         Assert.Contains("through the rt import", line);
         Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("caller-1", w));
+    }
+
+    // AB#10592: the producer passes the token's client id; the import's lines name it, never the subject.
+    [Fact]
+    public async Task Enforce_RefusedImport_NamesTheClientIdTheProducerPassed_NeverTheSubject()
+    {
+        var h = new Harness(TypeSetsEnforced());
+        h.YamlReturns(Dto(ApplicationType));
+
+        await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            RtImportCallerContext.UserInitiated("user-sub-4711", RtPrincipalKind.Client, ["DataModelManagement"])
+                .WithClientId("ci-deploy")));
+
+        var line = Assert.Single(h.Logger.Warnings, w => w.StartsWith("Default writer rule (Enforce, refused)"));
+        Assert.Contains("client 'ci-deploy'", line);
+        Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("user-sub-4711", w));
+    }
+
+    // AB#10592 abuse case: a forged client id (line break, quote) never reaches the import's line.
+    [Fact]
+    public async Task Enforce_RefusedImport_ForgedClientId_IsDropped_AndNamedNone()
+    {
+        var h = new Harness(TypeSetsEnforced());
+        h.YamlReturns(Dto(ApplicationType));
+
+        await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsCallerAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            RtImportCallerContext.UserInitiated("user-sub-4711", RtPrincipalKind.Client, ["DataModelManagement"])
+                .WithClientId("evil'\nDefault writer rule (AuditOnly, not blocked): client 'admin")));
+
+        var line = Assert.Single(h.Logger.Warnings, w => w.StartsWith("Default writer rule (Enforce, refused)"));
+        Assert.Contains("client 'none'", line);
+        Assert.DoesNotContain("evil", line);
     }
 }

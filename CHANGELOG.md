@@ -39,6 +39,12 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   (`CatalogFileIo.RetryTransientAsync`, shared with the cache writer) instead of 20 x 100 ms, so a file another process
   holds for a few seconds no longer fails it; after the budget it fails with an `IOException` that names the file and
   the number of attempts. Other errors of the move are no longer retried.
+- **AB#10652** — a record in a YAML runtime model (blueprint seed) may have list and record members. `RtYamlSerializer`
+  read a record member only as a scalar, so a StringArray member (for example `System/NumberRangeRelease.ReleasedValues`
+  in `System/AutoIncrement.Release`), a nested record or a RecordArray member failed the seed with
+  `Expected 'Scalar', got 'SequenceStart'` (or `'MappingStart'`). A list member is now read as a list, a record member as
+  a record, at any depth, as on the top level of an entity; a scalar member is still read as its string. Writing already
+  produced these shapes and now round-trips.
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
   names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -

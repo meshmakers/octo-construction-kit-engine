@@ -235,6 +235,11 @@ stream handed every pending entity out again with each further entity of a file 
   included; every other value is left as the reader produced it. So the record checks of the first pass (139) and the
   carry-over/refusal of the caller upsert (141) now see JSON records too. Not changed: `RtJsonSerializer.SerializeAsync`
   (System.Text.Json) cannot write an `RtRecordTcDto` (the converter on `CkRecordId` does not fit the type) - a separate gap.
+- **List and record members of a record in YAML** (seeds): `RtRecordConverter` reads a record member that is a list as
+  `List<object>` (strings, or `RtRecordTcDto` for a RecordArray member) and a member that is a mapping as a nested
+  `RtRecordTcDto`, at any depth - the shapes the top level of an entity already had. A scalar member stays its string.
+  Before, every non-scalar member failed with `Expected 'Scalar', got 'SequenceStart'`, so a StringArray member such as
+  `System/NumberRangeRelease.ReleasedValues` could not be seeded. Tests: `RtRecordConverterArrayMemberTests`.
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

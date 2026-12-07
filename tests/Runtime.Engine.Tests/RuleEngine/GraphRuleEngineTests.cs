@@ -268,8 +268,10 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
                         new RtEntityId(TestCkIds.RtCkContinentTypeId, probed.RtId), SystemCkIds.RtCkParentChildRoleId)
                 ],
                 originFileResolver, operationResult);
+            // The message texts start with "<tenant id>: " and the fixture's tenant id is a random GUID; it is masked like
+            // the probed id, so a GUID ending in a digit cannot read like a message number.
             return string.Join("|", operationResult.Messages.Select(m =>
-                $"{m.MessageNumber}:{m.MessageText.Replace(probed.RtId.ToString(), "<rtId>")}"));
+                $"{m.MessageNumber}:{m.MessageText.Replace(probed.RtId.ToString(), "<rtId>").Replace(fixture.TenantId, "<tenant>")}"));
         }
 
         var measurements = new List<string>();
@@ -298,7 +300,9 @@ public class GraphRuleEngineTests(CacheServiceFixture fixture) : IClassFixture<C
         Assert.StartsWith("9:", missingAnswer);
         if (systemSession)
         {
-            Assert.DoesNotContain("9:", siblingAnswer);
+            // No message with number 9 (entity does not exist): judged per message by its number, never as a substring
+            // of the joined text, which also holds message texts.
+            Assert.DoesNotContain(siblingAnswer.Split('|'), m => m.StartsWith("9:", StringComparison.Ordinal));
         }
         else
         {

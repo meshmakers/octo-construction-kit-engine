@@ -50,7 +50,7 @@ public sealed record RtImportCallerContext
     public IReadOnlyCollection<string>? Roles { get; init; }
 
     /// <summary>
-    ///     AB#10592: the OAuth client the initiating caller's token was issued to (its <c>client_id</c> claim), the way the
+    ///     The OAuth client the initiating caller's token was issued to (its <c>client_id</c> claim), the way the
     ///     import's service log lines name the caller (<see cref="RtSecurityContext.ClientId" />); never its <c>sub</c>.
     ///     Null when the producer did not pass one (an older producer or queued job): the lines then name the client
     ///     <c>none</c>. Grants nothing.
@@ -59,7 +59,7 @@ public sealed record RtImportCallerContext
 
     /// <summary>
     ///     Returns a copy of this context that names the caller's OAuth client <paramref name="clientId" /> in the
-    ///     import's log lines; a value <see cref="RtLoggableCaller.ClientIdOrNull" /> refuses is dropped (AB#10592).
+    ///     import's log lines; a value <see cref="RtLoggableCaller.ClientIdOrNull" /> refuses is dropped.
     /// </summary>
     /// <param name="clientId">The token's <c>client_id</c>, or null</param>
     public RtImportCallerContext WithClientId(string? clientId)

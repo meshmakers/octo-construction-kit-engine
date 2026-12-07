@@ -150,10 +150,10 @@ public class DefaultWriteRefusalLogTests
     [InlineData(ClientId, ClientId)]
     [InlineData(null, "none")]
     [InlineData("  ", "none")]
-    [InlineData("bad\nclient", "bad_client")]
-    [InlineData("bad\u2028client", "bad_client")]
-    [InlineData("bad\u202Eclient", "bad_client")]
-    [InlineData("a b'c", "a_b_c")]
+    [InlineData("bad\nclient", "none")]
+    [InlineData("bad\u2028client", "none")]
+    [InlineData("bad\u202Eclient", "none")]
+    [InlineData("a b'c", "none")]
     public void LoggableClientId_NamesTheClientIdOnly(string? clientId, string expected)
     {
         Assert.Equal(expected, DefaultWriteGuard.LoggableClientId(clientId));
@@ -205,7 +205,7 @@ public class DefaultWriteRefusalLogTests
                  e.Value("CkTypeId").Contains(DashboardType));
     }
 
-    // AB#10592 abuse case (Tyr, engine#416): role names and the write channel are caller-derived; a role with a line
+    // Abuse case (Tyr, engine#416): role names and the write channel are caller-derived; a role with a line
     // break, a paragraph separator or a bidi override cannot start a second line or reorder the line.
     [Fact]
     public async Task RoleNamesAndChannel_WithControlAndSeparatorCharacters_AreSanitized()
@@ -229,7 +229,7 @@ public class DefaultWriteRefusalLogTests
         Assert.Equal("System.Ai/Tools__forged", entry.Value("WriteChannel"));
     }
 
-    // AB#10592 abuse case: an oversized client id or role name is cut; a token with very many roles stays one short line.
+    // Abuse case: an oversized client id is named none; a token with very many roles stays one short line.
     [Fact]
     public async Task OversizedClientIdAndManyRoles_AreBounded()
     {
@@ -240,7 +240,7 @@ public class DefaultWriteRefusalLogTests
             caller, Create(HelmRepositoryType));
 
         var entry = Assert.Single(logger.Entries);
-        Assert.Equal(RtLoggableCaller.MaxLength, entry.Value("ClientId").Length);
+        Assert.Equal("none", entry.Value("ClientId"));
         Assert.EndsWith(", +480 more", entry.Value("Roles"));
         Assert.True(entry.Message.Length < 1500, $"line length {entry.Message.Length}");
         Assert.DoesNotContain(UserSub, entry.Message);

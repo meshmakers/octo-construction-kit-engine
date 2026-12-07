@@ -418,7 +418,7 @@ internal class ImportRtModelCommand(
 
         logger.LogWarning(
             "Import into '{TenantId}' rejected: {Count} new entity(ies) of types whose method replaces the generic create (client '{ClientId}')",
-            runtimeRepository.TenantId, offenders.Count, RtLoggableCaller.Name(caller.ClientId));
+            runtimeRepository.TenantId, offenders.Count, RtLoggableCaller.ClientName(caller.ClientId));
         throw ExchangeException.GenericCreateReplacedByMethod(offenders.Select(o =>
             MessageCodes.ImportRtCreateReplacedByMethod($"{o.CkTypeId.SemanticVersionedFullName}@{o.RtId}", o.RtId,
                 o.CkTypeId.SemanticVersionedFullName, o.Method.QualifiedMethodId,
@@ -516,7 +516,7 @@ internal class ImportRtModelCommand(
         {
             logger.LogWarning(
                 "Import into '{TenantId}' rejected: an entity or association target of the file names no CK type (client '{ClientId}')",
-                runtimeRepository.TenantId, RtLoggableCaller.Name(caller.ClientId));
+                runtimeRepository.TenantId, RtLoggableCaller.ClientName(caller.ClientId));
             throw StoredTypeTargets.ThrowUntypedTarget(untyped.RtId, StoredTypeWriteRefusals.Paths.RtImport);
         }
 
@@ -564,7 +564,7 @@ internal class ImportRtModelCommand(
 
         logger.LogWarning(
             "Import into '{TenantId}' rejected: an rtId of the file is stored as a type outside the named type (client '{ClientId}')",
-            runtimeRepository.TenantId, RtLoggableCaller.Name(caller.ClientId));
+            runtimeRepository.TenantId, RtLoggableCaller.ClientName(caller.ClientId));
         throw RuntimeRepositoryException.EntityNotFound(refusal.Target.CkTypeId, refusal.Target.RtId);
     }
 
@@ -620,7 +620,7 @@ internal class ImportRtModelCommand(
         }
 
         DefaultWriteGuard.CountDecisions(violations, caller.PrincipalKind, DefaultWriteGuard.PathRtImport);
-        // AB#10592: the lines name the client id the producer passed (RtImportCallerContext.ClientId; none without one),
+        // The lines name the client id the producer passed (RtImportCallerContext.ClientId; none without one),
         // never the subject, which may be a user's sub.
         DefaultWriteGuard.LogDecisions(violations, tenantId, securityContext.ClientId, caller.PrincipalKind,
             securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, logger);
@@ -650,7 +650,7 @@ internal class ImportRtModelCommand(
 
         logger.LogWarning(
             "Import into '{TenantId}' rejected: {Count} write(s) of types whose writeAccess does not admit the caller (client '{ClientId}', principal {PrincipalKind}, channel {WriteChannel})",
-            tenantId, refusals.Count, RtLoggableCaller.Name(caller?.ClientId), caller?.PrincipalKind,
+            tenantId, refusals.Count, RtLoggableCaller.ClientName(caller?.ClientId), caller?.PrincipalKind,
             RtLoggableCaller.Name(caller?.WriteChannel));
         throw ExchangeException.TypeWriteAccessDenied(refusals);
     }
@@ -665,7 +665,7 @@ internal class ImportRtModelCommand(
 
         logger.LogWarning(
             "Import into '{TenantId}' rejected: {Count} identity association edge(s), which only the identity service writes (client '{ClientId}')",
-            tenantId, offenders.Count, RtLoggableCaller.Name(caller?.ClientId));
+            tenantId, offenders.Count, RtLoggableCaller.ClientName(caller?.ClientId));
         throw ExchangeException.IdentityOwnedWriteRestricted(
             offenders.Select(RtIdentityOwnedWriteCheck.ToMessage).ToList());
     }

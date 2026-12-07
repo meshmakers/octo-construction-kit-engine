@@ -11,7 +11,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 - **AB#10592** (security) — write-guard log lines name the client in every service, never the `sub`. New
   `RtLoggableCaller` (`Runtime.Contracts`): the one rule for caller names in log lines (`ClientIdFrom(ClaimsPrincipal)`,
-  `ClientIdOrNull`, `Name`, `Roles`; allow-list ASCII letters, digits and `. _ - : @ /`, at most 128 characters, at most
+  `ClientIdOrNull`, `ClientName`, `Name`, `Roles`; allow-list ASCII letters, digits and `. _ - : @ /`, at most 128 characters, at most
   20 role names), moved here from the asset repository so every service shares it. `RtSecurityContext.WithClientId`
   and the new `RtImportCallerContext.ClientId` / `WithClientId` (additive; null names the client `none`). The default
   writer rule's line now renders role names and the write channel through the same rule (Tyr's finding on #416: they

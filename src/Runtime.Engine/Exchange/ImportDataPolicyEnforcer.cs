@@ -69,7 +69,7 @@ internal sealed class ImportDataPolicyEnforcer
     private readonly RtSecurityContext _securityContext;
     private readonly string? _subjectId;
 
-    // AB#10592: service log lines name the caller's client id, never its subject (which may be a user's sub).
+    // Service log lines name the caller's client id, never its subject (which may be a user's sub).
     private readonly string _loggedClientId;
     private readonly string _tenantId;
     private readonly HashSet<RtCkId<CkTypeId>> _warnedTypes = new();
@@ -83,7 +83,7 @@ internal sealed class ImportDataPolicyEnforcer
         _tenantId = tenantId;
         _policyTable = policyTable;
         _subjectId = caller.SubjectId;
-        _loggedClientId = RtLoggableCaller.Name(caller.ClientId);
+        _loggedClientId = RtLoggableCaller.ClientName(caller.ClientId);
         _rolesKnown = caller.Roles != null;
         // Null roles are judged as no roles (fail closed): every type with an enforced write policy is then Denied.
         _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);

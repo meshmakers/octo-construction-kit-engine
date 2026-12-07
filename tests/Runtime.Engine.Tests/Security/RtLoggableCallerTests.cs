@@ -6,7 +6,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 
 /// <summary>
-///     AB#10592: the one rule by which every service names a caller in a log line. Invariants: the client id is the value
+///     The one rule by which every service names a caller in a log line. Invariants: the client id is the value
 ///     of the validated token's <c>client_id</c> claim only (never <c>sub</c> or another claim), a value that could
 ///     forge, reorder or flood a line never reaches a session (<see cref="RtLoggableCaller.ClientIdOrNull" />), and role
 ///     names and channels are reduced to the same character allow-list and length (<see cref="RtLoggableCaller.Name" />).

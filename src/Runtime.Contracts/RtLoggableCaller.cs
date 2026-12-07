@@ -3,7 +3,7 @@ using System.Security.Claims;
 namespace Meshmakers.Octo.Runtime.Contracts;
 
 /// <summary>
-///     The one rule by which services name a caller in a service log line (AB#10592): the OAuth client id of the caller's
+///     The one rule by which services name a caller in a service log line: the OAuth client id of the caller's
 ///     token (<see cref="RtSecurityContext.ClientId" />), never its <c>sub</c>, and caller-derived names (client id, role
 ///     names, write channel) only in a form that cannot break, reorder, quote out of or flood a log line. Every service
 ///     that opens an engine session for a caller (asset repository, bot, mesh adapter, MCP, AI, communication controller)
@@ -83,7 +83,14 @@ public static class RtLoggableCaller
     }
 
     /// <summary>
-    ///     A caller-derived name (role name, write channel, client id) for a log line: <see cref="None" /> when blank,
+    ///     The client id as a log line names it: the value when <see cref="ClientIdOrNull" /> keeps it, otherwise
+    ///     <see cref="None" /> - also for a value that reached a context without <c>WithClientId</c> (an <c>init</c> or a
+    ///     deserialized job), so every line of one call names the same client.
+    /// </summary>
+    public static string ClientName(string? clientId) => ClientIdOrNull(clientId) ?? None;
+
+    /// <summary>
+    ///     A caller-derived name (role name, write channel) for a log line: <see cref="None" /> when blank,
     ///     otherwise every character outside <see cref="IsLoggable" /> replaced with <c>_</c> and cut at
     ///     <see cref="MaxLength" /> characters.
     /// </summary>

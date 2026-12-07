@@ -50,13 +50,13 @@ public sealed record RtSecurityContext
     ///     only to name the caller in service log lines (the default writer rule's refusal and survey lines); it is never
     ///     derived from <see cref="SubjectId" />, which may be a user's <c>sub</c> (also for a delegated or impersonating
     ///     token of principal kind Client), and it grants nothing. Services set it with <see cref="WithClientId" />, which
-    ///     applies the strict rule of <see cref="RtLoggableCaller.ClientIdOrNull" /> (AB#10592).
+    ///     applies the strict rule of <see cref="RtLoggableCaller.ClientIdOrNull" />.
     /// </summary>
     public string? ClientId { get; init; }
 
     /// <summary>
     ///     Returns a copy of this context that names the caller's OAuth client <paramref name="clientId" /> (the token's
-    ///     <c>client_id</c> claim) in service log lines (AB#10592). A value <see cref="RtLoggableCaller.ClientIdOrNull" />
+    ///     <c>client_id</c> claim) in service log lines. A value <see cref="RtLoggableCaller.ClientIdOrNull" />
     ///     refuses (blank, longer than <see cref="RtLoggableCaller.MaxLength" />, a character outside its allow-list) is
     ///     dropped: the lines then name the client <c>none</c>. Grants nothing.
     /// </summary>

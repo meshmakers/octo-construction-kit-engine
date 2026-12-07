@@ -276,7 +276,7 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("caller-1", w));
     }
 
-    // AB#10592: the producer passes the token's client id; the import's lines name it, never the subject.
+    // The producer passes the token's client id; the import's lines name it, never the subject.
     [Fact]
     public async Task Enforce_RefusedImport_NamesTheClientIdTheProducerPassed_NeverTheSubject()
     {
@@ -293,7 +293,7 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         Assert.All(h.Logger.Warnings, w => Assert.DoesNotContain("user-sub-4711", w));
     }
 
-    // AB#10592 abuse case: a forged client id (line break, quote) never reaches the import's line.
+    // Abuse case: a forged client id (line break, quote) never reaches the import's line.
     [Fact]
     public async Task Enforce_RefusedImport_ForgedClientId_IsDropped_AndNamedNone()
     {

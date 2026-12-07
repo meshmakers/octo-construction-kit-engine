@@ -47,7 +47,7 @@ internal sealed class ImportBlueprintLockEnforcer
     private readonly RtSecurityContext _securityContext;
     private readonly string? _subjectId;
 
-    // AB#10592: service log lines name the caller's client id, never its subject (which may be a user's sub).
+    // Service log lines name the caller's client id, never its subject (which may be a user's sub).
     private readonly string _loggedClientId;
 
     private readonly Dictionary<RtCkId<CkTypeId>, RtBlueprintLockProtection> _modes = new();
@@ -71,7 +71,7 @@ internal sealed class ImportBlueprintLockEnforcer
         _tenantId = tenantId;
         _policyTable = policyTable;
         _subjectId = subjectId;
-        _loggedClientId = RtLoggableCaller.Name(clientId);
+        _loggedClientId = RtLoggableCaller.ClientName(clientId);
         // A non-system context for the classification: the restriction never depends on grants, only on
         // the caller not being the system.
         _securityContext = RtSecurityContext.ForUser(subjectId, null);

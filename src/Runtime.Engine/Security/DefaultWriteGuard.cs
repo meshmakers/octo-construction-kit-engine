@@ -130,12 +130,12 @@ internal static class DefaultWriteGuard
 
     /// <summary>
     ///     The client id the service log names for a caller: the token's <c>client_id</c> as the service set it on the
-    ///     session (<see cref="RtSecurityContext.ClientId" />), through <see cref="RtLoggableCaller.Name" /> (one line, an
-    ///     allow-list of characters, at most 128 characters); <c>none</c> when
+    ///     session (<see cref="RtSecurityContext.ClientId" />), through <see cref="RtLoggableCaller.ClientName" /> (one
+    ///     line, an allow-list of characters, at most 128 characters, else <c>none</c>); <c>none</c> when
     ///     it is not known. Never the subject id: a delegated or impersonating token of principal kind Client carries the
     ///     user's <c>sub</c> as its subject.
     /// </summary>
-    internal static string LoggableClientId(string? clientId) => RtLoggableCaller.Name(clientId);
+    internal static string LoggableClientId(string? clientId) => RtLoggableCaller.ClientName(clientId);
 
     /// <summary>
     ///     One structured warning in the service log per violated type, operation and mode of a write call (a batch of
@@ -158,7 +158,7 @@ internal static class DefaultWriteGuard
 
         var loggedClientId = LoggableClientId(clientId);
         var changeSetRefused = violations.Any(v => v.Mode == RtDefaultWriteMode.Enforce);
-        // AB#10592: role names and the channel are caller-derived too: the same allow-list as the client id.
+        // Role names and the channel are caller-derived too: the same allow-list as the client id.
         var callerRoles = RtLoggableCaller.Roles(roles);
         var loggedChannel = RtLoggableCaller.Name(writeChannel);
         foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation, v.Mode)))

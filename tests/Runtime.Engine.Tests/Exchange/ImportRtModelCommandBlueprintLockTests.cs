@@ -308,6 +308,25 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         Assert.Equal(1, h.StoredReads);
     }
 
+    [Fact]
+    public async Task AuditOnly_ClientCredentialsCaller_LogFormNamesTheClient_NeverTheSubject()
+    {
+        // AB#10636: a client-credentials import carries the account's own subject; the log form names the client.
+        var h = new Harness(Table(auditOnly: true));
+        var locked = h.AddStored(RuleType, locked: true, source: "bp");
+        h.YamlReturns(Dto(RuleType, locked.RtId, name: "overwritten"));
+        var command = h.CreateCommand();
+        var service = RtImportCallerContext.UserInitiated("svc-subject-0815", RtPrincipalKind.Client, ["Accountant"])
+            .WithClientId("pipeline-sa");
+
+        await command.ImportAsCallerAsync(h.Repository, TempFile(), Yamlct, ImportStrategy.Upsert, service);
+
+        A.CallTo(() => h.AuditSink.PublishAsync(A<AuditEvent>.That.Matches(e =>
+            e.Category == "DataPermissions.BlueprintLockViolation" &&
+            LoggingAuditEventSink.LoggableMessage(e).StartsWith("Client 'pipeline-sa' ") &&
+            !LoggingAuditEventSink.LoggableMessage(e).Contains("svc-subject-0815")))).MustHaveHappenedOnceExactly();
+    }
+
     // ------------------------------------------------------------------ round trip / stripping
 
     [Fact]

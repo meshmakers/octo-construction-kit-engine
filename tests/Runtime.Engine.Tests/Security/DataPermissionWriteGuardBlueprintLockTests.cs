@@ -242,6 +242,27 @@ public class DataPermissionWriteGuardBlueprintLockTests
     }
 
     [Fact]
+    public async Task AuditOnlyPolicy_ClientCredentialsCaller_LogFormNamesTheClient_NeverTheSubject()
+    {
+        // AB#10636: a client-credentials session carries the account's own subject; the log form names the client.
+        var h = new Harness();
+        var locked = h.AddStored(RuleType, true);
+        var service = RtSecurityContext.ForUser("svc-subject-0815", ["Accountant"], RtPrincipalKind.Client)
+            .WithClientId("pipeline-sa");
+
+        var result = await h.RunAsync(service, Table(auditOnly: true), Update(locked, ("Name", "x")));
+
+        Assert.Empty(result.Messages);
+        A.CallTo(() => h.AuditSink.PublishAsync(
+                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation" &&
+                                                LoggingAuditEventSink.LoggableMessage(e)
+                                                    .StartsWith("Client 'pipeline-sa' ") &&
+                                                !LoggingAuditEventSink.LoggableMessage(e).Contains("svc-subject-0815")),
+                A<CancellationToken>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Fact]
     public async Task EnforcePolicy_WinsOverAuditOnlyPolicyOnSameType()
     {
         var h = new Harness();

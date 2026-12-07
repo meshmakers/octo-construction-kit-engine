@@ -45,10 +45,14 @@ metadata replaced by `<subject withheld>` (a safety net for a publisher that for
 logged). `AggregatingAuditEventSink` appends the summary suffix to both forms. The event repository sink stores
 `Message` (with the subject) and the metadata. Publishers with a subject today: `DataPermissionAudit` (read, write,
 default-writer violations), the `DataPermissions.BlueprintLockViolation` events of `DataPermissionWriteGuard`,
-`RtDataPermissionEvaluator` and `ImportBlueprintLockEnforcer`, and `RtImport.BlueprintAttributesStripped`. A new
-publisher that names a subject sets `LogMessage` too. Tests:
+`RtDataPermissionEvaluator` and `ImportBlueprintLockEnforcer`, and `RtImport.BlueprintAttributesStripped`; outside
+the engine the read violation of `TenantRepository` (octo-construction-kit-engine-mongodb) and the CK method audit
+event (`CkMethodAuditRecord`, octo-common-services). A new publisher that names a subject sets `LogMessage` too; the
+`SubjectId` metadata fallback covers only events that carry the subject under exactly that key. Tests:
 `tests/Runtime.Engine.Tests/AuditTrails/LoggingAuditEventSinkNoSubjectTests.cs` (user and client-credentials token per
-publisher, aggregated summary, missing log form, hostile client id, counter tags).
+publisher, aggregated summary, missing log form, hostile client id, counter tags) and the blueprint-lock tests
+(`DataPermissionWriteGuardBlueprintLockTests`, `ImportRtModelCommandBlueprintLockTests`; user and client-credentials
+callers).
 
 **Why this shape (history matters):** An earlier change landed a per-interface bridge
 (`EventRepositoryCkModelImportAuditTrail`) in `octo-common-services` that ctor-captured

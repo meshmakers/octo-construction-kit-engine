@@ -66,8 +66,11 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     private static readonly CkRecordGraph Wrapper = Record("Wrapper", null,
         Attr("Note", null), Attr("Inner", null, AttributeValueTypesDto.Record, Entry.CkRecordId));
 
+    private static readonly CkRecordGraph Tagged = Record("Tagged", null,
+        Attr("Label", null), Attr("Tags", null, AttributeValueTypesDto.StringArray));
+
     private static readonly CkRecordGraph[] AllRecords =
-        [Detail, Item, Loose, HiddenKeyed, Entry, SpecialEntry, LooseBase, LooseSpecial, Wrapper];
+        [Detail, Item, Loose, HiddenKeyed, Entry, SpecialEntry, LooseBase, LooseSpecial, Wrapper, Tagged];
 
     private static readonly CkTypeGraph Holder = Type("Holder",
         Attr("Name", null),
@@ -78,7 +81,8 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
         Attr("Entries", null, AttributeValueTypesDto.RecordArray, Entry.CkRecordId),
         Attr("OneEntry", null, AttributeValueTypesDto.Record, Entry.CkRecordId),
         Attr("LooseEntries", null, AttributeValueTypesDto.RecordArray, LooseBase.CkRecordId),
-        Attr("Wrapped", null, AttributeValueTypesDto.Record, Wrapper.CkRecordId));
+        Attr("Wrapped", null, AttributeValueTypesDto.Record, Wrapper.CkRecordId),
+        Attr("TaggedOne", null, AttributeValueTypesDto.Record, Tagged.CkRecordId));
 
     private static readonly CkTypeAttributeGraph[] AllRecordAttributes =
         Holder.AllAttributes.Values.Where(a => a.AttributeName != "Name").ToArray();
@@ -308,6 +312,68 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
 
         var element = Assert.Single((IEnumerable<RtRecord>)Assert.Single(h.Written).Attributes["Items"]!);
         Assert.False(element.Attributes.TryGetValue("Token", out var token) && token != null);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_RecordWithAStringArrayMember_StoresTheList()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"),
+            ("TaggedOne", TaggedDto("tagged", new List<object> { "Released", "Sent" }))));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var taggedRecord = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["TaggedOne"]);
+        var storedTags = Assert.IsAssignableFrom<IEnumerable<string>>(taggedRecord.Attributes["Tags"]);
+        Assert.Equal(new[] { "Released", "Sent" }, storedTags);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_ListForAStringRecordMember_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"),
+            ("TaggedOne", TaggedDto(new List<object> { "first", "second" }, null))));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Label'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_ListForAStringEntityAttribute_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", new List<object> { "first", "second" })));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Name'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_RecordForAStringEntityAttribute_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", TaggedDto("tagged", null))));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Name'", refusal.Message);
+        Assert.Empty(h.Written);
     }
 
     [Fact]
@@ -658,6 +724,18 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
         var dto = new RtRecordTcDto { CkRecordId = Item.CkRecordId.ToRtCkId() };
         dto.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Key"), Value = key });
         dto.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Label"), Value = label });
+        return dto;
+    }
+
+    private static RtRecordTcDto TaggedDto(object? label, object? tags)
+    {
+        var dto = new RtRecordTcDto { CkRecordId = Tagged.CkRecordId.ToRtCkId() };
+        dto.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Label"), Value = label });
+        if (tags != null)
+        {
+            dto.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Tags"), Value = tags });
+        }
+
         return dto;
     }
 

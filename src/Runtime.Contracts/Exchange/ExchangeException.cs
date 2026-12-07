@@ -222,6 +222,15 @@ public class ExchangeException : PersistenceException
         return new ExchangeException($"Attribute '{modelAttributeId}' does not exist at {elementType} '{ckId}'.");
     }
 
+    internal static Exception StructuredValueForStringAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId)
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a String, but the value is a list " +
+            "or a record. Nothing was written; give the attribute a single text value.");
+    }
+
     internal static Exception MandatoryAttributesMissing(int entityCount, string violationSummary)
     {
         return new ExchangeException(

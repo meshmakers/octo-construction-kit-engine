@@ -45,6 +45,13 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `Expected 'Scalar', got 'SequenceStart'` (or `'MappingStart'`). A list member is now read as a list, a record member as
   a record, at any depth, as on the top level of an entity; a scalar member is still read as its string. Writing already
   produced these shapes and now round-trips.
+  **Behaviour change:** the RT import refuses a list or a record given for a `String` attribute, on an entity and in a
+  record (`ExchangeException`: "attribute '<name>' of type '<entity type>' is a String, but the value is a list or a
+  record", a record member names its entity's type; nothing is written). Before, such a value was stored as its .NET type name
+  (``System.Collections.Generic.List`1[System.Object]``); every other scalar type already failed. A seed that relied on
+  that now fails the import. None of the 487 seed files in the local monorepo checkouts (2026-12-07) gives a `String`
+  attribute a list or a record.
+
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
   names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -

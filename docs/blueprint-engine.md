@@ -239,7 +239,10 @@ stream handed every pending entity out again with each further entity of a file 
   `List<object>` (strings, or `RtRecordTcDto` for a RecordArray member) and a member that is a mapping as a nested
   `RtRecordTcDto`, at any depth - the shapes the top level of an entity already had. A scalar member stays its string.
   Before, every non-scalar member failed with `Expected 'Scalar', got 'SequenceStart'`, so a StringArray member such as
-  `System/NumberRangeRelease.ReleasedValues` could not be seeded. Tests: `RtRecordConverterArrayMemberTests`.
+  `System/NumberRangeRelease.ReleasedValues` could not be seeded. The import refuses a list or a record for a `String`
+  attribute (entity or record member, `ExchangeException`, nothing written); before, `Convert.ToString` stored the .NET
+  type name. Tests: `RtRecordConverterArrayMemberTests`, `ImportRtModelCommandRecordMemberAccessTests`
+  (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`, `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`).
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

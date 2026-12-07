@@ -1015,6 +1015,16 @@ internal class ImportRtModelCommand(
         }
     }
 
+    private static bool IsStructuredValueForStringAttribute(CkTypeAttributeGraph typeAttributeGraph, object? value)
+    {
+        if (typeAttributeGraph.ValueType != AttributeValueTypesDto.String || value is string)
+        {
+            return false;
+        }
+
+        return value is IEnumerable or RtRecordTcDto;
+    }
+
     private void AssignAttributes<TKey>(IRuntimeRepository runtimeRepository,
         RtTypeWithAttributesTcDto rtTypeWithAttributesDto,
         CkTypeWithAttributesGraph ckTypeWithAttributesGraph, RtTypeWithAttributes rtTypeWithAttributes,
@@ -1031,6 +1041,14 @@ internal class ImportRtModelCommand(
                 logger.LogError("'{ModelAttributeId}' does not exit on type '{CkTypeId}'", modelAttribute.Id,
                     ckId);
                 throw ExchangeException.AttributeNotFound(modelAttribute.Id, elementType, ckId);
+            }
+
+            if (IsStructuredValueForStringAttribute(typeAttributeGraph, modelAttribute.Value))
+            {
+                logger.LogError("'{ModelAttributeId}' is a String attribute of '{CkId}' but holds a list or record",
+                    modelAttribute.Id, ckId);
+                throw ExchangeException.StructuredValueForStringAttribute(typeAttributeGraph.AttributeName, elementType,
+                    ckId);
             }
 
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.Record)

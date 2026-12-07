@@ -45,6 +45,7 @@ internal class BlueprintService : IBlueprintService
     private readonly IBlueprintVariableProvider _variableProvider;
     private readonly IBlueprintDraftValidator? _draftValidator;
     private readonly IBlueprintCkUpgradeGuard? _ckUpgradeGuard;
+    private readonly IReadOnlyList<IBlueprintSeedGuard> _seedGuards;
     private readonly BlueprintArchiveActivator _archiveActivator;
     private readonly ILogger<BlueprintService> _logger;
 
@@ -82,7 +83,8 @@ internal class BlueprintService : IBlueprintService
         ILogger<BlueprintService> logger,
         IBlueprintCkUpgradeGuard? ckUpgradeGuard = null,
         IStreamDataTenantServicesProvider? streamDataServices = null,
-        IBlueprintDraftValidator? draftValidator = null)
+        IBlueprintDraftValidator? draftValidator = null,
+        IEnumerable<IBlueprintSeedGuard>? seedGuards = null)
     {
         _ckCacheService = ckCacheService;
         _blueprintCatalogManager = blueprintCatalogManager;
@@ -100,6 +102,7 @@ internal class BlueprintService : IBlueprintService
         _logger = logger;
         _ckUpgradeGuard = ckUpgradeGuard;
         _draftValidator = draftValidator;
+        _seedGuards = seedGuards?.ToList() ?? [];
         // AB#7991: without a stream-data backend new archives of a seed stay Created, reported per archive.
         _archiveActivator = new BlueprintArchiveActivator(streamDataServices, logger);
     }
@@ -365,6 +368,28 @@ internal class BlueprintService : IBlueprintService
             {
                 await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
                 return BlueprintApplicationResult.Failed(operationResult);
+            }
+
+            // 2a''. AB#6550: the host's seed guards judge the seed of every blueprint this apply imports (the root and
+            //       every dependency it brings in) before anything is written. A refusal or a failing guard stops the
+            //       apply; nothing is installed.
+            if (_seedGuards.Count > 0)
+            {
+                var seedsToJudge = await SelectSeedsToImportAsync(tenantId, blueprintId, force, resolution.InstallOrder,
+                        keptDependencies, cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var (blueprint, operation) in seedsToJudge)
+                {
+                    await EvaluateSeedGuardsAsync(tenantId, blueprintId, blueprint, operation, variables,
+                            operationResult, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (operationResult.HasErrors)
+                {
+                    await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
+                    return BlueprintApplicationResult.Failed(operationResult);
+                }
             }
 
             // 2b. AB#6672: a CK model the tenant runs in a version OUTSIDE the declared range (e.g. System 3.0.0
@@ -2109,6 +2134,139 @@ internal class BlueprintService : IBlueprintService
         }
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<RtEntityTcDto>?> ReadSeedEntitiesAsync(string tenantId, BlueprintId blueprintId,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var opResult = new OperationResult();
+            var blueprint = await _blueprintCatalogManager.GetAsync(blueprintId, opResult).ConfigureAwait(false);
+            if (blueprint == null || opResult.HasErrors)
+            {
+                return null;
+            }
+
+            var paths = BlueprintSeedData.ResolvePaths(blueprint);
+            if (paths.Count == 0)
+            {
+                return [];
+            }
+
+            var variables = await _variableProvider.GetVariablesAsync(tenantId, cancellationToken).ConfigureAwait(false);
+            var root = await LoadAndTagSeedAsync(blueprintId, paths, variables, opResult, loadedFiles: null,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            return root?.Entities.ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the seed of blueprint {BlueprintId} for tenant {TenantId}",
+                blueprintId, tenantId);
+            return null;
+        }
+    }
+
+    /// <summary>
+    ///     AB#6550: the blueprints of an install order whose seed the apply imports, with the operation each one is
+    ///     judged under. Mirrors the skip rules of the install walk (kept newer dependencies, a dependency installed in
+    ///     the same version, the root without <c>force</c> in the same version) and writes nothing.
+    /// </summary>
+    private async Task<List<(BlueprintMetaRootDto Blueprint, BlueprintSeedGuardOperation Operation)>>
+        SelectSeedsToImportAsync(string tenantId, BlueprintId rootId, bool force,
+            IEnumerable<BlueprintMetaRootDto> installOrder,
+            IReadOnlyDictionary<string, BlueprintId> keptDependencies, CancellationToken cancellationToken)
+    {
+        var selected = new List<(BlueprintMetaRootDto, BlueprintSeedGuardOperation)>();
+        foreach (var blueprint in installOrder)
+        {
+            var isRoot = blueprint.BlueprintId.Equals(rootId);
+            if (!isRoot && keptDependencies.ContainsKey(blueprint.BlueprintId.Name))
+            {
+                continue;
+            }
+
+            var existing = await _installations
+                .GetByBlueprintNameAsync(tenantId, blueprint.BlueprintId.Name, cancellationToken)
+                .ConfigureAwait(false);
+            if (existing != null && existing.BlueprintId.Equals(blueprint.BlueprintId) && !(isRoot && force))
+            {
+                continue;
+            }
+
+            selected.Add((blueprint,
+                existing == null ? BlueprintSeedGuardOperation.Install : BlueprintSeedGuardOperation.ReApply));
+        }
+
+        return selected;
+    }
+
+    /// <summary>
+    ///     AB#6550: asks every registered <see cref="IBlueprintSeedGuard" /> about the seed of
+    ///     <paramref name="blueprint" />. A refusal becomes error 57, a seed that cannot be loaded or a guard that throws
+    ///     error 56: the caller stops before anything is written.
+    /// </summary>
+    private async Task EvaluateSeedGuardsAsync(string tenantId, BlueprintId requestedId, BlueprintMetaRootDto blueprint,
+        BlueprintSeedGuardOperation operation, IReadOnlyDictionary<string, string> variables,
+        OperationResult operationResult, CancellationToken cancellationToken)
+    {
+        var paths = BlueprintSeedData.ResolvePaths(blueprint);
+        IReadOnlyList<RtEntityTcDto> entities = [];
+        if (paths.Count > 0)
+        {
+            var loadResult = new OperationResult();
+            var root = await LoadAndTagSeedAsync(blueprint.BlueprintId, paths, variables, loadResult,
+                    loadedFiles: null, cancellationToken)
+                .ConfigureAwait(false);
+            if (root == null)
+            {
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 56,
+                    $"The seed guard could not load the seed of blueprint '{blueprint.BlueprintId.FullName}': " +
+                    $"{FirstMessage(loadResult) ?? "seed data could not be loaded"}. Nothing was changed."));
+                return;
+            }
+
+            entities = root.Entities.ToList();
+        }
+
+        var context = new BlueprintSeedGuardContext
+        {
+            TenantId = tenantId,
+            RequestedBlueprintId = requestedId,
+            BlueprintId = blueprint.BlueprintId,
+            Operation = operation,
+            Entities = entities
+        };
+
+        foreach (var guard in _seedGuards)
+        {
+            IReadOnlyList<BlueprintSeedGuardRefusal> refusals;
+            try
+            {
+                refusals = await guard.EvaluateAsync(context, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "The seed guard {Guard} could not judge blueprint {BlueprintId} for tenant {TenantId}",
+                    guard.GetType().Name, blueprint.BlueprintId, tenantId);
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 56,
+                    $"The seed guard could not judge the seed of blueprint '{blueprint.BlueprintId.FullName}'. " +
+                    "Nothing was changed."));
+                continue;
+            }
+
+            foreach (var refusal in refusals)
+            {
+                _logger.LogWarning(
+                    "Blueprint {BlueprintId} refused for tenant {TenantId}: {Reason} on {CkTypeId} '{EntityKey}'",
+                    blueprint.BlueprintId, tenantId, refusal.Reason, refusal.CkTypeId, refusal.EntityKey);
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 57,
+                    $"Blueprint '{blueprint.BlueprintId.FullName}' cannot be applied: {refusal.Message} " +
+                    $"({refusal.CkTypeId} '{refusal.EntityKey}', {refusal.Reason}). Nothing was changed."));
+            }
+        }
+    }
+
     private async Task<(Dictionary<string, RtEntityTcDto>? Entities, string? Failure)> LoadPreviousSeedKeysAsync(
         BlueprintId previousVersion,
         IReadOnlyDictionary<string, string> variables,
@@ -2287,6 +2445,37 @@ internal class BlueprintService : IBlueprintService
                 }
                 await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
                 return result;
+            }
+
+            // 3a. AB#6550: the host's seed guards judge the target seed before the first change (also on a dry run,
+            //     which then reports the refusal).
+            if (_seedGuards.Count > 0)
+            {
+                var guardResult = new OperationResult();
+                var target = await _blueprintCatalogManager.GetAsync(targetVersion, guardResult).ConfigureAwait(false);
+                if (target == null || guardResult.HasErrors)
+                {
+                    guardResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 56,
+                        $"The seed guard could not read blueprint '{targetVersion.FullName}' from the catalog. Nothing was changed."));
+                }
+                else
+                {
+                    var updateVariables = await _variableProvider.GetVariablesAsync(tenantId, cancellationToken)
+                        .ConfigureAwait(false);
+                    await EvaluateSeedGuardsAsync(tenantId, targetVersion, target, BlueprintSeedGuardOperation.Update,
+                            updateVariables, guardResult, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (guardResult.HasErrors)
+                {
+                    result.Success = false;
+                    result.Errors.AddRange(guardResult.Messages
+                        .Where(m => m.MessageLevel is MessageLevel.Error or MessageLevel.FatalError)
+                        .Select(m => m.MessageText));
+                    await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+                    return result;
+                }
             }
 
             // 3b. AB#6871: tenant upgrade guard. The preview judged the CK models of the target as ONE set. A blocked

@@ -772,6 +772,24 @@ the first change when `CkUpgradeGuard = BlueprintCkUpgradeGuardMode.Enforce` (re
 proceeds and returns the forced blockers; `Off` (the default) never asks the guard on apply. See `docs/blueprint-engine.md` and the user documentation
 (`constructionKits/blueprints.md#ck-upgrade-guard`).
 
+### Seed guards
+
+A host service can judge the **seed entities** of a blueprint before anything is written, by registering one or more
+`IBlueprintSeedGuard` (`Runtime.Contracts/Blueprints`, same pattern as the CK upgrade guard). `ApplyBlueprintAsync` asks
+every guard for the seed of every blueprint it imports - the root and each transitive dependency that is not installed in
+that version (operation `Install`, or `ReApply` for a forced re-apply or another installed version) - before the first CK
+model is installed; `ApplyUpdateAsync` asks for the target seed (operation `Update`), also on a dry run. The guard gets
+the seed as the apply would import it (variables resolved, `rtBlueprintSource` stamped). A refusal fails the operation
+with message **57** (one per refusal: blueprint, CK type, entity key, reason code, text), a guard that throws or a seed that
+cannot be read with message **56**; in both cases nothing is written. A host without a guard is unchanged.
+
+The asset repository registers `BlueprintPipelineRoleGrantSeedGuard`: a `System.Communication/PipelineRoleGrant` with
+scope `AllAdapters` needs a caller of the target tenant with `UserManagement`.
+
+`IBlueprintService.ReadSeedEntitiesAsync(tenantId, blueprintId)` returns the seed of a blueprint version in the same shape,
+read-only (`null` when the blueprint or its seed cannot be read). The communication controller uses it to check that a
+role grant entity in the tenant is exactly what the installed blueprint declares.
+
 Updates do not create a tenant backup — take an external snapshot (e.g. the platform's tenant dump/backup jobs) beforehand if you need a safety net.
 
 ### Archive columns a seed adds

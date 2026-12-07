@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -225,11 +226,18 @@ public class DataPermissionWriteGuardBlueprintLockTests
         var locked1 = h.AddStored(RuleType, true);
         var locked2 = h.AddStored(RuleType, true);
 
-        var result = await h.RunAsync(User, Table(auditOnly: true), Update(locked1, ("Name", "x")), Delete(locked2));
+        var result = await h.RunAsync(User.WithClientId("octo-studio"), Table(auditOnly: true),
+            Update(locked1, ("Name", "x")), Delete(locked2));
 
         Assert.Empty(result.Messages);
+        // AB#10636: the audit trail names the subject, the service log form only the client.
         A.CallTo(() => h.AuditSink.PublishAsync(
-                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation"), A<CancellationToken>._))
+                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation" &&
+                                                e.Message.Contains("'user-1'") &&
+                                                LoggingAuditEventSink.LoggableMessage(e)
+                                                    .StartsWith("Client 'octo-studio' ") &&
+                                                !LoggingAuditEventSink.LoggableMessage(e).Contains("user-1")),
+                A<CancellationToken>._))
             .MustHaveHappenedOnceExactly();
     }
 

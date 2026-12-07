@@ -10,8 +10,21 @@ namespace Meshmakers.Octo.Runtime.Engine.AuditTrails;
 /// still get audit events surfaced — just in the application log instead of the platform
 /// event log.
 /// </summary>
+/// <remarks>
+/// A service log line never names the caller's subject (<c>sub</c>, AB#10636): the sink writes
+/// <see cref="AuditEvent.LogMessage"/>, which publishers that name a subject in <see cref="AuditEvent.Message"/>
+/// set to a form naming the client id. An event without one is written with <see cref="AuditEvent.Message"/>, the
+/// subject of its <c>SubjectId</c> metadata (if any) replaced with <see cref="WithheldSubject"/>; its metadata is not
+/// written.
+/// </remarks>
 public sealed class LoggingAuditEventSink : IAuditEventSink
 {
+    /// <summary>What a log line says in place of a subject that reached a message without a log form.</summary>
+    public const string WithheldSubject = "<subject withheld>";
+
+    /// <summary>The metadata key under which publishers carry the subject of an event.</summary>
+    public const string SubjectIdMetadataKey = "SubjectId";
+
     private readonly ILogger<LoggingAuditEventSink> _logger;
 
     /// <summary>Constructor.</summary>
@@ -37,7 +50,28 @@ public sealed class LoggingAuditEventSink : IAuditEventSink
         // tenant-scoped entries.
         _logger.Log(level,
             "[Audit:{AuditCategory}] tenant={TenantId} {Message}",
-            auditEvent.Category, auditEvent.TenantId ?? "<system>", auditEvent.Message);
+            auditEvent.Category, auditEvent.TenantId ?? "<system>", LoggableMessage(auditEvent));
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The text a service log line carries for <paramref name="auditEvent"/>: its <see cref="AuditEvent.LogMessage"/>,
+    /// otherwise its <see cref="AuditEvent.Message"/> with the subject of its <c>SubjectId</c> metadata withheld.
+    /// </summary>
+    internal static string LoggableMessage(AuditEvent auditEvent)
+    {
+        if (auditEvent.LogMessage != null)
+        {
+            return auditEvent.LogMessage;
+        }
+
+        if (auditEvent.Metadata != null &&
+            auditEvent.Metadata.TryGetValue(SubjectIdMetadataKey, out var subject) &&
+            subject is string subjectId && !string.IsNullOrWhiteSpace(subjectId))
+        {
+            return auditEvent.Message.Replace(subjectId, WithheldSubject, StringComparison.Ordinal);
+        }
+
+        return auditEvent.Message;
     }
 }

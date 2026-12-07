@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -356,12 +357,16 @@ public class RtDataPermissionEvaluatorTests
         var h = new Harness(Table(auditOnly: true, protectBlueprintLocked: true));
         var locked = h.Add(DocType, "user-1", locked: true);
 
-        var verdict = await h.EvalAsync(Manager, locked, RtDataAction.Write, publishAudit: true);
+        var verdict = await h.EvalAsync(Manager.WithClientId("octo-studio"), locked, RtDataAction.Write,
+            publishAudit: true);
 
         Assert.True(verdict.IsAllowed);
         Assert.True(verdict.AuditOnlyViolation);
+        // AB#10636: the audit trail names the subject, the service log form only the client.
         A.CallTo(() => h.AuditSink.PublishAsync(A<AuditEvent>.That.Matches(e =>
-            e.Category == "DataPermissions.BlueprintLockViolation"))).MustHaveHappenedOnceExactly();
+            e.Category == "DataPermissions.BlueprintLockViolation" && e.Message.Contains("'user-m'") &&
+            LoggingAuditEventSink.LoggableMessage(e).StartsWith("Client 'octo-studio' ") &&
+            !LoggingAuditEventSink.LoggableMessage(e).Contains("user-m")))).MustHaveHappenedOnceExactly();
     }
 
     [Theory]

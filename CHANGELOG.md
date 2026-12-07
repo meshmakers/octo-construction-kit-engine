@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
+  `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
+  names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -
+  the data-permission read, write and default-writer violations (`DataPermissionAudit`, new optional `clientId`
+  parameter), the blueprint-lock violations of the write funnel, the permission evaluator and the RT import, and the
+  import's stripped-blueprint-attributes event. `LoggingAuditEventSink` writes `LogMessage`; an event without one is
+  written with the subject of its `SubjectId` metadata replaced by `<subject withheld>`. Aggregated summaries carry
+  both forms. The event repository (common-services) keeps `Message` with the subject: the tenant's audit trail is
+  unchanged; the metadata gains `ClientId`. **Metric change:** `octo.datapermissions.audit.violations` carries the tag
+  `client_id` instead of `subject` (same sanitizing, `none` when unknown) - dashboards or alerts on `subject` must
+  switch. Docs: `docs/audit-trail.md`, `docs/data-permissions.md`.
+
 - **AB#8793** (AB#10389) — the association records of several origins have a count-only form.
   `IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, options)` with `Take = 0` counts the records of
   every origin on the server (grouped by origin, inbound and outbound summed for `GraphDirections.Any`) and loads none;

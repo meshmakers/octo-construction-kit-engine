@@ -471,7 +471,13 @@ internal static class DataPermissionWriteGuard
                 "DataPermissions.BlueprintLockViolation",
                 $"Subject '{securityContext.SubjectId}' changed {violations.Count} blueprint-locked entity(ies) " +
                 $"or blueprint attributes of '{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked).")
-            ).ConfigureAwait(false);
+            {
+                // AB#10636: a service log line names the client, never the subject.
+                LogMessage =
+                    $"Client '{RtLoggableCaller.ClientName(securityContext.ClientId)}' changed {violations.Count} " +
+                    $"blueprint-locked entity(ies) or blueprint attributes of '{ckTypeId.SemanticVersionedFullName}' " +
+                    "(AuditOnly policy — not blocked)."
+            }).ConfigureAwait(false);
         }
     }
 

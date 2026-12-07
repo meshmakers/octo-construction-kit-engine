@@ -13,11 +13,11 @@ host-side extensibility point: `IAuditEventSink`.
 
 ```
 Runtime.Contracts/AuditTrails/
-  AuditEvent       — discriminated event record (TenantId, Level, Category, Message, Metadata)
+  AuditEvent       — discriminated event record (TenantId, Level, Category, Message, Metadata, LogMessage)
   IAuditEventSink  — single host-replaceable surface
 
 Runtime.Engine/AuditTrails/
-  LoggingAuditEventSink   — default; writes structured logs via ILogger
+  LoggingAuditEventSink   — default; writes structured logs via ILogger (LogMessage, never the sub)
   AggregatingAuditEventSink — decorator for repeated facts (AuditEvent.AggregationKey)
   DataPermissionAudit     — builds + counts the data-permission violation events
   NoOpAuditEventSink      — opt-in silence (tests, hosts that explicitly want events dropped)
@@ -36,6 +36,19 @@ Runtime.Engine/{CkModelMigrations,StreamData}/
 
 A host that wants events in the platform event log replaces step 1 only — see
 `EventRepositoryAuditEventSink` in `octo-common-services`.
+
+**No `sub` in a service log line (AB#10636).** `AuditEvent.Message` is the text of the tenant's audit trail and may
+name the caller's subject. A service log line never does: every publisher whose `Message` names a subject also sets
+`AuditEvent.LogMessage`, which names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown).
+`LoggingAuditEventSink` writes `LogMessage`; an event without one is written with the value of its `SubjectId`
+metadata replaced by `<subject withheld>` (a safety net for a publisher that forgot the log form; its metadata is not
+logged). `AggregatingAuditEventSink` appends the summary suffix to both forms. The event repository sink stores
+`Message` (with the subject) and the metadata. Publishers with a subject today: `DataPermissionAudit` (read, write,
+default-writer violations), the `DataPermissions.BlueprintLockViolation` events of `DataPermissionWriteGuard`,
+`RtDataPermissionEvaluator` and `ImportBlueprintLockEnforcer`, and `RtImport.BlueprintAttributesStripped`. A new
+publisher that names a subject sets `LogMessage` too. Tests:
+`tests/Runtime.Engine.Tests/AuditTrails/LoggingAuditEventSinkNoSubjectTests.cs` (user and client-credentials token per
+publisher, aggregated summary, missing log form, hostile client id, counter tags).
 
 **Why this shape (history matters):** An earlier change landed a per-interface bridge
 (`EventRepositoryCkModelImportAuditTrail`) in `octo-common-services` that ctor-captured
@@ -88,10 +101,11 @@ aggregated instead of published one by one:
   event is untouched. Publishers of repeated facts take it explicitly: `RtDataPermissionEvaluator`
   (DI factory) and the tenant repositories (engine-mongodb `TenantContext` passes it as the
   repository's `auditEventSink`, so the write funnel uses it too).
-- `DataPermissionAudit` builds every violation event (category, message, metadata `SubjectId`,
-  `CkTypeId`, `Action`, key `category|subject|type|action[|variant]`) and counts it in
+- `DataPermissionAudit` builds every violation event (category, message, log form, metadata `SubjectId`,
+  `ClientId`, `CkTypeId`, `Action`, key `category|subject|type|action[|variant]`) and counts it in
   `octo.datapermissions.audit.violations` (meter `Meshmakers.Octo.DataPermissions`, tags `tenant`,
-  `subject`, `type`, `action`) — every occurrence, aggregated or not. Actions: `read`, `update`,
+  `client_id`, `type`, `action`; `client_id` replaced `subject` with AB#10636 — a metric never carries a `sub`;
+  `none` when the client is unknown) — every occurrence, aggregated or not. Actions: `read`, `update`,
   `replace`, `delete` for the read filter (engine-mongodb pre-filters of writes report their real
   action, not "read"), `write`/`delete` for the write funnel. Hosts register the meter
   (`ObservabilityBuilder` in common-services). Enforced policies and permission decisions are not

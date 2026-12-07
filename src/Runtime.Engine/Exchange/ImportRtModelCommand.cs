@@ -636,7 +636,7 @@ internal class ImportRtModelCommand(
         }
 
         await DefaultWriteGuard.PublishAuditAsync(violations, tenantId, caller.SubjectId, caller.PrincipalKind,
-            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, auditEventSink)
+            securityContext.Roles, caller.WriteChannel, DefaultWriteGuard.PathRtImport, auditEventSink, caller.ClientId)
             .ConfigureAwait(false);
     }
 

@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -291,14 +292,18 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         h.YamlReturns(Dto(RuleType, locked.RtId, name: "overwritten"));
         var command = h.CreateCommand();
 
-        await command.ImportAsCallerAsync(h.Repository, TempFile(), Yamlct, ImportStrategy.Upsert, User);
+        await command.ImportAsCallerAsync(h.Repository, TempFile(), Yamlct, ImportStrategy.Upsert,
+            User.WithClientId("octo-cli"));
 
         var written = Assert.Single(h.Written);
         Assert.Equal("overwritten", written.GetAttributeValueOrDefault("Name"));
         Assert.Equal(true, written.GetAttributeValueOrDefault("RtBlueprintLocked"));
         Assert.Equal("bp", written.GetAttributeValueOrDefault("RtBlueprintSource"));
+        // AB#10636: the audit trail names the subject, the service log form only the client.
         A.CallTo(() => h.AuditSink.PublishAsync(A<AuditEvent>.That.Matches(e =>
-            e.Category == "DataPermissions.BlueprintLockViolation"))).MustHaveHappenedOnceExactly();
+            e.Category == "DataPermissions.BlueprintLockViolation" && e.Message.Contains("'user-1'") &&
+            LoggingAuditEventSink.LoggableMessage(e).StartsWith("Client 'octo-cli' ") &&
+            !LoggingAuditEventSink.LoggableMessage(e).Contains("user-1")))).MustHaveHappenedOnceExactly();
         Assert.Equal(1, command.BlueprintLockSummary.AuditedViolationCount);
         Assert.Equal(1, h.StoredReads);
     }
@@ -322,7 +327,8 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         tenantB.YamlReturns(exported);
         var command = tenantB.CreateCommand();
 
-        await command.ImportAsCallerAsync(tenantB.Repository, TempFile(), Yamlct, ImportStrategy.Upsert, User);
+        await command.ImportAsCallerAsync(tenantB.Repository, TempFile(), Yamlct, ImportStrategy.Upsert,
+            User.WithClientId("octo-cli"));
 
         Assert.Equal(2, tenantB.Written.Count);
         Assert.All(tenantB.Written, e =>
@@ -334,8 +340,10 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         // 2 entities x 3 stamps
         Assert.Equal(new RtImportBlueprintLockSummary(6, 2, 0), command.BlueprintLockSummary);
         A.CallTo(() => tenantB.AuditSink.PublishAsync(A<AuditEvent>.That.Matches(e =>
-            e.Category == "RtImport.BlueprintAttributesStripped" && e.Level == AuditEventLevel.Warning)))
-            .MustHaveHappenedOnceExactly();
+            e.Category == "RtImport.BlueprintAttributesStripped" && e.Level == AuditEventLevel.Warning &&
+            e.Message.Contains("'user-1'") &&
+            LoggingAuditEventSink.LoggableMessage(e).StartsWith("Import by client 'octo-cli' ") &&
+            !LoggingAuditEventSink.LoggableMessage(e).Contains("user-1")))).MustHaveHappenedOnceExactly();
     }
 
     [Fact]

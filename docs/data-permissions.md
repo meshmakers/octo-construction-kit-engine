@@ -564,8 +564,10 @@ the rule runs in AuditOnly, never Off.
 
 **AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
 occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
-`SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
-`bulk import`, `rt import`) and `WriteChannel`; never a token. The audit event lands only in the tenant's event
+`SubjectId`, `ClientId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`,
+`filter write`, `bulk import`, `rt import`) and `WriteChannel`; never a token. Its log form (`AuditEvent.LogMessage`,
+what the default `LoggingAuditEventSink` writes in hosts without the event repository) names the client id instead of
+the subject (AB#10636). The audit event lands only in the tenant's event
 repository and is lost where the tenant cannot store it (no `System.Notification/Event` type).
 
 ### Service log line (both modes)

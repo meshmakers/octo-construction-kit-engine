@@ -85,4 +85,27 @@ public class BlueprintSeedElementIdsTests
 
         return entity;
     }
+
+    [Fact]
+    public void ReadStrings_TrimsAndDropsBlankEntries_ForListsJsonAndSingleText()
+    {
+        Assert.Equal(["A", "B"], BlueprintSeedElementIds.ReadStrings(new List<object?> { " A ", null, "", "B" }));
+        Assert.Equal(["A", "B"], BlueprintSeedElementIds.ReadStrings(
+            System.Text.Json.JsonDocument.Parse("[\"A\", \" \", \"B\"]").RootElement));
+        Assert.Equal(["Only"], BlueprintSeedElementIds.ReadStrings(" Only "));
+        Assert.Empty(BlueprintSeedElementIds.ReadStrings(null));
+    }
+
+    [Theory]
+    [InlineData("UserManagement", true)]
+    [InlineData(" usermanagement ", true)]
+    [InlineData("TENANTADMIN", true)]
+    [InlineData("BlueprintManagement", true)]
+    [InlineData("ShopReader", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void PlatformRoleNames_IgnoreCaseAndWhiteSpace(string? name, bool expected)
+    {
+        Assert.Equal(expected, BlueprintPlatformRoleNames.Contains(name));
+    }
 }

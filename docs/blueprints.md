@@ -782,9 +782,18 @@ model is installed; `ApplyUpdateAsync` asks for the target seed (operation `Upda
 the seed as the apply would import it (variables resolved, `rtBlueprintSource` stamped). A refusal fails the operation
 with message **57** (one per refusal: blueprint, CK type, entity key, reason code, text), a guard that throws or a seed that
 cannot be read with message **56**; in both cases nothing is written. A host without a guard is unchanged.
+A guard reports a finding that does not refuse the seed with `BlueprintSeedGuardContext.AddWarning`: the engine adds it
+as a warning with message **58** to the install result (`OperationResult`, the `Warnings` of the API answer) and to the
+`Warnings` of an update result; it never stops the operation.
 
 The asset repository registers `BlueprintPipelineRoleGrantSeedGuard`: a `System.Communication/PipelineRoleGrant` with
-scope `AllAdapters` needs a caller of the target tenant with `UserManagement`.
+scope `AllAdapters` needs a caller of the target tenant with `UserManagement`; a grant may name only roles the same
+seed declares and never a platform role; an adapter reference that matches no adapter of the tenant is a warning.
+
+`BlueprintPlatformRoleNames` (`Runtime.Contracts/Blueprints`) is the one list of platform role names (the identity
+bootstrap seed plus `TenantAdmin`) that the asset repository's seed guard and the communication controller refuse in a
+blueprint grant; `Contains` ignores case and surrounding white space. `BlueprintSeedElementIds.ReadStrings` reads a
+string-array seed value (list, JSON array or single text; trimmed, blank entries dropped) for both sides.
 
 `IBlueprintService.ReadSeedEntitiesAsync(tenantId, blueprintId)` returns the seed of a blueprint version in the same shape,
 read-only (`null` when the blueprint or its seed file cannot be read or parsed - never `[]`, which means "the seed

@@ -2265,6 +2265,14 @@ internal class BlueprintService : IBlueprintService
                     $"({refusal.CkTypeId} '{refusal.EntityKey}', {refusal.Reason}). Nothing was changed."));
             }
         }
+
+        // Findings the guards report without refusing: warnings of the operation result (message 58).
+        foreach (var warning in context.Warnings)
+        {
+            operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, null, 58,
+                $"Blueprint '{blueprint.BlueprintId.FullName}': {warning.Message} " +
+                $"({warning.CkTypeId} '{warning.EntityKey}', {warning.Reason})."));
+        }
     }
 
     private async Task<(Dictionary<string, RtEntityTcDto>? Entities, string? Failure)> LoadPreviousSeedKeysAsync(
@@ -2476,6 +2484,10 @@ internal class BlueprintService : IBlueprintService
                     await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
                     return result;
                 }
+
+                result.Warnings.AddRange(guardResult.Messages
+                    .Where(m => m.MessageLevel == MessageLevel.Warning)
+                    .Select(m => m.MessageText));
             }
 
             // 3b. AB#6871: tenant upgrade guard. The preview judged the CK models of the target as ONE set. A blocked

@@ -447,4 +447,47 @@ public class BlueprintServiceSeedGuardTests
 
         Assert.Null(entities);
     }
+
+    private void GivenGuardWarns() =>
+        A.CallTo(() => _guard.EvaluateAsync(A<BlueprintSeedGuardContext>._, A<CancellationToken>._))
+            .ReturnsLazily((BlueprintSeedGuardContext context, CancellationToken _) =>
+            {
+                _judged.Add(context);
+                context.AddWarning(new BlueprintSeedGuardRefusal
+                {
+                    BlueprintId = context.BlueprintId.FullName, CkTypeId = GrantType.ToString(),
+                    EntityKey = "listed-grant", Reason = "UnmatchedAdapterReference",
+                    Message = "names adapter 'NoSuchAdapter' that matches no adapter"
+                });
+                return Task.FromResult<IReadOnlyList<BlueprintSeedGuardRefusal>>([]);
+            });
+
+    [Fact]
+    public async Task Install_GuardWarns_SucceedsAndReportsTheWarningAsMessage58()
+    {
+        GivenResolution(App);
+        GivenGuardWarns();
+
+        var result = await CreateService().ApplyBlueprintAsync(TenantId, App, false,
+            TestContext.Current.CancellationToken);
+
+        Assert.True(result.IsSuccess, string.Join("; ", result.OperationResult.Messages.Select(m => m.MessageText)));
+        var warning = Assert.Single(result.OperationResult.Messages, m => m.MessageNumber == 58);
+        Assert.Equal(MessageLevel.Warning, warning.MessageLevel);
+        Assert.Contains("NoSuchAdapter", warning.MessageText);
+        Assert.Contains("UnmatchedAdapterReference", warning.MessageText);
+    }
+
+    [Fact]
+    public async Task Update_GuardWarns_ReportsTheWarningInTheUpdateResult()
+    {
+        GivenInstalled(App);
+        GivenGuardWarns();
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, AppV2, BlueprintUpdateMode.Merge,
+            new BlueprintUpdateOptions(), TestContext.Current.CancellationToken);
+
+        Assert.Contains(result.Warnings, w => w.Contains("NoSuchAdapter") && w.Contains("UnmatchedAdapterReference"));
+        Assert.DoesNotContain(result.Errors, e => e.Contains("NoSuchAdapter"));
+    }
 }

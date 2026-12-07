@@ -17,7 +17,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   guards as an optional constructor argument; a host without a guard behaves as before. New
   `BlueprintSeedElementIds` (`Runtime.Contracts/Blueprints`): the one definition a seed guard and a later seed
   comparison use to recognise a CK type or attribute in a seed (versions ignored, attributes qualified or unqualified)
-  and to find an attribute set twice. Docs: `docs/blueprints.md` ("Seed guards").
+  and to find an attribute set twice; `ReadStrings` reads a string-array seed value the same way for both. A guard
+  reports a finding that does not refuse the seed with `BlueprintSeedGuardContext.AddWarning`; the engine adds it to
+  the install result (`OperationResult`) and the update result (`Warnings`) as message 58. New
+  `BlueprintPlatformRoleNames`: the one list of platform role names a blueprint can never hand out (asset repository
+  seed guard and communication controller). Docs: `docs/blueprints.md` ("Seed guards").
 
 ### Fixed
 

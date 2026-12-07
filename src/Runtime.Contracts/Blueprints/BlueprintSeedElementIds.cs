@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Text.Json;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 
 namespace Meshmakers.Octo.Runtime.Contracts.Blueprints;
@@ -71,6 +73,26 @@ public static class BlueprintSeedElementIds
             .Select(g => g.Key)
             .OrderBy(name => name, StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    ///     A string-array attribute value of a seed entity as a list: entries trimmed, blank entries dropped. A single
+    ///     string counts as one entry; <c>null</c> is empty. Every host that reads a string array out of a seed (a guard at
+    ///     install, a comparison later) reads it with this method, so both see the same entries.
+    /// </summary>
+    public static IReadOnlyList<string> ReadStrings(object? value)
+    {
+        IEnumerable<string?> items = value switch
+        {
+            null => [],
+            string text => [text],
+            JsonElement { ValueKind: JsonValueKind.Array } json => json.EnumerateArray().Select(e =>
+                e.ValueKind == JsonValueKind.String ? e.GetString() : e.ToString()),
+            JsonElement json => [json.ToString()],
+            IEnumerable enumerable => enumerable.Cast<object?>().Select(o => o?.ToString()),
+            _ => [value.ToString()]
+        };
+        return items.Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s!.Trim()).ToList();
     }
 
     /// <summary>

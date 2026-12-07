@@ -71,6 +71,25 @@ public sealed class BlueprintSeedGuardContext
     ///     only: a guard must not change them.
     /// </summary>
     public required IReadOnlyList<RtEntityTcDto> Entities { get; init; }
+
+    private readonly List<BlueprintSeedGuardRefusal> _warnings = [];
+
+    /// <summary>
+    ///     Findings a guard reports without refusing the seed (for example a pipeline role grant that names an adapter
+    ///     the tenant does not have yet). The engine adds each one to the operation result as a warning (message 58);
+    ///     a warning never stops the operation.
+    /// </summary>
+    public IReadOnlyList<BlueprintSeedGuardRefusal> Warnings => _warnings;
+
+    /// <summary>Reports a finding that does not stop the operation (see <see cref="Warnings" />).</summary>
+    public void AddWarning(BlueprintSeedGuardRefusal warning)
+    {
+        ArgumentNullException.ThrowIfNull(warning);
+        lock (_warnings)
+        {
+            _warnings.Add(warning);
+        }
+    }
 }
 
 /// <summary>

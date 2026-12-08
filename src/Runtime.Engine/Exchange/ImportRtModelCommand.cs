@@ -1,5 +1,6 @@
 ﻿using System.Collections;
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
@@ -21,6 +22,7 @@ using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
 using YamlDotNet.Core;
 
 using Meshmakers.Octo.Runtime.Engine.StreamData;
@@ -1017,12 +1019,39 @@ internal class ImportRtModelCommand(
 
     private static bool IsStructuredValueForStringAttribute(CkTypeAttributeGraph typeAttributeGraph, object? value)
     {
-        if (typeAttributeGraph.ValueType != AttributeValueTypesDto.String || value is string)
+        return typeAttributeGraph.ValueType == AttributeValueTypesDto.String && IsStructuredValue(value);
+    }
+
+    private static bool HasStructuredElementForStringArrayAttribute(CkTypeAttributeGraph typeAttributeGraph,
+        object? value)
+    {
+        if (typeAttributeGraph.ValueType != AttributeValueTypesDto.StringArray)
         {
             return false;
         }
 
-        return value is IEnumerable or RtRecordTcDto;
+        if (value is JsonElement { ValueKind: JsonValueKind.Array } jsonArray)
+        {
+            return jsonArray.EnumerateArray().Any(jsonElement => IsStructuredValue(jsonElement));
+        }
+
+        if (value is string or JValue || value is not IEnumerable elements)
+        {
+            return false;
+        }
+
+        return elements.Cast<object?>().Any(IsStructuredValue);
+    }
+
+    private static bool IsStructuredValue(object? value)
+    {
+        return value switch
+        {
+            null or string or JValue => false,
+            JsonElement jsonElement => jsonElement.ValueKind is JsonValueKind.Array or JsonValueKind.Object,
+            RtRecordTcDto or IEnumerable => true,
+            _ => false
+        };
     }
 
     private void AssignAttributes<TKey>(IRuntimeRepository runtimeRepository,
@@ -1049,6 +1078,15 @@ internal class ImportRtModelCommand(
                     modelAttribute.Id, ckId);
                 throw ExchangeException.StructuredValueForStringAttribute(typeAttributeGraph.AttributeName, elementType,
                     ckId);
+            }
+
+            if (HasStructuredElementForStringArrayAttribute(typeAttributeGraph, modelAttribute.Value))
+            {
+                logger.LogError(
+                    "'{ModelAttributeId}' is a StringArray attribute of '{CkId}' but an element is a list or record",
+                    modelAttribute.Id, ckId);
+                throw ExchangeException.StructuredElementForStringArrayAttribute(typeAttributeGraph.AttributeName,
+                    elementType, ckId);
             }
 
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.Record)

@@ -50,7 +50,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   record", a record member names its entity's type; nothing is written). Before, such a value was stored as its .NET type name
   (``System.Collections.Generic.List`1[System.Object]``); every other scalar type already failed. A seed that relied on
   that now fails the import. None of the 487 seed files in the local monorepo checkouts (2026-12-07) gives a `String`
-  attribute a list or a record.
+  attribute a list or a record. A System.Text.Json array or object (`JsonElement`, as blueprint migration steps pass
+  values) counts as a list or a record too; before, it was stored as JSON text. The import also refuses a `StringArray`
+  attribute with a list or a record as an element ("is a StringArray, but an element is a list or a record"); before,
+  that element was stored as its .NET type name or JSON text.
 
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`

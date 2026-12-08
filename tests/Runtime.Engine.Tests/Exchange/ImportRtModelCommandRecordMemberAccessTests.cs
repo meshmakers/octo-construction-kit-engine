@@ -376,6 +376,109 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
         Assert.Empty(h.Written);
     }
 
+    [Theory]
+    [InlineData("[\"first\",\"second\"]")]
+    [InlineData("{\"text\":\"first\"}")]
+    public async Task SystemUpsert_JsonElementListOrObjectForAStringEntityAttribute_IsRefused_AndWritesNothing(
+        string structuredJson)
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var structuredElement = System.Text.Json.JsonDocument.Parse(structuredJson).RootElement.Clone();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", structuredElement)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Name'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_JsonElementTextForAStringEntityAttribute_StoresTheText()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var textElement = System.Text.Json.JsonDocument.Parse("\"plain text\"").RootElement.Clone();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", textElement)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        Assert.Equal("plain text", Assert.Single(h.Written).Attributes["Name"]);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_NestedListInAStringArrayRecordMember_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var tagsWithANestedList = new List<object> { new List<object> { "Released" }, "Sent" };
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"),
+            ("TaggedOne", TaggedDto("tagged", tagsWithANestedList))));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Tags'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_RecordInAStringArrayRecordMember_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var tagsWithARecord = new List<object> { TaggedDto("inner", null), "Sent" };
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"),
+            ("TaggedOne", TaggedDto("tagged", tagsWithARecord))));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Tags'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_ListForAStringMemberOfANestedRecord_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var innerEntry = new RtRecordTcDto { CkRecordId = Entry.CkRecordId.ToRtCkId() };
+        innerEntry.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Key"), Value = "a" });
+        innerEntry.Attributes.Add(new RtAttributeTcDto
+            { Id = AttrId("Label"), Value = new List<object> { "first", "second" } });
+        var wrapper = new RtRecordTcDto { CkRecordId = Wrapper.CkRecordId.ToRtCkId() };
+        wrapper.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Note"), Value = "n" });
+        wrapper.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Inner"), Value = innerEntry });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Wrapped", wrapper)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Label'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task JsonFileThroughTheRealStream_ListForAStringEntityAttribute_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness(asyncRepository: true);
+        var stored = h.Store();
+        var file = await JsonFileAsync(HolderDto(stored.RtId, ("Name", new List<object> { "first", "second" })));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand(new RtJsonSerializer())
+            .ImportAsCallerAsync(h.Repository, file, JsonMimeType, ImportStrategy.Upsert, Caller));
+
+        Assert.Contains("'Name'", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
     [Fact]
     public async Task CallerUpsert_KeylessRecordArrayWithStoredValue_IsRefused_AndWritesNothing()
     {

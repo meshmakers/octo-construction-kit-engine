@@ -40,12 +40,16 @@ internal static class CatalogTaskRunner
     ///     Runs <paramref name="work" /> and waits for it. Exceptions of the work other than its cancellation are thrown
     ///     as <see cref="AggregateException" />, as <see cref="Task.Wait()" /> does.
     /// </summary>
+    /// <param name="timeLimitOverride">
+    ///     Replaces the clock of <paramref name="timeout" />: the time limit is reached when this token is canceled.
+    ///     Tests only; null uses <paramref name="timeout" />.
+    /// </param>
     internal static Outcome Run(Func<CancellationToken, Task> work, TimeSpan timeout, TimeSpan grace,
-        CancellationToken buildCancellation)
+        CancellationToken buildCancellation, CancellationToken? timeLimitOverride = null)
     {
         using var timeoutSource = new CancellationTokenSource();
         using var linkedSource = CancellationTokenSource.CreateLinkedTokenSource(timeoutSource.Token, buildCancellation);
-        timeoutSource.CancelAfter(timeout);
+        using var timeLimitRegistration = StartTimeLimit(timeoutSource, timeout, timeLimitOverride);
         var token = linkedSource.Token;
 
         var task = Task.Run(() => work(token), CancellationToken.None);
@@ -146,6 +150,18 @@ internal static class CatalogTaskRunner
         }
 
         return null;
+    }
+
+    private static CancellationTokenRegistration StartTimeLimit(CancellationTokenSource timeoutSource,
+        TimeSpan timeout, CancellationToken? timeLimitOverride)
+    {
+        if (timeLimitOverride is { } overrideToken)
+        {
+            return overrideToken.Register(timeoutSource.Cancel);
+        }
+
+        timeoutSource.CancelAfter(timeout);
+        return default;
     }
 
     private static bool IsCancellation(AggregateException ae) =>

@@ -25,6 +25,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#1573** - the CK compiler reads model source files with the extension `.yml` exactly like `.yaml`. The folders `types/`,
+  `records/`, `enums/`, `attributes/`, `associations/` and `interfaces/` take both, a file is read in ordinal order of its
+  path, and the `CkLintRuntimeStateMarkers` lint and the incremental-build input globs of `CkCompile` see `.yml` files
+  too. The same element in both `x.yaml` and `x.yml` gets no new rule (the existing duplicate handling applies). Before this fix a `.yml`
+  file was ignored silently. Migration scripts keep their explicit `scriptPath` and the compiled output stays `.yaml`.
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
   names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -

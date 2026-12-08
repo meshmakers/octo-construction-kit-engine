@@ -22,6 +22,7 @@
     <Target Name="GatherCompileFiles">
         <ItemGroup>
             <ConstructionKitFolderInputCompileFiles Include="@(ConstructionKitFolder->'%(Identity)/**/*.yaml')" />
+            <ConstructionKitFolderInputCompileFiles Include="@(ConstructionKitFolder->'%(Identity)/**/*.yml')" />
             <!-- The bare directory entry on the left of the semicolon is intentional: keeping it forces CkCompile
                  to re-run every build (the incremental check sees a "missing file" for the directory path), which
                  in turn re-populates the obj/octo-ck-cache/.../*.json files that the SourceGenerator pulls in via

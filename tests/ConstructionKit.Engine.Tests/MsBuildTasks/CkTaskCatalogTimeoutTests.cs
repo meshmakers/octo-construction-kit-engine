@@ -11,12 +11,20 @@ namespace Meshmakers.Octo.ConstructionKit.Engine.Tests.MsBuildTasks;
 ///     connection and never answers. Their time limit cancels the catalog refresh through its token, and the task fails
 ///     with the time-limit error instead of blocking (before the fix the request ran on after the limit).
 /// </summary>
+/// <remarks>
+///     The time limit is reached only after the server accepted the refresh connection: a wall-clock limit
+///     raced the task's start-up on a loaded machine and could end the task before the refresh reached the server.
+///     Each instance names its own repository, so a catalog cache in the user profile written by another run (fresh
+///     for 60 s) never replaces the refresh.
+/// </remarks>
 public sealed class CkTaskCatalogTimeoutTests : IDisposable
 {
-    private static readonly TimeSpan TaskTimeout = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan ShortTaskTimeout = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan Bounded = TimeSpan.FromSeconds(20);
 
     private readonly SilentTcpServer _server = new();
+    private readonly CancellationTokenSource _timeLimit = new();
+    private readonly string _repositoryName = "testrepo-" + Guid.NewGuid().ToString("N");
     private readonly string _root = Path.Combine(Path.GetTempPath(), "CkTaskCatalogTimeoutTests", Guid.NewGuid().ToString());
 
     public CkTaskCatalogTimeoutTests()
@@ -30,6 +38,7 @@ public sealed class CkTaskCatalogTimeoutTests : IDisposable
     public void Dispose()
     {
         _server.Dispose();
+        _timeLimit.Dispose();
         if (Directory.Exists(_root))
         {
             Directory.Delete(_root, true);
@@ -37,7 +46,7 @@ public sealed class CkTaskCatalogTimeoutTests : IDisposable
     }
 
     [Fact]
-    public void CkCompile_cancels_the_hanging_catalog_refresh_at_its_time_limit()
+    public async System.Threading.Tasks.Task CkCompile_cancels_the_hanging_catalog_refresh_at_its_time_limit()
     {
         var engine = new RecordingBuildEngine();
         var task = new CkCompile
@@ -55,51 +64,92 @@ public sealed class CkTaskCatalogTimeoutTests : IDisposable
             IsPublicGitHubCatalogEnabled = false,
             IsPrivateGitHubCatalogEnabled = true,
             PrivateGitHubCatalogOwner = "testowner",
-            PrivateGitHubCatalogRepositoryName = "testrepo",
+            PrivateGitHubCatalogRepositoryName = _repositoryName,
             PrivateGitHubCatalogBranch = "main",
             PrivateGitHubCatalogPagesUri = _server.BaseUri.ToString(),
             CompatibilityBaseline = "Local",
-            TaskTimeout = TaskTimeout
+            TimeLimitOverride = _timeLimit.Token
         };
 
-        AssertFailsWithTimeLimit(task.Execute, engine, "compile");
+        await AssertFailsWithTimeLimitAfterTheServerWasReached(task.Execute, engine, "compile");
     }
 
     [Fact]
-    public void CkRestore_cancels_the_hanging_catalog_refresh_at_its_time_limit()
+    public async System.Threading.Tasks.Task CkRestore_cancels_the_hanging_catalog_refresh_at_its_time_limit()
     {
         var engine = new RecordingBuildEngine();
-        var task = new CkRestore
-        {
-            BuildEngine = engine,
-            ConstructionKitModelConfigFiles = [new TaskItem(Path.Combine(_root, "ConstructionKit", "ckModel.yaml"))],
-            OutputPath = Path.Combine(_root, "out"),
-            CacheFilePath = Path.Combine(_root, "cache"),
-            IsLocalCatalogEnabled = true,
-            LocalCatalogRootPath = Path.Combine(_root, "catalog"),
-            IsPublicGitHubCatalogEnabled = false,
-            IsPrivateGitHubCatalogEnabled = true,
-            PrivateGitHubCatalogOwner = "testowner",
-            PrivateGitHubCatalogRepositoryName = "testrepo",
-            PrivateGitHubCatalogBranch = "main",
-            PrivateGitHubCatalogPagesUri = _server.BaseUri.ToString(),
-            TaskTimeout = TaskTimeout
-        };
+        var task = CreateRestoreTask(engine);
+        task.TimeLimitOverride = _timeLimit.Token;
 
-        AssertFailsWithTimeLimit(task.Execute, engine, "restore");
+        await AssertFailsWithTimeLimitAfterTheServerWasReached(task.Execute, engine, "restore");
     }
 
-    private void AssertFailsWithTimeLimit(Func<bool> execute, RecordingBuildEngine engine, string operation)
+    [Fact]
+    public async System.Threading.Tasks.Task CkRestore_fails_with_the_time_limit_error_when_its_wall_clock_limit_is_reached()
+    {
+        var engine = new RecordingBuildEngine();
+        var task = CreateRestoreTask(engine);
+        task.TaskTimeout = ShortTaskTimeout;
+
+        var run = System.Threading.Tasks.Task.Run(task.Execute, TestContext.Current.CancellationToken);
+        var succeeded = await WithinBound(run, "Execute");
+
+        AssertTimeLimitError(succeeded, engine, "restore");
+    }
+
+    private CkRestore CreateRestoreTask(RecordingBuildEngine engine) => new()
+    {
+        BuildEngine = engine,
+        ConstructionKitModelConfigFiles = [new TaskItem(Path.Combine(_root, "ConstructionKit", "ckModel.yaml"))],
+        OutputPath = Path.Combine(_root, "out"),
+        CacheFilePath = Path.Combine(_root, "cache"),
+        IsLocalCatalogEnabled = true,
+        LocalCatalogRootPath = Path.Combine(_root, "catalog"),
+        IsPublicGitHubCatalogEnabled = false,
+        IsPrivateGitHubCatalogEnabled = true,
+        PrivateGitHubCatalogOwner = "testowner",
+        PrivateGitHubCatalogRepositoryName = _repositoryName,
+        PrivateGitHubCatalogBranch = "main",
+        PrivateGitHubCatalogPagesUri = _server.BaseUri.ToString()
+    };
+
+    private async System.Threading.Tasks.Task AssertFailsWithTimeLimitAfterTheServerWasReached(Func<bool> execute,
+        RecordingBuildEngine engine, string operation)
     {
         // Execute runs under its own bound, so a regression fails the test instead of hanging it.
         var run = System.Threading.Tasks.Task.Run(execute, TestContext.Current.CancellationToken);
-        Assert.True(run.Wait(Bounded, TestContext.Current.CancellationToken), $"Execute did not return within {Bounded}");
+        var serverReachedOrTaskEnded = System.Threading.Tasks.Task.WhenAny(_server.FirstConnectionAccepted, run);
+        await WithinBound(serverReachedOrTaskEnded, "The refresh connection to the silent catalog server");
+        Assert.True(_server.FirstConnectionAccepted.IsCompleted,
+            "the refresh must have reached the silent catalog server before the task ended; logged errors: " +
+            string.Join(" | ", engine.Errors));
 
-        Assert.False(run.Result);
+        _timeLimit.Cancel();
+        var succeeded = await WithinBound(run, "Execute");
+
+        AssertTimeLimitError(succeeded, engine, operation);
+    }
+
+    private static async System.Threading.Tasks.Task<TResult> WithinBound<TResult>(
+        System.Threading.Tasks.Task<TResult> operation, string description)
+    {
+        try
+        {
+            return await operation.WaitAsync(Bounded, TestContext.Current.CancellationToken);
+        }
+        catch (TimeoutException)
+        {
+            Assert.Fail($"{description} did not end within {Bounded}");
+            throw;
+        }
+    }
+
+    private static void AssertTimeLimitError(bool succeeded, RecordingBuildEngine engine, string operation)
+    {
+        Assert.False(succeeded);
         var error = Assert.Single(engine.Errors);
         Assert.Contains($"Construction kit {operation} did not complete within", error);
         Assert.Contains("was canceled", error);
-        Assert.True(_server.AcceptedConnections >= 1, "the refresh must have reached the silent catalog server");
     }
 
     private sealed class RecordingBuildEngine : IBuildEngine

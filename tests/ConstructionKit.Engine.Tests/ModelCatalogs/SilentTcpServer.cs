@@ -14,6 +14,8 @@ internal sealed class SilentTcpServer : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly List<TcpClient> _clients = [];
     private readonly Func<string, string?>? _answer;
+    private readonly TaskCompletionSource<bool> _firstConnectionAccepted =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _acceptedConnections;
 
     /// <param name="answer">Returns the body for a request path it answers ("404"/"500" for that status), null to stay
@@ -30,6 +32,9 @@ internal sealed class SilentTcpServer : IDisposable
     /// <summary>Connections the server accepted (and never answered).</summary>
     public int AcceptedConnections => Volatile.Read(ref _acceptedConnections);
 
+    /// <summary>Completes when the server accepted its first connection.</summary>
+    public Task FirstConnectionAccepted => _firstConnectionAccepted.Task;
+
     private async Task AcceptLoopAsync()
     {
         while (!_stop.IsCancellationRequested)
@@ -43,6 +48,7 @@ internal sealed class SilentTcpServer : IDisposable
                 }
 
                 Interlocked.Increment(ref _acceptedConnections);
+                _firstConnectionAccepted.TrySetResult(true);
                 if (_answer != null)
                 {
                     _ = AnswerAsync(client);

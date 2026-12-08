@@ -235,6 +235,30 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
     }
 
     [Fact]
+    public void The_task_runner_reaches_the_time_limit_when_its_override_is_canceled()
+    {
+        using var timeLimit = new CancellationTokenSource();
+        timeLimit.Cancel();
+
+        var outcome = CatalogTaskRunner.Run(token => Task.Delay(Timeout.InfiniteTimeSpan, token),
+            TimeSpan.FromMinutes(5), TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken, timeLimit.Token);
+
+        Assert.Equal(CatalogTaskRunner.Outcome.TimedOut, outcome);
+    }
+
+    [Fact]
+    public void The_task_runner_ignores_the_clock_of_its_time_limit_while_an_override_is_set()
+    {
+        using var timeLimit = new CancellationTokenSource();
+        var tinyWallClockLimit = TimeSpan.FromMilliseconds(1);
+
+        var outcome = CatalogTaskRunner.Run(_ => Task.Delay(ShortTimeout), tinyWallClockLimit,
+            TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken, timeLimit.Token);
+
+        Assert.Equal(CatalogTaskRunner.Outcome.Completed, outcome);
+    }
+
+    [Fact]
     public void The_task_runner_gives_up_on_work_that_ignores_its_cancellation()
     {
         var outcome = CatalogTaskRunner.Run(_ => Task.Delay(TimeSpan.FromSeconds(30)),

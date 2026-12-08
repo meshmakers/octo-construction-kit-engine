@@ -31,6 +31,12 @@ public class CkRestore : Microsoft.Build.Utilities.Task, ICancelableTask
     internal TimeSpan TaskTimeout { get; set; } = CatalogTaskRunner.DefaultTimeout;
 
     /// <summary>
+    ///     Replaces the clock of <see cref="TaskTimeout" />: the time limit is reached when this token is canceled. Tests
+    ///     only; not an MSBuild parameter.
+    /// </summary>
+    internal CancellationToken? TimeLimitOverride { get; set; }
+
+    /// <summary>
     /// A list of folders containing construction kits
     /// </summary>
     [Required]
@@ -224,7 +230,7 @@ public class CkRestore : Microsoft.Build.Utilities.Task, ICancelableTask
                         LogOperationResults(operationResult);
                     }
                 }
-            }, taskTimeout, CatalogTaskRunner.DefaultGrace, _buildCancellation.Token);
+            }, taskTimeout, CatalogTaskRunner.DefaultGrace, _buildCancellation.Token, TimeLimitOverride);
             if (!CatalogTaskRunner.Report(Log, outcome, "restore", taskTimeout))
             {
                 return false;

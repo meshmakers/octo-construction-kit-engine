@@ -202,6 +202,38 @@ public sealed class CkPublishEquivalenceTests : IDisposable
         Assert.Contains("minEngineVersion", Assert.Single(Warnings(result)));
     }
 
+    private static CkCompiledModelRoot Stamped(string minEngineVersion)
+    {
+        var model = Model();
+        model.MinEngineVersion = minEngineVersion;
+        return model;
+    }
+
+    [Fact]
+    public async Task A_restamped_minEngineVersion_never_overwrites_the_published_file_even_with_force()
+    {
+        await _h.SeedAsync(Stamped("3.5.67"));
+
+        await _h.PublishAsync(Stamped("3.5.71"), force: true);
+
+        Assert.Equal(0, _h.Stub.PublishCount);
+    }
+
+    [Fact]
+    public async Task A_restamped_minEngineVersion_next_to_a_real_content_change_is_still_CK205()
+    {
+        await _h.SeedAsync(Stamped("3.5.67"));
+        var changed = Stamped("3.5.71");
+        changed.Enums![0].Values!.Add(new CkEnumValueDto { Key = 2, Name = "C" });
+
+        var result = await _h.EvaluateAsync(changed);
+        var exception = await Assert.ThrowsAsync<CkPublishRefusedException>(() => _h.PublishAsync(changed, force: true));
+
+        Assert.Equal(["OCTO-CK205"], GateHarness.ErrorCodes(result));
+        Assert.Contains("OCTO-CK205", exception.AllText());
+        Assert.Equal(0, _h.Stub.PublishCount);
+    }
+
     [Fact]
     public async Task Identical_content_keeps_the_plain_info_and_names_no_class()
     {

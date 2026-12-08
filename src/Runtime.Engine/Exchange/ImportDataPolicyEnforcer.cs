@@ -49,7 +49,7 @@ namespace Meshmakers.Octo.Runtime.Engine.Exchange;
 ///     throws before the bulk is written; the import transaction is then aborted, so nothing of the file is committed.
 ///     When the caller context carries no roles (a producer or queue message that does not pass them) the caller is
 ///     judged as a caller without roles (fail closed, AB#10108): every type with an enforced write policy is
-///     refused, and one warning per protected type names the subject and the type. The instance exists
+///     refused, and one warning per protected type names the client and the type (never the subject). The instance exists
 ///     only for a caller import into a tenant with data policies; system imports (blueprint seeds, migrations) and
 ///     tenants without policies pay nothing.
 /// </summary>
@@ -86,7 +86,8 @@ internal sealed class ImportDataPolicyEnforcer
         _loggedClientId = RtLoggableCaller.ClientName(caller.ClientId);
         _rolesKnown = caller.Roles != null;
         // Null roles are judged as no roles (fail closed): every type with an enforced write policy is then Denied.
-        _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind);
+        _securityContext = RtSecurityContext.ForUser(caller.SubjectId, caller.Roles ?? [], caller.PrincipalKind)
+            .WithClientId(caller.ClientId);
     }
 
     /// <summary>

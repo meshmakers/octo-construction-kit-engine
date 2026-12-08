@@ -62,4 +62,14 @@ public sealed record AuditEvent(
     /// repetition. Events without a key are always published one by one.
     /// </summary>
     public string? AggregationKey { get; init; }
+
+    /// <summary>
+    /// Optional form of <see cref="Message"/> for a service log line (AB#10636). <see cref="Message"/> is the text of
+    /// the tenant's own audit trail and may name the caller's subject (<c>sub</c>); a service log line never does.
+    /// Every publisher whose <see cref="Message"/> names a subject sets this text, which names the caller by its client
+    /// id (<c>RtLoggableCaller.ClientName</c>) instead. Sinks that write to a service log (the engine's
+    /// <c>LoggingAuditEventSink</c>) write this text when it is set; sinks that persist the audit trail (the event
+    /// repository) keep <see cref="Message"/>.
+    /// </summary>
+    public string? LogMessage { get; init; }
 }

@@ -320,10 +320,13 @@ public sealed class AggregatingAuditEventSink : IAuditEventSink, IAsyncDisposabl
             metadata["AggregatedFirstSeen"] = _firstRepetition;
             metadata["AggregatedLastSeen"] = LastSeen;
             metadata["AggregationWindow"] = window;
+            var suffix = string.Create(CultureInfo.InvariantCulture,
+                $" [aggregated: {Repetitions} more time(s) from {firstSeen} to {lastSeen}, window {window:c}]");
             return first with
             {
-                Message = string.Create(CultureInfo.InvariantCulture,
-                    $"{first.Message} [aggregated: {Repetitions} more time(s) from {firstSeen} to {lastSeen}, window {window:c}]"),
+                Message = first.Message + suffix,
+                // The log form follows the message (AB#10636): a summary written to a service log names no subject either.
+                LogMessage = first.LogMessage is null ? null : first.LogMessage + suffix,
                 Metadata = metadata,
                 // A summary is final; it is never aggregated again.
                 AggregationKey = null,

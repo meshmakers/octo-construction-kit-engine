@@ -208,7 +208,7 @@ internal static class DataPermissionRules
         RtSecurityContext securityContext, RtCkId<CkTypeId> ckTypeId, RtDataAction action)
     {
         return DataPermissionAudit.PublishWriteViolationAsync(auditEventSink, tenantId, securityContext.SubjectId,
-            ckTypeId.SemanticVersionedFullName, action);
+            ckTypeId.SemanticVersionedFullName, action, clientId: securityContext.ClientId);
     }
 
     /// <summary>
@@ -220,14 +220,14 @@ internal static class DataPermissionRules
         RtSecurityContext securityContext, RtCkId<CkTypeId> ckTypeId, RtDataAction action)
     {
         return DataPermissionAudit.PublishWriteViolationAsync(auditEventSink, tenantId, securityContext.SubjectId,
-            ckTypeId.SemanticVersionedFullName, action, entityNotVisible: true);
+            ckTypeId.SemanticVersionedFullName, action, entityNotVisible: true, clientId: securityContext.ClientId);
     }
 
     internal static Task PublishReadAuditAsync(IAuditEventSink? auditEventSink, string tenantId,
         RtSecurityContext securityContext, RtCkId<CkTypeId> ckTypeId)
     {
         return DataPermissionAudit.PublishReadViolationAsync(auditEventSink, tenantId, securityContext.SubjectId,
-            ckTypeId.SemanticVersionedFullName, DataPermissionAudit.Actions.Read);
+            ckTypeId.SemanticVersionedFullName, DataPermissionAudit.Actions.Read, securityContext.ClientId);
     }
 
     internal sealed record TypeAccess(

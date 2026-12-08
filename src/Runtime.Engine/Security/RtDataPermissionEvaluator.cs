@@ -140,7 +140,12 @@ internal sealed class RtDataPermissionEvaluator(
                 await auditEventSink.PublishAsync(new AuditEvent(tenantId, AuditEventLevel.Warning,
                     "DataPermissions.BlueprintLockViolation",
                     $"Subject '{caller.SubjectId}' changed a blueprint-locked entity of " +
-                    $"'{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked).")).ConfigureAwait(false);
+                    $"'{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked).")
+                {
+                    // AB#10636: a service log line names the client, never the subject.
+                    LogMessage = $"Client '{RtLoggableCaller.ClientName(caller.ClientId)}' changed a blueprint-locked " +
+                                 $"entity of '{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked)."
+                }).ConfigureAwait(false);
             }
 
             auditViolation = true;

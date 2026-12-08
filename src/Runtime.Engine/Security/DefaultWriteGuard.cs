@@ -124,7 +124,8 @@ internal static class DefaultWriteGuard
         if (audited.Count > 0)
         {
             await PublishAuditAsync(audited, tenantId, securityContext.SubjectId, securityContext.PrincipalKind,
-                securityContext.Roles, securityContext.WriteChannel, path, auditEventSink).ConfigureAwait(false);
+                securityContext.Roles, securityContext.WriteChannel, path, auditEventSink, securityContext.ClientId)
+                .ConfigureAwait(false);
         }
     }
 
@@ -199,18 +200,19 @@ internal static class DefaultWriteGuard
 
     /// <summary>
     ///     The AuditOnly report: one audit event per violated type and operation (the event carries the subject for the
-    ///     tenant's own audit trail). The service log line comes from <see cref="LogDecisions" />, which callers run for
-    ///     every violation whatever its mode.
+    ///     tenant's own audit trail; its log form <see cref="AuditEvent.LogMessage" /> names <paramref name="clientId" />
+    ///     instead, AB#10636). The service log line comes from <see cref="LogDecisions" />, which callers run for every
+    ///     violation whatever its mode.
     /// </summary>
     internal static async Task PublishAuditAsync(IReadOnlyList<DefaultWriteViolation> violations, string tenantId,
         string? subjectId, RtPrincipalKind principalKind, IReadOnlyCollection<string> roles, string? writeChannel,
-        string path, IAuditEventSink? auditEventSink)
+        string path, IAuditEventSink? auditEventSink, string? clientId)
     {
         foreach (var violation in violations.DistinctBy(v => (v.CkTypeId, v.Target.Operation)))
         {
             await DataPermissionAudit.PublishDefaultWriteViolationAsync(auditEventSink, tenantId, subjectId,
                 principalKind.ToString(), roles, violation.CkTypeId.SemanticVersionedFullName,
-                violation.Target.Operation, path, writeChannel).ConfigureAwait(false);
+                violation.Target.Operation, path, writeChannel, clientId).ConfigureAwait(false);
         }
     }
 

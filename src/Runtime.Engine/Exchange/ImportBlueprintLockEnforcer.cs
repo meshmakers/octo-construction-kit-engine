@@ -195,7 +195,12 @@ internal sealed class ImportBlueprintLockEnforcer
                 await _auditEventSink.PublishAsync(new AuditEvent(_tenantId, AuditEventLevel.Warning,
                     "DataPermissions.BlueprintLockViolation",
                     $"Subject '{_subjectId}' imported over {count} blueprint-locked entity(ies) of " +
-                    $"'{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked).")).ConfigureAwait(false);
+                    $"'{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked).")
+                {
+                    // AB#10636: a service log line names the client, never the subject.
+                    LogMessage = $"Client '{_loggedClientId}' imported over {count} blueprint-locked entity(ies) of " +
+                                 $"'{ckTypeId.SemanticVersionedFullName}' (AuditOnly policy — not blocked)."
+                }).ConfigureAwait(false);
             }
         }
     }
@@ -276,6 +281,12 @@ internal sealed class ImportBlueprintLockEnforcer
             await _auditEventSink.PublishAsync(new AuditEvent(_tenantId, AuditEventLevel.Warning,
                 "RtImport.BlueprintAttributesStripped", message)
             {
+                // AB#10636: a service log line names the client, never the subject.
+                LogMessage =
+                    $"Import by client '{_loggedClientId}' into '{_tenantId}' removed {_strippedAttributes} blueprint " +
+                    $"attribute value(s) (RtBlueprintLocked, RtBlueprintSource, RtBlueprintAppliedAt) from " +
+                    $"{_strippedEntities} entity(ies) of types protected by the blueprint lock: users cannot set them. " +
+                    "New entities are tenant-owned.",
                 Metadata = new Dictionary<string, object?>
                 {
                     ["strippedAttributeCount"] = _strippedAttributes,

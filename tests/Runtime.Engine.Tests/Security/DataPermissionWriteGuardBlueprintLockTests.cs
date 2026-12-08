@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Engine.AuditTrails;
 using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
@@ -225,11 +226,39 @@ public class DataPermissionWriteGuardBlueprintLockTests
         var locked1 = h.AddStored(RuleType, true);
         var locked2 = h.AddStored(RuleType, true);
 
-        var result = await h.RunAsync(User, Table(auditOnly: true), Update(locked1, ("Name", "x")), Delete(locked2));
+        var result = await h.RunAsync(User.WithClientId("octo-studio"), Table(auditOnly: true),
+            Update(locked1, ("Name", "x")), Delete(locked2));
+
+        Assert.Empty(result.Messages);
+        // AB#10636: the audit trail names the subject, the service log form only the client.
+        A.CallTo(() => h.AuditSink.PublishAsync(
+                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation" &&
+                                                e.Message.Contains("'user-1'") &&
+                                                LoggingAuditEventSink.LoggableMessage(e)
+                                                    .StartsWith("Client 'octo-studio' ") &&
+                                                !LoggingAuditEventSink.LoggableMessage(e).Contains("user-1")),
+                A<CancellationToken>._))
+            .MustHaveHappenedOnceExactly();
+    }
+
+    [Fact]
+    public async Task AuditOnlyPolicy_ClientCredentialsCaller_LogFormNamesTheClient_NeverTheSubject()
+    {
+        // AB#10636: a client-credentials session carries the account's own subject; the log form names the client.
+        var h = new Harness();
+        var locked = h.AddStored(RuleType, true);
+        var service = RtSecurityContext.ForUser("svc-subject-0815", ["Accountant"], RtPrincipalKind.Client)
+            .WithClientId("pipeline-sa");
+
+        var result = await h.RunAsync(service, Table(auditOnly: true), Update(locked, ("Name", "x")));
 
         Assert.Empty(result.Messages);
         A.CallTo(() => h.AuditSink.PublishAsync(
-                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation"), A<CancellationToken>._))
+                A<AuditEvent>.That.Matches(e => e.Category == "DataPermissions.BlueprintLockViolation" &&
+                                                LoggingAuditEventSink.LoggableMessage(e)
+                                                    .StartsWith("Client 'pipeline-sa' ") &&
+                                                !LoggingAuditEventSink.LoggableMessage(e).Contains("svc-subject-0815")),
+                A<CancellationToken>._))
             .MustHaveHappenedOnceExactly();
     }
 

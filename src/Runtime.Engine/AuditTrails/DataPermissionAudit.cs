@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
 using Meshmakers.Octo.Runtime.Contracts.DataPermissions;
 
@@ -17,8 +18,9 @@ namespace Meshmakers.Octo.Runtime.Engine.AuditTrails;
 /// <remarks>
 /// Hosts must register <see cref="MeterName"/> with their meter provider (octo-common-services
 /// <c>ObservabilityBuilder</c>) - an unregistered meter drops every measurement silently (AB#5430). The
-/// counter's labels are the aggregation key itself (tenant, subject, type, action), so its series are
-/// bounded by the same set of keys the aggregation holds; no per-entity or per-query value is a label.
+/// counter's labels are tenant, client id, type and action (AB#10636: the client id replaced the subject, which a
+/// metric never carries), so its series are bounded by the clients of a tenant; no per-entity or per-query value and no
+/// <c>sub</c> is a label.
 /// </remarks>
 public static class DataPermissionAudit
 {
@@ -44,7 +46,8 @@ public static class DataPermissionAudit
 
     /// <summary>
     /// Incremented on every AuditOnly data-permission violation, aggregated or not. Tags: <c>tenant</c>,
-    /// <c>subject</c>, <c>type</c> (CK type id) and <c>action</c> (<see cref="Actions"/>).
+    /// <c>client_id</c> (the caller's client id through <see cref="RtLoggableCaller.ClientName" />, <c>none</c> when
+    /// unknown; never the subject, AB#10636), <c>type</c> (CK type id) and <c>action</c> (<see cref="Actions"/>).
     /// </summary>
     public static readonly Counter<long> Violations = Meter.CreateCounter<long>(
         ViolationsMetricName,
@@ -99,19 +102,28 @@ public static class DataPermissionAudit
     /// </summary>
     /// <param name="auditEventSink">Sink; the event is only counted when <c>null</c>.</param>
     /// <param name="tenantId">Tenant.</param>
-    /// <param name="subjectId">Caller.</param>
+    /// <param name="subjectId">Caller; named only in the audit trail (<see cref="AuditEvent.Message" />).</param>
     /// <param name="ckTypeId">Semantic-versioned full name of the CK type.</param>
     /// <param name="action">One of <see cref="Actions"/>: read, update, replace or delete.</param>
+    /// <param name="clientId">
+    /// The caller's client id (<see cref="RtSecurityContext.ClientId" />); names the caller in the log form of the event
+    /// (<see cref="AuditEvent.LogMessage" />) and in the counter's <c>client_id</c> tag, <c>none</c> when unknown.
+    /// </param>
     public static Task PublishReadViolationAsync(IAuditEventSink? auditEventSink, string tenantId,
-        string? subjectId, string ckTypeId, string action)
+        string? subjectId, string ckTypeId, string action, string? clientId = null)
     {
         var subject = subjectId ?? "<unknown>";
+        var client = RtLoggableCaller.ClientName(clientId);
         var message = action == Actions.Read
-            ? $"Subject '{subject}' read protected type '{ckTypeId}' without a grant (AuditOnly policy — not blocked)."
-            : $"Subject '{subject}' performed '{action}' on protected type '{ckTypeId}' without a read grant " +
+            ? $"{SubjectCaller(subject)} read protected type '{ckTypeId}' without a grant (AuditOnly policy — not blocked)."
+            : $"{SubjectCaller(subject)} performed '{action}' on protected type '{ckTypeId}' without a read grant " +
               "(AuditOnly policy — not blocked).";
-        return PublishAsync(auditEventSink, tenantId, ReadViolationCategory, subject, ckTypeId, action, null,
-            message);
+        var logMessage = action == Actions.Read
+            ? $"{ClientCaller(client)} read protected type '{ckTypeId}' without a grant (AuditOnly policy — not blocked)."
+            : $"{ClientCaller(client)} performed '{action}' on protected type '{ckTypeId}' without a read grant " +
+              "(AuditOnly policy — not blocked).";
+        return PublishAsync(auditEventSink, tenantId, ReadViolationCategory, subject, client, ckTypeId, action, null,
+            message, logMessage);
     }
 
     /// <summary>
@@ -121,65 +133,69 @@ public static class DataPermissionAudit
     /// </summary>
     /// <param name="auditEventSink">Sink; the event is only counted when <c>null</c>.</param>
     /// <param name="tenantId">Tenant.</param>
-    /// <param name="subjectId">Caller.</param>
+    /// <param name="subjectId">Caller; named only in the audit trail (<see cref="AuditEvent.Message" />).</param>
     /// <param name="ckTypeId">Semantic-versioned full name of the CK type.</param>
     /// <param name="action">Write or delete.</param>
     /// <param name="entityNotVisible">The visibility variant of the write funnel.</param>
+    /// <param name="clientId">
+    /// The caller's client id; names the caller in the log form of the event and in the counter's <c>client_id</c> tag.
+    /// </param>
     public static Task PublishWriteViolationAsync(IAuditEventSink? auditEventSink, string tenantId,
-        string? subjectId, string ckTypeId, RtDataAction action, bool entityNotVisible = false)
+        string? subjectId, string ckTypeId, RtDataAction action, bool entityNotVisible = false, string? clientId = null)
     {
         var subject = subjectId ?? "<unknown>";
-        var message = entityNotVisible
-            ? $"Subject '{subject}' performed '{action}' on an entity of protected type '{ckTypeId}' that it cannot " +
-              "see (AuditOnly policy — not blocked)."
-            : $"Subject '{subject}' performed '{action}' on protected type '{ckTypeId}' without a grant " +
-              "(AuditOnly policy — not blocked).";
-        return PublishAsync(auditEventSink, tenantId, WriteViolationCategory, subject, ckTypeId,
-            Actions.From(action), entityNotVisible ? "not-visible" : null, message);
+        var client = RtLoggableCaller.ClientName(clientId);
+        var message = WriteViolationText(SubjectCaller(subject), ckTypeId, action, entityNotVisible);
+        var logMessage = WriteViolationText(ClientCaller(client), ckTypeId, action, entityNotVisible);
+        return PublishAsync(auditEventSink, tenantId, WriteViolationCategory, subject, client, ckTypeId,
+            Actions.From(action), entityNotVisible ? "not-visible" : null, message, logMessage);
     }
 
     /// <summary>
     /// Publishes (and counts) a violation of the default writer rule in AuditOnly: the caller wrote a type that no data
     /// policy and no <c>writeAccess</c> governs without a role of the type's writer set; Enforce would refuse it. The
-    /// event names subject, principal kind, roles, type, operation, path and write channel, never a token.
+    /// event names subject, principal kind, roles, type, operation, path and write channel, never a token; its log form
+    /// (<see cref="AuditEvent.LogMessage" />) names the client id instead of the subject.
     /// </summary>
     /// <param name="auditEventSink">Sink; the event is only counted when <c>null</c>.</param>
     /// <param name="tenantId">Tenant.</param>
-    /// <param name="subjectId">Caller.</param>
+    /// <param name="subjectId">Caller; named only in the audit trail (<see cref="AuditEvent.Message" />).</param>
     /// <param name="principalKind">Interactive, Client or Unknown.</param>
     /// <param name="roles">The caller's role names.</param>
     /// <param name="ckTypeId">Semantic-versioned full name of the CK type.</param>
     /// <param name="operation">create, update, replace, delete, create or replace, association change.</param>
     /// <param name="path">The engine path: write funnel, filter write, bulk import or rt import.</param>
     /// <param name="writeChannel">The caller's write channel, if any.</param>
+    /// <param name="clientId">
+    /// The caller's client id; names the caller in the log form of the event and in the counter's <c>client_id</c> tag.
+    /// </param>
     public static Task PublishDefaultWriteViolationAsync(IAuditEventSink? auditEventSink, string tenantId,
         string? subjectId, string principalKind, IReadOnlyCollection<string> roles, string ckTypeId, string operation,
-        string path, string? writeChannel)
+        string path, string? writeChannel, string? clientId = null)
     {
         var subject = subjectId ?? "<unknown>";
+        var client = RtLoggableCaller.ClientName(clientId);
         var action = operation == "delete" ? Actions.Delete : Actions.Write;
         var roleList = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
-        var tags = new TagList
-        {
-            { "tenant", tenantId },
-            { "subject", subject },
-            { "type", ckTypeId },
-            { "action", action },
-        };
-        Violations.Add(1, tags);
+        Violations.Add(1, ViolationTags(tenantId, client, ckTypeId, action));
 
         if (auditEventSink is null)
         {
             return Task.CompletedTask;
         }
 
+        var details = $"performed '{operation}' on '{ckTypeId}' through the {path} without a role that may write it " +
+                      "(default writer rule AuditOnly — not blocked).";
         var auditEvent = new AuditEvent(tenantId, AuditEventLevel.Warning, DefaultWriteViolationCategory,
-            $"Subject '{subject}' ({principalKind}, roles: {roleList}) performed '{operation}' on '{ckTypeId}' " +
-            $"through the {path} without a role that may write it (default writer rule AuditOnly — not blocked).")
+            $"{SubjectCaller(subject)} ({principalKind}, roles: {roleList}) {details}")
         {
+            LogMessage =
+                $"{ClientCaller(client)} ({principalKind}, roles: {RtLoggableCaller.Roles(roles)}, channel " +
+                $"{RtLoggableCaller.Name(writeChannel)}) {details}",
             Metadata = new Dictionary<string, object?>
             {
                 ["SubjectId"] = subject,
+                ["ClientId"] = client,
                 ["PrincipalKind"] = principalKind,
                 ["Roles"] = roleList,
                 ["CkTypeId"] = ckTypeId,
@@ -192,17 +208,34 @@ public static class DataPermissionAudit
         return auditEventSink.PublishAsync(auditEvent);
     }
 
-    private static Task PublishAsync(IAuditEventSink? auditEventSink, string tenantId, string category,
-        string subject, string ckTypeId, string action, string? variant, string message)
-    {
-        var tags = new TagList
+    /// <summary>The caller as the audit trail names it: by its subject.</summary>
+    private static string SubjectCaller(string subject) => $"Subject '{subject}'";
+
+    /// <summary>The caller as a service log line names it: by its client id, never by its subject (AB#10636).</summary>
+    private static string ClientCaller(string client) => $"Client '{client}'";
+
+    private static string WriteViolationText(string caller, string ckTypeId, RtDataAction action,
+        bool entityNotVisible) =>
+        entityNotVisible
+            ? $"{caller} performed '{action}' on an entity of protected type '{ckTypeId}' that it cannot " +
+              "see (AuditOnly policy — not blocked)."
+            : $"{caller} performed '{action}' on protected type '{ckTypeId}' without a grant " +
+              "(AuditOnly policy — not blocked).";
+
+    private static TagList ViolationTags(string tenantId, string client, string ckTypeId, string action) =>
+        new()
         {
             { "tenant", tenantId },
-            { "subject", subject },
+            { "client_id", client },
             { "type", ckTypeId },
             { "action", action },
         };
-        Violations.Add(1, tags);
+
+    private static Task PublishAsync(IAuditEventSink? auditEventSink, string tenantId, string category,
+        string subject, string client, string ckTypeId, string action, string? variant, string message,
+        string logMessage)
+    {
+        Violations.Add(1, ViolationTags(tenantId, client, ckTypeId, action));
 
         if (auditEventSink is null)
         {
@@ -211,9 +244,11 @@ public static class DataPermissionAudit
 
         var auditEvent = new AuditEvent(tenantId, AuditEventLevel.Warning, category, message)
         {
+            LogMessage = logMessage,
             Metadata = new Dictionary<string, object?>
             {
                 ["SubjectId"] = subject,
+                ["ClientId"] = client,
                 ["CkTypeId"] = ckTypeId,
                 ["Action"] = action,
             },

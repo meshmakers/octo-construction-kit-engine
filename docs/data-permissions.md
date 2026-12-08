@@ -132,7 +132,7 @@ AB#10108 completes the import path:
   `RtImportCallerContext.Roles`. An empty list is a caller without roles.
 - **Fail closed without roles.** A caller import whose context carries no roles (`Roles == null`: an older producer, an
   old queued job) is judged as a caller **without roles**: every type with an enforced write policy is refused
-  (4973), never imported as a system import; one warning per protected type names the subject and the type.
+  (4973), never imported as a system import; one warning per protected type names the caller's client id and the type, never the subject.
   Types without a write policy are unchanged.
 - **Association edges.** An edge is a write of its origin, as in the funnel. The edges an import creates, and the
   to-one edges it replaces (`ReplaceToOneAssociationsAsync` deletes them), start at entities of the same bulk, which are
@@ -564,8 +564,10 @@ the rule runs in AuditOnly, never Off.
 
 **AuditOnly** publishes the audit event `DataPermissions.DefaultWriteViolation` through the aggregating audit sink (first
 occurrence at once, then one summary per window; counted in `octo.datapermissions.audit.violations`). Metadata:
-`SubjectId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`, `filter write`,
-`bulk import`, `rt import`) and `WriteChannel`; never a token. The audit event lands only in the tenant's event
+`SubjectId`, `ClientId`, `PrincipalKind`, `Roles`, `CkTypeId`, `Action` (the operation), `Path` (`write funnel`,
+`filter write`, `bulk import`, `rt import`) and `WriteChannel`; never a token. Its log form (`AuditEvent.LogMessage`,
+what the default `LoggingAuditEventSink` writes in hosts without the event repository) names the client id instead of
+the subject (AB#10636). The audit event lands only in the tenant's event
 repository and is lost where the tenant cannot store it (no `System.Notification/Event` type).
 
 ### Service log line (both modes)

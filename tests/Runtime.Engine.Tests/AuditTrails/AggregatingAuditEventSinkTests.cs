@@ -60,7 +60,7 @@ public class AggregatingAuditEventSinkTests
         for (var i = 0; i < n; i++)
         {
             await DataPermissionAudit.PublishReadViolationAsync(sink, tenant, "sa-1", "Acc/Doc-1",
-                DataPermissionAudit.Actions.Read);
+                DataPermissionAudit.Actions.Read, "studio-client");
         }
 
         Assert.Single(inner.Events);
@@ -68,7 +68,9 @@ public class AggregatingAuditEventSinkTests
         Assert.All(counter.Tags, t =>
         {
             Assert.Equal(tenant, t["tenant"]);
-            Assert.Equal("sa-1", t["subject"]);
+            // AB#10636: the counter names the client, never the subject.
+            Assert.Equal("studio-client", t["client_id"]);
+            Assert.False(t.ContainsKey("subject"));
             Assert.Equal("Acc/Doc-1", t["type"]);
             Assert.Equal("read", t["action"]);
         });

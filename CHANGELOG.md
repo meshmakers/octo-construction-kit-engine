@@ -7,6 +7,22 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Added
+
+- **AB#6550** (security) - seed guards for blueprint operations. New host interface `IBlueprintSeedGuard`
+  (`Runtime.Contracts/Blueprints`): `ApplyBlueprintAsync` asks every registered guard for the seed of the root and every
+  imported dependency blueprint, `ApplyUpdateAsync` for the target seed, before anything is written; a refusal fails the
+  operation with message 57, a failing guard or unreadable seed with message 56 (fail closed). New read-only
+  `IBlueprintService.ReadSeedEntitiesAsync` returns the stamped seed of a blueprint version. `BlueprintService` takes the
+  guards as an optional constructor argument; a host without a guard behaves as before. New
+  `BlueprintSeedElementIds` (`Runtime.Contracts/Blueprints`): the one definition a seed guard and a later seed
+  comparison use to recognise a CK type or attribute in a seed (versions ignored, attributes qualified or unqualified)
+  and to find an attribute set twice; `ReadStrings` reads a string-array seed value the same way for both. A guard
+  reports a finding that does not refuse the seed with `BlueprintSeedGuardContext.AddWarning`; the engine adds it to
+  the install result (`OperationResult`) and the update result (`Warnings`) as message 58. New
+  `BlueprintPlatformRoleNames`: the one list of platform role names a blueprint can never hand out (asset repository
+  seed guard and communication controller). Docs: `docs/blueprints.md` ("Seed guards").
+
 ### Fixed
 
 - **AB#8793** (AB#10389) — the association records of several origins have a count-only form.

@@ -1,3 +1,4 @@
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 
 namespace Meshmakers.Octo.Runtime.Contracts.Blueprints;
@@ -205,6 +206,22 @@ public interface IBlueprintService
         string tenantId,
         string blueprintName,
         bool cascade = false,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// AB#6550: reads the seed entities of a blueprint version from the catalog as an apply would import them into the
+    /// tenant (variables of the tenant resolved, blueprint stamp applied). Read-only: nothing is written and no
+    /// notification is sent. A service uses it to check that an entity carrying <c>rtBlueprintSource</c> really is what
+    /// the installed blueprint declared, before it acts on it.
+    /// </summary>
+    /// <param name="tenantId">Tenant whose variables resolve the seed.</param>
+    /// <param name="blueprintId">The blueprint version (normally the one installed on the tenant).</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The seed entities (empty for a blueprint without seed), or <c>null</c> when the blueprint or its seed
+    /// cannot be read.</returns>
+    Task<IReadOnlyList<RtEntityTcDto>?> ReadSeedEntitiesAsync(
+        string tenantId,
+        BlueprintId blueprintId,
         CancellationToken cancellationToken = default);
 }
 

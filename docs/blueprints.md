@@ -772,6 +772,41 @@ the first change when `CkUpgradeGuard = BlueprintCkUpgradeGuardMode.Enforce` (re
 proceeds and returns the forced blockers; `Off` (the default) never asks the guard on apply. See `docs/blueprint-engine.md` and the user documentation
 (`constructionKits/blueprints.md#ck-upgrade-guard`).
 
+### Seed guards
+
+A host service can judge the **seed entities** of a blueprint before anything is written, by registering one or more
+`IBlueprintSeedGuard` (`Runtime.Contracts/Blueprints`, same pattern as the CK upgrade guard). `ApplyBlueprintAsync` asks
+every guard for the seed of every blueprint it imports - the root and each transitive dependency that is not installed in
+that version (operation `Install`, or `ReApply` for a forced re-apply or another installed version) - before the first CK
+model is installed; `ApplyUpdateAsync` asks for the target seed (operation `Update`), also on a dry run. The guard gets
+the seed as the apply would import it (variables resolved, `rtBlueprintSource` stamped). A refusal fails the operation
+with message **57** (one per refusal: blueprint, CK type, entity key, reason code, text), a guard that throws or a seed that
+cannot be read with message **56**; in both cases nothing is written. A host without a guard is unchanged.
+A guard reports a finding that does not refuse the seed with `BlueprintSeedGuardContext.AddWarning`: the engine adds it
+as a warning with message **58** to the install result (`OperationResult`, the `Warnings` of the API answer) and to the
+`Warnings` of an update result; it never stops the operation.
+
+The asset repository registers `BlueprintPipelineRoleGrantSeedGuard`: a `System.Communication/PipelineRoleGrant` with
+scope `AllAdapters` needs a caller of the target tenant with `UserManagement`; a grant may name only roles the same
+seed declares and never a platform role; an adapter reference that matches no adapter of the tenant is a warning.
+
+`BlueprintPlatformRoleNames` (`Runtime.Contracts/Blueprints`) is the one list of platform role names (the identity
+bootstrap seed plus `TenantAdmin`) that the asset repository's seed guard and the communication controller refuse in a
+blueprint grant; `Contains` ignores case and surrounding white space. `BlueprintSeedElementIds.ReadStrings` reads a
+string-array seed value (list, JSON array or single text; trimmed, blank entries dropped) for both sides.
+
+`IBlueprintService.ReadSeedEntitiesAsync(tenantId, blueprintId)` returns the seed of a blueprint version in the same shape,
+read-only (`null` when the blueprint or its seed file cannot be read or parsed - never `[]`, which means "the seed
+declares nothing"). The communication controller uses it to check that a role grant entity in the tenant is exactly what
+the installed blueprint declares.
+
+`BlueprintSeedElementIds` (`Runtime.Contracts/Blueprints`) is the one definition both sides use to read a seed entity:
+`IsType` / `IsElement` compare a CK id without versions (`Model/Element`, `Model-1.2.3/Element-1`, and for attributes
+the bare element name), `FindAttributes` returns every attribute of an entity that names a given element, and
+`FindDuplicateAttributes` names the elements an entity sets more than once. A guard and a later comparison that use it
+accept exactly the same ids, so a value the guard overlooks cannot be one the comparison acts on; an entity with a
+duplicate attribute is refused by both (which value the import keeps is not defined).
+
 Updates do not create a tenant backup — take an external snapshot (e.g. the platform's tenant dump/backup jobs) beforehand if you need a safety net.
 
 ### Archive columns a seed adds

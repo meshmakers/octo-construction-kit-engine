@@ -129,7 +129,8 @@ temp file *in the target directory* (`.ck-<name>-<ver>.json.<guid>.tmp`, never m
 enumeration) and renames it into place (`File.Move(..., overwrite: true)`; `File.Replace` on netstandard2.0),
 deleting the temp file in all cases. The former `File.Copy(temp, target, overwrite)` rewrote the target in place, so
 a parallel sibling compile could read a half-written model — and a concurrent reader even made the publish fail
-("being used by another process"). Pinned by `PublishAsync_ForcedRepublish_ReaderNeverSeesAPartialFile_*`.
+("being used by another process"). Pinned by
+`PublishAsync_ForcedRepublishWhileGetAsyncReads_ReaderNeverSeesAPartialFile_*`.
 
 **Readers never hold a file a publish renames over.** On Windows the rename (`MoveFileEx`) is refused while any handle
 on the target is open — also one opened with `FileShare.Delete`. So `LocalFileSystemCatalog` reads the model file

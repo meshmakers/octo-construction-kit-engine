@@ -241,32 +241,54 @@ public class LocalFileSystemCatalogTests : IDisposable
         await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
         using var cts = new CancellationTokenSource();
         var partialReads = 0;
+        var reads = 0;
+        // Reads the way the catalog's own readers do: copy the file into memory, close it, then parse the copy.
         var reader = Task.Run(async () =>
         {
             while (!cts.IsCancellationRequested)
             {
                 try
                 {
-                    var text = await File.ReadAllTextAsync(target, CancellationToken.None);
-                    if (text.Length != payload.Length)
+                    string text;
+                    using (var content = await CatalogFileIo.ReadSharedAsync(target))
+                    using (var streamReader = new StreamReader(content))
+                    {
+                        text = await streamReader.ReadToEndAsync(CancellationToken.None);
+                    }
+
+                    Interlocked.Increment(ref reads);
+                    if (text.Length != payload.Length || !text.StartsWith("{\"start\":true", StringComparison.Ordinal) ||
+                        !text.EndsWith("\"end\":true}", StringComparison.Ordinal))
                     {
                         Interlocked.Increment(ref partialReads);
                     }
                 }
                 catch (IOException)
                 {
-                    // a locked file on Windows is not a partial read
+                    // the instant of the rename itself may refuse an open on Windows; that is not a partial read
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // same as above
                 }
             }
         }, CancellationToken.None);
 
-        for (var i = 0; i < 15; i++)
+        try
         {
-            await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
+            for (var i = 0; i < 15; i++)
+            {
+                await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
+            }
+        }
+        finally
+        {
+            // A failed publish must not leave the reader running into Dispose, which deletes the directory.
+            await cts.CancelAsync();
+            await reader;
         }
 
-        await cts.CancelAsync();
-        await reader;
+        Assert.True(reads > 0, "the reader never read the model file");
 
         Assert.Equal(0, partialReads);
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(target)!, "*.tmp"));

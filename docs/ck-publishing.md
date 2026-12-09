@@ -131,6 +131,15 @@ deleting the temp file in all cases. The former `File.Copy(temp, target, overwri
 a parallel sibling compile could read a half-written model — and a concurrent reader even made the publish fail
 ("being used by another process"). Pinned by `PublishAsync_ForcedRepublish_ReaderNeverSeesAPartialFile_*`.
 
+**Readers never hold a file a publish renames over.** On Windows the rename (`MoveFileEx`) is refused while any handle
+on the target is open — also one opened with `FileShare.Delete`. So `LocalFileSystemCatalog` reads the model file
+(`GetAsync`) and every index file into memory and closes it before it parses (`CatalogFileIo.ReadSharedAsync`,
+`CatalogFileIo.ReadAllTextShared`), like the catalog-cache readers. A file another process holds (another engine, a
+virus scanner) still blocks the rename for as long as it is open: the publish retries the move and the index updates
+with a growing delay (25 ms up to 1 s) for 30 s (`CatalogFileIo.RetryTransientAsync`, the same policy as
+`CatalogFileIo.WriteJsonExclusiveAsync`) and then fails with an `IOException` naming the file and the attempts. On Unix
+a rename never waits for open handles. Pinned by `LocalFileSystemCatalogSharedReadTests`.
+
 **Index files are atomic and serialized (review N3).** The three `catalog.json` index files (root, model library,
 major versions) are read-modify-write. `PublishAsync` now updates them under a cross-process lock
 (`ck-models/v2/.catalog-index.lock`, exclusive open = `flock` on Unix, `CatalogFileIo.AcquireLockAsync`) and every

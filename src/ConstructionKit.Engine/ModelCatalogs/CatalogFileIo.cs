@@ -114,34 +114,50 @@ internal static class CatalogFileIo
 
         using (writerLock)
         {
-            var deadline = DateTime.UtcNow + budget;
-            var delay = FirstRetryDelay;
-            var attempts = 0;
-            while (true)
-            {
-                attempts++;
-                try
-                {
-                    await WriteJsonAtomicallyAsync(fullPath, value, options, moveIntoPlace).ConfigureAwait(false);
-                    return;
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-                {
-                    if (DateTime.UtcNow + delay > deadline)
-                    {
-                        throw WriteFailed(fullPath,
-                            $"{attempts} attempt(s) within {budget.TotalSeconds:0.#} s", e);
-                    }
+            await RetryTransientAsync(
+                    () => WriteJsonAtomicallyAsync(fullPath, value, options, moveIntoPlace), budget,
+                    (attempts, e) => WriteFailed(fullPath,
+                        $"{attempts} attempt(s) within {budget.TotalSeconds:0.#} s", e))
+                .ConfigureAwait(false);
+        }
+    }
 
-                    await Task.Delay(delay).ConfigureAwait(false);
-                    delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
+    /// <summary>
+    ///     Runs <paramref name="action" /> and retries it while it fails transiently (<see cref="IOException" /> or
+    ///     <see cref="UnauthorizedAccessException" />: on Windows a rename over a file is refused while another handle
+    ///     is open on it - a reader of this or another process, a virus scanner). The delay grows from 25 ms to 1 s;
+    ///     after <paramref name="budget" /> the exception <paramref name="giveUp" /> builds from the number of attempts
+    ///     and the last error is thrown. Any other exception ends the retries at once.
+    /// </summary>
+    internal static async Task RetryTransientAsync(Func<Task> action, TimeSpan budget,
+        Func<int, Exception, Exception> giveUp)
+    {
+        var deadline = DateTime.UtcNow + budget;
+        var delay = FirstRetryDelay;
+        var attempts = 0;
+        while (true)
+        {
+            attempts++;
+            try
+            {
+                await action().ConfigureAwait(false);
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (DateTime.UtcNow + delay > deadline)
+                {
+                    throw giveUp(attempts, e);
                 }
+
+                await Task.Delay(delay).ConfigureAwait(false);
+                delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
             }
         }
     }
 
     /// <summary>
-    ///     AB#9305: reads a cache file that parallel writers replace into memory and closes it at once. On Windows a
+    ///     Reads a catalog file that writers replace by a rename into memory and closes it at once. On Windows a
     ///     rename over a file fails while a handle on it is open (also one with <see cref="FileShare.Delete" />), so a
     ///     reader holds the handle only for the copy, not while it parses. <see cref="FileShare.Delete" /> is asked for
     ///     anyway, so that a file system with POSIX rename semantics can replace the file even during the copy.
@@ -151,8 +167,7 @@ internal static class CatalogFileIo
         var content = new MemoryStream();
         try
         {
-            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                       FileShare.ReadWrite | FileShare.Delete, bufferSize: 81920, useAsync: true))
+            using (var stream = OpenShared(path, useAsync: true))
             {
                 await stream.CopyToAsync(content).ConfigureAwait(false);
             }
@@ -166,6 +181,21 @@ internal static class CatalogFileIo
             throw;
         }
     }
+
+    /// <summary>
+    ///     The synchronous twin of <see cref="ReadSharedAsync" /> for text files: reads the whole file with the same
+    ///     sharing and closes it before the caller parses the text.
+    /// </summary>
+    public static string ReadAllTextShared(string path)
+    {
+        using var stream = OpenShared(path, useAsync: false);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
+    }
+
+    private static FileStream OpenShared(string path, bool useAsync) =>
+        new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, bufferSize: 81920,
+            useAsync: useAsync);
 
     /// <summary>The lock file that serializes the writers of <paramref name="cachePath" />.</summary>
     internal static string WriterLockPath(string cachePath) =>

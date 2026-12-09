@@ -466,6 +466,43 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
+    public async Task SystemUpsert_TextElementsForARecordArrayRecordMember_AreRefused_AndWriteNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var itemWithTextDetails = new RtRecordTcDto { CkRecordId = Item.CkRecordId.ToRtCkId() };
+        itemWithTextDetails.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Key"), Value = "k" });
+        itemWithTextDetails.Attributes.Add(new RtAttributeTcDto
+            { Id = AttrId("Details"), Value = new List<object> { "first", "second" } });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Single", itemWithTextDetails)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Details'", refusal.Message);
+        Assert.Contains("RecordArray", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_TextElementsForARecordArrayEntityAttribute_AreRefused_AndWriteNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"),
+            ("Entries", new List<object> { "first", "second" })));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Entries'", refusal.Message);
+        Assert.Contains("RecordArray", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
     public async Task JsonFileThroughTheRealStream_ListForAStringEntityAttribute_IsRefused_AndWritesNothing()
     {
         var h = new Harness(asyncRepository: true);

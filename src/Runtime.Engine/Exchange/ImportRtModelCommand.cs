@@ -1110,8 +1110,17 @@ internal class ImportRtModelCommand(
                 var rtRecords = new List<RtRecord>();
                 if (modelAttribute.Value is IEnumerable rtRecordDtoList)
                 {
-                    foreach (RtRecordTcDto record in rtRecordDtoList)
+                    foreach (var element in rtRecordDtoList)
                     {
+                        if (element is not RtRecordTcDto record)
+                        {
+                            logger.LogError(
+                                "'{ModelAttributeId}' is a RecordArray attribute of '{CkId}' but an element is not a record",
+                                modelAttribute.Id, ckId);
+                            throw ExchangeException.NonRecordElementForRecordArrayAttribute(
+                                typeAttributeGraph.AttributeName, elementType, ckId);
+                        }
+
                         var ckRecordGraph = cacheService.GetRtCkRecord(runtimeRepository.TenantId, record.CkRecordId);
 
                         var rtRecord = new RtRecord { CkRecordId = ckRecordGraph.CkRecordId.ToRtCkId() };

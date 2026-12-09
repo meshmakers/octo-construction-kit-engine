@@ -242,8 +242,10 @@ stream handed every pending entity out again with each further entity of a file 
   `System/NumberRangeRelease.ReleasedValues` could not be seeded. The import refuses a list or a record for a `String`
   attribute (entity or record member, `ExchangeException`, nothing written; a `JsonElement` array or object counts as
   one), and a list or a record as an element of a `StringArray` attribute; before, `Convert.ToString` stored the .NET
-  type name or the JSON text. Tests: `RtRecordConverterArrayMemberTests`, `ImportRtModelCommandRecordMemberAccessTests`
-  (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`, `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`).
+  type name or the JSON text. An element of a `RecordArray` attribute or record member that is not a record is
+  refused the same way (before: `InvalidCastException`). Tests: `RtRecordConverterArrayMemberTests`,
+  `ImportRtModelCommandRecordMemberAccessTests` (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`,
+  `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`, `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`).
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

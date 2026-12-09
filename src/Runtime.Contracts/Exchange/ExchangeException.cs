@@ -240,6 +240,15 @@ public class ExchangeException : PersistenceException
             "is a list or a record. Nothing was written; give every element a single text value.");
     }
 
+    internal static Exception NonRecordElementForRecordArrayAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId)
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a RecordArray, but an element " +
+            "is not a record. Nothing was written; give every element as a record.");
+    }
+
     internal static Exception MandatoryAttributesMissing(int entityCount, string violationSummary)
     {
         return new ExchangeException(

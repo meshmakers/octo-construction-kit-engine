@@ -53,7 +53,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   attribute a list or a record. A System.Text.Json array or object (`JsonElement`, as blueprint migration steps pass
   values) counts as a list or a record too; before, it was stored as JSON text. The import also refuses a `StringArray`
   attribute with a list or a record as an element ("is a StringArray, but an element is a list or a record"); before,
-  that element was stored as its .NET type name or JSON text.
+  that element was stored as its .NET type name or JSON text. A `RecordArray` attribute or record member with an
+  element that is not a record (`value: [a, b]`) is refused too ("is a RecordArray, but an element is not a record",
+  nothing written); before, it failed with an `InvalidCastException`.
 
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`

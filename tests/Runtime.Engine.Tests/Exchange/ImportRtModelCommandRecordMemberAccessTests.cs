@@ -503,6 +503,94 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
+    public async Task SystemUpsert_JsonElementArrayOfRecordsForARecordArray_AsAMigrationAddStepDeliversIt_StoresTheRecords()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var entriesAsMigrationJson = ToMigrationJsonElement(new List<object>
+        {
+            EntryJson(Entry, "a", "A1"), EntryJson(Entry, "b", "B1")
+        });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Entries", entriesAsMigrationJson)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var storedEntries = ((IEnumerable<RtRecord>)Assert.Single(h.Written).Attributes["Entries"]!).ToList();
+        Assert.Equal(2, storedEntries.Count);
+        Assert.Equal("A1", storedEntries[0].Attributes["Label"]);
+        Assert.Equal("B1", storedEntries[1].Attributes["Label"]);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_JsonElementArrayWithATextElementForARecordArray_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var entriesAsMigrationJson = ToMigrationJsonElement(new List<object> { EntryJson(Entry, "a", "A1"), "second" });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Entries", entriesAsMigrationJson)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'Entries'", refusal.Message);
+        Assert.Contains("RecordArray", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_JsonElementObjectForARecordAttribute_AsAMigrationAddStepDeliversIt_StoresTheRecord()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var entryAsMigrationJson = ToMigrationJsonElement(EntryJson(Entry, "a", "A1"));
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", entryAsMigrationJson)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var storedEntry = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["OneEntry"]);
+        Assert.Equal("A1", storedEntry.Attributes["Label"]);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_JsonElementObjectWithoutRecordIdForARecordAttribute_IsRefused_AndWritesNothing()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var objectWithoutRecordId = ToMigrationJsonElement(new { label = "A1" });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", objectWithoutRecordId)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'OneEntry'", refusal.Message);
+        Assert.Contains("is a Record", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    private static object EntryJson(CkRecordGraph record, string key, string label)
+    {
+        return new
+        {
+            ckRecordId = record.CkRecordId.ToRtCkId().SemanticVersionedFullName,
+            attributes = new[]
+            {
+                new { id = AttrId("Key").SemanticVersionedFullName, value = key },
+                new { id = AttrId("Label").SemanticVersionedFullName, value = label }
+            }
+        };
+    }
+
+    private static System.Text.Json.JsonElement ToMigrationJsonElement(object value)
+    {
+        var camelCaseOptions = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        return System.Text.Json.JsonSerializer.SerializeToElement(value, camelCaseOptions);
+    }
+
+    [Fact]
     public async Task JsonFileThroughTheRealStream_ListForAStringEntityAttribute_IsRefused_AndWritesNothing()
     {
         var h = new Harness(asyncRepository: true);

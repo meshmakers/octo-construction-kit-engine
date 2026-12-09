@@ -233,8 +233,9 @@ stream handed every pending entity out again with each further entity of a file 
   unseen while the write ran in the `async void` handler. `RtJsonRecordValueNormalizer` (called by the stream for every
   entity) turns a JSON object with `ckRecordId` (and an array of only such objects) into `RtRecordTcDto`, nested records
   included; every other value is left as the reader produced it. So the record checks of the first pass (139) and the
-  carry-over/refusal of the caller upsert (141) now see JSON records too. Not changed: `RtJsonSerializer.SerializeAsync`
-  (System.Text.Json) cannot write an `RtRecordTcDto` (the converter on `CkRecordId` does not fit the type) - a separate gap.
+  carry-over/refusal of the caller upsert (141) now see JSON records too. Since AB#10652 `RtRecordTcDto.CkRecordId`
+  carries `RtCkIdRecordIdConverter`, so System.Text.Json can write and read
+  an `RtRecordTcDto`; before, the type-id converter made every such call throw.
 - **List and record members of a record in YAML** (seeds): `RtRecordConverter` reads a record member that is a list as
   `List<object>` (strings, or `RtRecordTcDto` for a RecordArray member) and a member that is a mapping as a nested
   `RtRecordTcDto`, at any depth - the shapes the top level of an entity already had. A scalar member stays its string.
@@ -243,9 +244,17 @@ stream handed every pending entity out again with each further entity of a file 
   attribute (entity or record member, `ExchangeException`, nothing written; a `JsonElement` array or object counts as
   one), and a list or a record as an element of a `StringArray` attribute; before, `Convert.ToString` stored the .NET
   type name or the JSON text. An element of a `RecordArray` attribute or record member that is not a record is
-  refused the same way (before: `InvalidCastException`). Tests: `RtRecordConverterArrayMemberTests`,
-  `ImportRtModelCommandRecordMemberAccessTests` (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`,
-  `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`, `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`).
+  refused the same way (before: `InvalidCastException`).
+- **Records from a migration Add step**: `BlueprintMigrationExecutor` reads `step.Data` with System.Text.Json, so a
+  record value reaches the import as a `JsonElement`. The import stores a `Record` attribute given as a JSON object with
+  `ckRecordId` and a `RecordArray` given as a JSON array of such objects (read into `RtRecordTcDto`, nested members
+  included); a YAML seed and the JSON import already deliver `RtRecordTcDto`. Refused (`ExchangeException`, nothing
+  written): a JSON object without a readable `ckRecordId` for a `Record`, and an array element that is not such an object
+  for a `RecordArray`. Before, both shapes were dropped without an error. Update steps are unchanged: they pass an object
+  or array as raw JSON text. Tests: `RtRecordConverterArrayMemberTests`, `RtSerializationRoundTripTests`
+  (`RtRecordTcDto_KeepsItsCkRecordId_ThroughSystemTextJson`), `ImportRtModelCommandRecordMemberAccessTests`
+  (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`, `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`,
+  `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`, `SystemUpsert_JsonElement*`).
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

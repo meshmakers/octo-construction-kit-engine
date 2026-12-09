@@ -1054,6 +1054,43 @@ internal class ImportRtModelCommand(
         };
     }
 
+    private static readonly JsonSerializerOptions MigrationRecordJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private IEnumerable? RecordArrayElements(object? value, RtCkId<CkAttributeId> attributeId)
+    {
+        return value switch
+        {
+            JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => null,
+            JsonElement { ValueKind: JsonValueKind.Array } jsonArray => jsonArray.EnumerateArray()
+                .Select(jsonElement => RecordFromJsonElement(jsonElement, attributeId)).ToList(),
+            JsonElement jsonElement => new[] { jsonElement },
+            IEnumerable elements => elements,
+            _ => null
+        };
+    }
+
+    private object RecordFromJsonElement(JsonElement jsonElement, RtCkId<CkAttributeId> attributeId)
+    {
+        if (jsonElement.ValueKind != JsonValueKind.Object)
+        {
+            return jsonElement;
+        }
+
+        try
+        {
+            return jsonElement.Deserialize<RtRecordTcDto>(MigrationRecordJsonOptions) ?? (object)jsonElement;
+        }
+        catch (JsonException jsonException)
+        {
+            logger.LogError(jsonException, "A JSON value of attribute '{AttributeId}' is not a readable record",
+                attributeId);
+            return jsonElement;
+        }
+    }
+
     private void AssignAttributes<TKey>(IRuntimeRepository runtimeRepository,
         RtTypeWithAttributesTcDto rtTypeWithAttributesDto,
         CkTypeWithAttributesGraph ckTypeWithAttributesGraph, RtTypeWithAttributes rtTypeWithAttributes,
@@ -1091,7 +1128,18 @@ internal class ImportRtModelCommand(
 
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.Record)
             {
-                if (modelAttribute.Value is RtRecordTcDto rtRecordDto)
+                var recordValue = modelAttribute.Value is JsonElement { ValueKind: JsonValueKind.Object } recordJson
+                    ? RecordFromJsonElement(recordJson, modelAttribute.Id)
+                    : modelAttribute.Value;
+                if (recordValue is JsonElement)
+                {
+                    logger.LogError("'{ModelAttributeId}' is a Record attribute of '{CkId}' but the value is not a record",
+                        modelAttribute.Id, ckId);
+                    throw ExchangeException.NonRecordValueForRecordAttribute(typeAttributeGraph.AttributeName,
+                        elementType, ckId);
+                }
+
+                if (recordValue is RtRecordTcDto rtRecordDto)
                 {
                     var ckRecordGraph = cacheService.GetRtCkRecord(runtimeRepository.TenantId, rtRecordDto.CkRecordId);
 
@@ -1108,7 +1156,7 @@ internal class ImportRtModelCommand(
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.RecordArray)
             {
                 var rtRecords = new List<RtRecord>();
-                if (modelAttribute.Value is IEnumerable rtRecordDtoList)
+                if (RecordArrayElements(modelAttribute.Value, modelAttribute.Id) is { } rtRecordDtoList)
                 {
                     foreach (var element in rtRecordDtoList)
                     {

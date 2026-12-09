@@ -56,6 +56,15 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   that element was stored as its .NET type name or JSON text. A `RecordArray` attribute or record member with an
   element that is not a record (`value: [a, b]`) is refused too ("is a RecordArray, but an element is not a record",
   nothing written); before, it failed with an `InvalidCastException`.
+  A blueprint migration Add step (System.Text.Json, every value a `JsonElement`) now stores a `Record` attribute given
+  as a JSON object with `ckRecordId` and a `RecordArray` given as a JSON array of such objects, nested members included;
+  before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a
+  readable `ckRecordId` for a `Record` ("is a Record, but the value is not a readable record") and an array element
+  that is not such an object for a `RecordArray` are refused, nothing written.
+  **Meshmakers.Octo.Runtime.Contracts:** `RtRecordTcDto.CkRecordId` carried the System.Text.Json converter for type ids
+  (`RtCkIdTypeIdConverter`), so every System.Text.Json serialization or deserialization of an `RtRecordTcDto` threw
+  `InvalidOperationException`. It now carries `RtCkIdRecordIdConverter`; consumers get the fix with the next package
+  version. The public API is unchanged.
 
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`

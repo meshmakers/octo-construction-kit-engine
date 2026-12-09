@@ -1083,9 +1083,9 @@ internal class ImportRtModelCommand(
         {
             return jsonElement.Deserialize<RtRecordTcDto>(MigrationRecordJsonOptions) ?? (object)jsonElement;
         }
-        catch (JsonException jsonException)
+        catch (Exception readException) when (readException is JsonException or ModelParseException)
         {
-            logger.LogError(jsonException, "A JSON value of attribute '{AttributeId}' is not a readable record",
+            logger.LogError(readException, "A JSON value of attribute '{AttributeId}' is not a readable record",
                 attributeId);
             return jsonElement;
         }

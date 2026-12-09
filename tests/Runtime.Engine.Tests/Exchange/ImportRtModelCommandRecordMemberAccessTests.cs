@@ -571,6 +571,61 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
         Assert.Empty(h.Written);
     }
 
+    [Theory]
+    [InlineData("{\"ckRecordId\":5,\"attributes\":[]}")]
+    [InlineData("{\"ckRecordId\":\"\",\"attributes\":[]}")]
+    public async Task SystemUpsert_JsonElementObjectWithAnUnreadableRecordIdForARecordAttribute_IsRefused_AndWritesNothing(
+        string recordJson)
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var objectWithUnreadableRecordId = System.Text.Json.JsonDocument.Parse(recordJson).RootElement.Clone();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", objectWithUnreadableRecordId)));
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
+            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
+            blankingPolicy: RtImportBlankingPolicy.Allow));
+
+        Assert.Contains("'OneEntry'", refusal.Message);
+        Assert.Contains("is a Record", refusal.Message);
+        Assert.Empty(h.Written);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_JsonElementRecordWithANestedRecordArrayMember_StoresTheNestedRecords()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var itemWithNestedDetails = new
+        {
+            ckRecordId = Item.CkRecordId.ToRtCkId().SemanticVersionedFullName,
+            attributes = new object[]
+            {
+                new { id = AttrId("Key").SemanticVersionedFullName, value = (object)"k" },
+                new
+                {
+                    id = AttrId("Details").SemanticVersionedFullName,
+                    value = (object)new[]
+                    {
+                        new
+                        {
+                            ckRecordId = Detail.CkRecordId.ToRtCkId().SemanticVersionedFullName,
+                            attributes = new[] { new { id = AttrId("Note").SemanticVersionedFullName, value = "n1" } }
+                        }
+                    }
+                }
+            }
+        };
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Single", ToMigrationJsonElement(itemWithNestedDetails))));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var storedItem = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["Single"]);
+        var storedDetails = ((IEnumerable<RtRecord>)storedItem.Attributes["Details"]!).ToList();
+        Assert.Equal("n1", Assert.Single(storedDetails).Attributes["Note"]);
+    }
+
     private static object EntryJson(CkRecordGraph record, string key, string label)
     {
         return new

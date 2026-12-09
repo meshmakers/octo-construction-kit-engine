@@ -249,7 +249,7 @@ stream handed every pending entity out again with each further entity of a file 
   record value reaches the import as a `JsonElement`. The import stores a `Record` attribute given as a JSON object with
   `ckRecordId` and a `RecordArray` given as a JSON array of such objects (read into `RtRecordTcDto`, nested members
   included); a YAML seed and the JSON import already deliver `RtRecordTcDto`. Refused (`ExchangeException`, nothing
-  written): a JSON object without a readable `ckRecordId` for a `Record`, and an array element that is not such an object
+  written): a JSON object without a readable `ckRecordId` (missing, empty or not a string) for a `Record`, and an array element that is not such an object
   for a `RecordArray`. Before, both shapes were dropped without an error. Update steps are unchanged: they pass an object
   or array as raw JSON text. Tests: `RtRecordConverterArrayMemberTests`, `RtSerializationRoundTripTests`
   (`RtRecordTcDto_KeepsItsCkRecordId_ThroughSystemTextJson`), `ImportRtModelCommandRecordMemberAccessTests`

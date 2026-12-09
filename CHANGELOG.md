@@ -59,7 +59,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   A blueprint migration Add step (System.Text.Json, every value a `JsonElement`) now stores a `Record` attribute given
   as a JSON object with `ckRecordId` and a `RecordArray` given as a JSON array of such objects, nested members included;
   before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a
-  readable `ckRecordId` for a `Record` ("is a Record, but the value is not a readable record") and an array element
+  readable `ckRecordId` (missing, empty or not a string) for a `Record` ("is a Record, but the value is not a readable
+  record") and an array element
   that is not such an object for a `RecordArray` are refused, nothing written.
   **Meshmakers.Octo.Runtime.Contracts:** `RtRecordTcDto.CkRecordId` carried the System.Text.Json converter for type ids
   (`RtCkIdTypeIdConverter`), so every System.Text.Json serialization or deserialization of an `RtRecordTcDto` threw

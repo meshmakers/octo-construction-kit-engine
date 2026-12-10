@@ -253,14 +253,18 @@ stream handed every pending entity out again with each further entity of a file 
   `ckRecordId` and a `RecordArray` given as a JSON array of such objects (read into `RtRecordTcDto`, nested members
   included); a YAML seed and the JSON import already deliver `RtRecordTcDto`. Refused (`ExchangeException`, nothing
   written): a JSON object without a readable `ckRecordId` (missing, empty or not a string) for a `Record`, and an array element that is not such an object
-  for a `RecordArray`. Before, both shapes were dropped without an error. Update steps are unchanged: they pass an object
-  or array as raw JSON text. Tests: `RtRecordConverterArrayMemberTests`, `RtSerializationRoundTripTests`
+  for a `RecordArray`. Before, both shapes were dropped without an error. An **Update step** follows the import's rule
+  for `String` attributes (`StructuredAttributeValueRule`, shared with the import): a JSON object or array for a `String`
+  attribute fails the whole step before the first entity is replaced (`ExchangeException`, "Migration update rejected:
+  attribute '<name>' of type '<type>' is a String, but the value is a list or a record"); before, it was stored as raw
+  JSON text. Other attribute types of an Update step are unchanged. Tests: `RtRecordConverterArrayMemberTests`, `RtSerializationRoundTripTests`
   (`RtRecordTcDto_KeepsItsCkRecordId_ThroughSystemTextJson`), `ImportRtModelCommandRecordMemberAccessTests`
   (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`, `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`,
   `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`, `SystemUpsert_JsonElement*`,
   `SystemUpsert_*ForARecordAttribute_IsRefused_AndWritesNothing`,
   `SystemUpsert_NonListValueForARecordArray_OverStoredRecords_IsRefused_AndKeepsTheStoredRecords`,
-  `SystemUpsert_RecordWithoutRecordId*_IsRefused_AndWritesNothing`).
+  `SystemUpsert_RecordWithoutRecordId*_IsRefused_AndWritesNothing`), `BlueprintAttributeAccessRefusalTests`
+  (`MigrationUpdate_ListOrRecordForAStringAttribute_FailsTheStep_BeforeAnyEntityIsReplaced`).
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

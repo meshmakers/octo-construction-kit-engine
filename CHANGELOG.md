@@ -65,7 +65,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a
   readable `ckRecordId` (missing, empty or not a string) for a `Record` ("is a Record, but the value is not a readable
   record") and an array element
-  that is not such an object for a `RecordArray` are refused, nothing written.
+  that is not such an object for a `RecordArray` are refused, nothing written. A migration **Update** step follows the
+  same rule for `String` attributes: a JSON object or array for a `String` attribute fails the step before any entity
+  is replaced ("Migration update rejected: … is a String, but the value is a list or a record"); before, it was stored
+  as raw JSON text.
   **Meshmakers.Octo.Runtime.Contracts:** `RtRecordTcDto.CkRecordId` carried the System.Text.Json converter for type ids
   (`RtCkIdTypeIdConverter`), so every System.Text.Json serialization or deserialization of an `RtRecordTcDto` threw
   `InvalidOperationException`. It now carries `RtCkIdRecordIdConverter`; consumers get the fix with the next package

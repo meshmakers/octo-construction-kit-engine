@@ -223,11 +223,11 @@ public class ExchangeException : PersistenceException
     }
 
     internal static Exception StructuredValueForStringAttribute<TKey>(string attributeName, string elementType,
-        CkId<TKey> ckId)
+        CkId<TKey> ckId, string rejectedOperation = "Import")
         where TKey : IComparable<TKey>, ICkElementId
     {
         return new ExchangeException(
-            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a String, but the value is a list " +
+            $"{rejectedOperation} rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a String, but the value is a list " +
             "or a record. Nothing was written; give the attribute a single text value.");
     }
 

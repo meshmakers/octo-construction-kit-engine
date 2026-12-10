@@ -383,6 +383,7 @@ internal class BlueprintMigrationExecutor : IBlueprintMigrationExecutor
 
         var ckTypeGraph = ResolveCkTypeGraph(tenantId, step.Target);
         EnsureWritableOutsideMethod(ckTypeGraph, step.Target, attributeUpdates.Keys);
+        EnsureNoStructuredValueForStringAttribute(ckTypeGraph, step.Data.Value);
 
         var session = await repository.GetSessionAsync().ConfigureAwait(false);
         var affected = 0;
@@ -944,6 +945,28 @@ internal class BlueprintMigrationExecutor : IBlueprintMigrationExecutor
         {
             throw new InvalidOperationException(string.Join("; ",
                 refusals.Select(BlueprintGenericCreateGuard.ToErrorString)));
+        }
+    }
+
+    /// <summary>
+    /// The import's rule for the Update step: a String attribute given a JSON list or object is refused for the whole
+    /// step before the first entity is replaced, instead of being stored as raw JSON text.
+    /// </summary>
+    private static void EnsureNoStructuredValueForStringAttribute(CkTypeGraph ckTypeGraph, JsonElement data)
+    {
+        if (data.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        foreach (var property in data.EnumerateObject())
+        {
+            if (ckTypeGraph.AllAttributesByName.TryGetValue(property.Name, out var attributeGraph)
+                && StructuredAttributeValueRule.IsStructuredValueForStringAttribute(attributeGraph, property.Value))
+            {
+                throw ExchangeException.StructuredValueForStringAttribute(attributeGraph.AttributeName, "type",
+                    ckTypeGraph.CkTypeId, "Migration update");
+            }
         }
     }
 

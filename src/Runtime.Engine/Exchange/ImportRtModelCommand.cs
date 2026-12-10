@@ -1017,11 +1017,6 @@ internal class ImportRtModelCommand(
         }
     }
 
-    private static bool IsStructuredValueForStringAttribute(CkTypeAttributeGraph typeAttributeGraph, object? value)
-    {
-        return typeAttributeGraph.ValueType == AttributeValueTypesDto.String && IsStructuredValue(value);
-    }
-
     private static bool HasStructuredElementForStringArrayAttribute(CkTypeAttributeGraph typeAttributeGraph,
         object? value)
     {
@@ -1032,7 +1027,8 @@ internal class ImportRtModelCommand(
 
         if (value is JsonElement { ValueKind: JsonValueKind.Array } jsonArray)
         {
-            return jsonArray.EnumerateArray().Any(jsonElement => IsStructuredValue(jsonElement));
+            return jsonArray.EnumerateArray()
+                .Any(jsonElement => StructuredAttributeValueRule.IsStructuredValue(jsonElement));
         }
 
         if (value is string or JValue || value is not IEnumerable elements)
@@ -1040,18 +1036,7 @@ internal class ImportRtModelCommand(
             return false;
         }
 
-        return elements.Cast<object?>().Any(IsStructuredValue);
-    }
-
-    private static bool IsStructuredValue(object? value)
-    {
-        return value switch
-        {
-            null or string or JValue => false,
-            JsonElement jsonElement => jsonElement.ValueKind is JsonValueKind.Array or JsonValueKind.Object,
-            RtRecordTcDto or IEnumerable => true,
-            _ => false
-        };
+        return elements.Cast<object?>().Any(StructuredAttributeValueRule.IsStructuredValue);
     }
 
     private static readonly JsonSerializerOptions MigrationRecordJsonOptions = new()
@@ -1129,7 +1114,7 @@ internal class ImportRtModelCommand(
                 throw ExchangeException.AttributeNotFound(modelAttribute.Id, elementType, ckId);
             }
 
-            if (IsStructuredValueForStringAttribute(typeAttributeGraph, modelAttribute.Value))
+            if (StructuredAttributeValueRule.IsStructuredValueForStringAttribute(typeAttributeGraph, modelAttribute.Value))
             {
                 logger.LogError("'{ModelAttributeId}' is a String attribute of '{CkId}' but holds a list or record",
                     modelAttribute.Id, ckId);

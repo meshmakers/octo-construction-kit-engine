@@ -12,8 +12,6 @@ namespace Meshmakers.Octo.Runtime.Engine.Serialization;
 /// </summary>
 internal class RtRecordConverter : IYamlTypeConverter
 {
-    private static readonly HashSet<string> NullLiterals = new(StringComparer.Ordinal) { "", "~", "null", "Null", "NULL" };
-
     public bool Accepts(Type type)
     {
         if (typeof(Dictionary<object, object>) == type)
@@ -84,15 +82,15 @@ internal class RtRecordConverter : IYamlTypeConverter
     {
         if (parser.TryConsume<Scalar>(out var scalarValue))
         {
-            return IsNullScalar(scalarValue) ? null : scalarValue.Value;
+            return IsEmptyPlainScalar(scalarValue) ? null : scalarValue.Value;
         }
 
         return rootDeserializer(typeof(object));
     }
 
-    private static bool IsNullScalar(Scalar scalar)
+    private static bool IsEmptyPlainScalar(Scalar scalar)
     {
-        return scalar.Style == ScalarStyle.Plain && NullLiterals.Contains(scalar.Value);
+        return scalar.Style == ScalarStyle.Plain && scalar.Value.Length == 0;
     }
 
     public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer rootSerializer)

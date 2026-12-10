@@ -131,21 +131,56 @@ public class RtRecordConverterArrayMemberTests
         Assert.Equal("12345", releaseRecord.Attributes[1].Value);
     }
 
-    [Theory]
-    [InlineData("~")]
-    [InlineData("null")]
-    [InlineData("Null")]
-    [InlineData("")]
-    public async Task DeserializeAsync_RecordWithNullMember_ReadsNull(string nullLiteral)
+    [Fact]
+    public async Task DeserializeAsync_RecordWithEmptyPlainMember_ReadsNull()
     {
-        var yaml = ModelHeader + $"""
+        var yaml = ModelHeader + """
                         - id: System/NumberRangeRelease.Nested
-                          value: {nullLiteral}
+                          value:
             """;
 
         var releaseRecord = await DeserializeReleaseRecordAsync(yaml);
 
         Assert.Null(releaseRecord.Attributes[1].Value);
+    }
+
+    [Theory]
+    [InlineData("~")]
+    [InlineData("null")]
+    [InlineData("Null")]
+    [InlineData("NULL")]
+    public async Task DeserializeAsync_RecordWithANullWordAsPlainText_KeepsTheText(string nullWord)
+    {
+        var yaml = ModelHeader + $"""
+                        - id: System/NumberRangeRelease.Counter
+                          value: {nullWord}
+            """;
+
+        var releaseRecord = await DeserializeReleaseRecordAsync(yaml);
+
+        Assert.Equal(nullWord, releaseRecord.Attributes[1].Value);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("~")]
+    [InlineData("Null")]
+    [InlineData("NULL")]
+    [InlineData("")]
+    public async Task SerializeAsync_RecordWithATextThatLooksLikeNull_RoundTripsTheExactText(string text)
+    {
+        var releaseRecord = new RtRecordTcDto
+        {
+            CkRecordId = "System/NumberRangeRelease",
+            Attributes =
+            {
+                new RtAttributeTcDto { Id = "System/NumberRangeRelease.StateAttribute", Value = text }
+            }
+        };
+
+        var readRecord = await RoundTripAsync(releaseRecord);
+
+        Assert.Equal(text, readRecord.Attributes[0].Value);
     }
 
     [Fact]

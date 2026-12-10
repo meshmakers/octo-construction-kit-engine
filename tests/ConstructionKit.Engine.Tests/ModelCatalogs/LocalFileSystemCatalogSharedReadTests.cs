@@ -78,6 +78,39 @@ public sealed class LocalFileSystemCatalogSharedReadTests : IDisposable
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(_target)!, "*.tmp"));
     }
 
+    // The proof that does not depend on how an operating system treats a rename over an open file: while the catalog
+    // parses the model, nothing of the catalog may still hold the file, so another handle can open it exclusively.
+    // .NET enforces FileShare on Windows and, through advisory locks, on Linux and macOS.
+    [Fact]
+    public async Task GetAsync_WhileTheModelIsParsed_TheCatalogHoldsNoHandleOnTheModelFile()
+    {
+        await PublishContentAsync("{\"v\":1}");
+
+        Exception? exclusiveOpenFailure = null;
+        var exclusiveOpenTried = false;
+        A.CallTo(() => _serializer.DeserializeCompiledModelRootAsync(A<Stream>._, A<string>._, A<OperationResult>._,
+                A<bool>._))
+            .ReturnsLazily(() =>
+            {
+                exclusiveOpenTried = true;
+                try
+                {
+                    using var exclusive = new FileStream(_target, FileMode.Open, FileAccess.Read, FileShare.None);
+                }
+                catch (IOException e)
+                {
+                    exclusiveOpenFailure = e;
+                }
+
+                return Task.FromResult(new CkCompiledModelRoot { ModelId = ModelId });
+            });
+
+        await _catalog.GetAsync(ModelId, new OperationResult());
+
+        Assert.True(exclusiveOpenTried, "The catalog never parsed the model file.");
+        Assert.Null(exclusiveOpenFailure);
+    }
+
     // A foreign process (another engine, a virus scanner) that holds the model file without delete sharing blocks the
     // rename on Windows until it closes the file; the publish waits for it within its retry budget.
     [Fact]

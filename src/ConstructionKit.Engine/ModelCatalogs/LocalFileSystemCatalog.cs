@@ -365,15 +365,17 @@ public class LocalFileSystemCatalog : CachedCatalog
                             .ConfigureAwait(false);
                         await UpdateModelLibraryCatalogAsync(root, ckCompiledModel.ModelId).ConfigureAwait(false);
                         await UpdateRootCatalogAsync(root, ckCompiledModel.ModelId).ConfigureAwait(false);
-
-                        // Refresh the in-memory catalog
-                        await RefreshCatalogAsync(true).ConfigureAwait(false);
                     }, budget,
                     (attempts, e) => new IOException(
                         $"Could not move '{compiledModelFilePath}' and its index files into place " +
                         $"({attempts} attempt(s) within {budget.TotalSeconds:0.#} s); last error " +
                         $"{e.GetType().FullName}: {e.Message}", e))
                     .ConfigureAwait(false);
+
+                // Refresh the in-memory catalog once the files are in place - outside the retry, because the cache
+                // writer retries on its own budget and a failed cache write must not move the files again. A failure
+                // here still fails the publish.
+                await RefreshCatalogAsync(true).ConfigureAwait(false);
             }
             catch (Exception e)
             {

@@ -55,7 +55,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   attribute with a list or a record as an element ("is a StringArray, but an element is a list or a record"); before,
   that element was stored as its .NET type name or JSON text. A `RecordArray` attribute or record member with an
   element that is not a record (`value: [a, b]`) is refused too ("is a RecordArray, but an element is not a record",
-  nothing written); before, it failed with an `InvalidCastException`.
+  nothing written); before, it failed with an `InvalidCastException`. Also refused, nothing written: a value for a
+  `Record` that is not a record (a list or a scalar) or a record without `ckRecordId` ("is a Record, but the value is
+  not a readable record"), and a single record for a `RecordArray` instead of a list. Before, the wrong `Record` value
+  was dropped, a single record stored the `RecordArray` as an empty list (on an upsert over the stored records), and a
+  record without `ckRecordId` failed with a `NullReferenceException`.
   A blueprint migration Add step (System.Text.Json, every value a `JsonElement`) now stores a `Record` attribute given
   as a JSON object with `ckRecordId` and a `RecordArray` given as a JSON array of such objects, nested members included;
   before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a

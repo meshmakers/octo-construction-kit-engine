@@ -244,7 +244,10 @@ stream handed every pending entity out again with each further entity of a file 
   attribute (entity or record member, `ExchangeException`, nothing written; a `JsonElement` array or object counts as
   one), and a list or a record as an element of a `StringArray` attribute; before, `Convert.ToString` stored the .NET
   type name or the JSON text. An element of a `RecordArray` attribute or record member that is not a record is
-  refused the same way (before: `InvalidCastException`).
+  refused the same way (before: `InvalidCastException`), and so is a single record given for a `RecordArray` instead
+  of a list (before: stored as an empty list, over the stored records on an upsert). A value for a `Record` that is not
+  a record (a list or a scalar) or a record without `ckRecordId` is refused as "not a readable record" (before: dropped,
+  or a `NullReferenceException`).
 - **Records from a migration Add step**: `BlueprintMigrationExecutor` reads `step.Data` with System.Text.Json, so a
   record value reaches the import as a `JsonElement`. The import stores a `Record` attribute given as a JSON object with
   `ckRecordId` and a `RecordArray` given as a JSON array of such objects (read into `RtRecordTcDto`, nested members
@@ -254,7 +257,10 @@ stream handed every pending entity out again with each further entity of a file 
   or array as raw JSON text. Tests: `RtRecordConverterArrayMemberTests`, `RtSerializationRoundTripTests`
   (`RtRecordTcDto_KeepsItsCkRecordId_ThroughSystemTextJson`), `ImportRtModelCommandRecordMemberAccessTests`
   (`SystemUpsert_RecordWithAStringArrayMember_StoresTheList`, `SystemUpsert_*ForAString*_IsRefused_AndWritesNothing`,
-  `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`, `SystemUpsert_JsonElement*`).
+  `SystemUpsert_TextElementsForARecordArray*_AreRefused_AndWriteNothing`, `SystemUpsert_JsonElement*`,
+  `SystemUpsert_*ForARecordAttribute_IsRefused_AndWritesNothing`,
+  `SystemUpsert_SingleRecordForARecordArray_OverStoredRecords_IsRefused_AndKeepsTheStoredRecords`,
+  `SystemUpsert_RecordWithoutRecordId*_IsRefused_AndWritesNothing`).
 - Tests: `ImportRtModelCommandJsonBulkAwaitTests` (repository that completes asynchronously, as MongoDB does: written
   when the call returns, commit after the writes, a failing write fails the import and commits nothing),
   `ImportRtModelCommandRecordMemberAccessTests` (`JsonCallerUpsert_*`: 141 over JSON; `JsonFileThroughTheRealStream_*`: the

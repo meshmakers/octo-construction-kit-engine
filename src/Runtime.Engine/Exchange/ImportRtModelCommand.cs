@@ -1072,6 +1072,26 @@ internal class ImportRtModelCommand(
         };
     }
 
+    private static bool HasNoRecordId(RtRecordTcDto record)
+    {
+        return record.CkRecordId is null;
+    }
+
+    private static bool IsUnreadableRecordValue(object? recordValue)
+    {
+        return recordValue switch
+        {
+            null => false,
+            RtRecordTcDto record => HasNoRecordId(record),
+            _ => true
+        };
+    }
+
+    private static bool IsNonListValueForRecordArray(object? value)
+    {
+        return value is not (null or JsonElement or IEnumerable);
+    }
+
     private object RecordFromJsonElement(JsonElement jsonElement, RtCkId<CkAttributeId> attributeId)
     {
         if (jsonElement.ValueKind != JsonValueKind.Object)
@@ -1131,7 +1151,7 @@ internal class ImportRtModelCommand(
                 var recordValue = modelAttribute.Value is JsonElement { ValueKind: JsonValueKind.Object } recordJson
                     ? RecordFromJsonElement(recordJson, modelAttribute.Id)
                     : modelAttribute.Value;
-                if (recordValue is JsonElement)
+                if (IsUnreadableRecordValue(recordValue))
                 {
                     logger.LogError("'{ModelAttributeId}' is a Record attribute of '{CkId}' but the value is not a record",
                         modelAttribute.Id, ckId);
@@ -1155,12 +1175,21 @@ internal class ImportRtModelCommand(
 
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.RecordArray)
             {
+                if (IsNonListValueForRecordArray(modelAttribute.Value))
+                {
+                    logger.LogError(
+                        "'{ModelAttributeId}' is a RecordArray attribute of '{CkId}' but the value is not a list",
+                        modelAttribute.Id, ckId);
+                    throw ExchangeException.NonRecordElementForRecordArrayAttribute(
+                        typeAttributeGraph.AttributeName, elementType, ckId);
+                }
+
                 var rtRecords = new List<RtRecord>();
                 if (RecordArrayElements(modelAttribute.Value, modelAttribute.Id) is { } rtRecordDtoList)
                 {
                     foreach (var element in rtRecordDtoList)
                     {
-                        if (element is not RtRecordTcDto record)
+                        if (element is not RtRecordTcDto record || HasNoRecordId(record))
                         {
                             logger.LogError(
                                 "'{ModelAttributeId}' is a RecordArray attribute of '{CkId}' but an element is not a record",

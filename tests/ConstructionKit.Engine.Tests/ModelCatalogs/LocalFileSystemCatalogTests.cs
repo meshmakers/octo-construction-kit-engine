@@ -228,46 +228,72 @@ public class LocalFileSystemCatalogTests : IDisposable
         Assert.Equal("System-2.4.0", result.ModelId?.FullName);
     }
 
-    // Review M10: lookups trust file existence, so a reader must never see a half-written model file.
+    // Review M10: lookups trust file existence, so a reader must never see a half-written model file. The reader
+    // goes through the catalog's own read path (GetAsync) while forced republishes replace the file; on Windows a
+    // reader that held the file while it parsed made the republish fail.
     [Fact]
-    public async Task PublishAsync_ForcedRepublish_ReaderNeverSeesAPartialFile_AndNoTempFilesRemain()
+    public async Task PublishAsync_ForcedRepublishWhileGetAsyncReads_ReaderNeverSeesAPartialFile_AndNoTempFilesRemain()
     {
         var modelId = new CkModelId("System", "2.5.0");
         var payload = "{\"start\":true," + new string('x', 2_000_000) + "\"end\":true}";
         A.CallTo(() => _mockJsonSerializer.SerializeAsync(A<StreamWriter>._, A<CkCompiledModelRoot>._))
             .ReturnsLazily((StreamWriter writer, CkCompiledModelRoot _) => writer.WriteAsync(payload));
+        var partialReads = 0;
+        var reads = 0;
+        // The fake parser reads the whole stream it is given, as the real one does, and checks what it saw.
+        A.CallTo(() => _mockJsonSerializer.DeserializeCompiledModelRootAsync(A<Stream>._, A<string>._,
+                A<OperationResult>._, A<bool>._))
+            .ReturnsLazily(async (Stream stream, string _, OperationResult _, bool _) =>
+            {
+                using var streamReader = new StreamReader(stream, leaveOpen: true);
+                var text = await streamReader.ReadToEndAsync(CancellationToken.None);
+                Interlocked.Increment(ref reads);
+                if (text.Length != payload.Length || !text.StartsWith("{\"start\":true", StringComparison.Ordinal) ||
+                    !text.EndsWith("\"end\":true}", StringComparison.Ordinal))
+                {
+                    Interlocked.Increment(ref partialReads);
+                }
+
+                return new CkCompiledModelRoot { ModelId = modelId };
+            });
         var target = Path.Combine(_tempDirectory, "ck-models", "v2", "s", "System", "2", "ck-system-2.5.0.json");
 
         await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
         using var cts = new CancellationTokenSource();
-        var partialReads = 0;
         var reader = Task.Run(async () =>
         {
             while (!cts.IsCancellationRequested)
             {
                 try
                 {
-                    var text = await File.ReadAllTextAsync(target, CancellationToken.None);
-                    if (text.Length != payload.Length)
-                    {
-                        Interlocked.Increment(ref partialReads);
-                    }
+                    await _repository.GetAsync(modelId, new OperationResult());
                 }
                 catch (IOException)
                 {
-                    // a locked file on Windows is not a partial read
+                    // the instant of the rename itself may refuse an open on Windows; that is not a partial read
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // same as above
                 }
             }
         }, CancellationToken.None);
 
-        for (var i = 0; i < 15; i++)
+        try
         {
-            await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
+            for (var i = 0; i < 15; i++)
+            {
+                await _repository.PublishAsync(new CkCompiledModelRoot { ModelId = modelId }, force: true);
+            }
+        }
+        finally
+        {
+            // A failed publish must not leave the reader running into Dispose, which deletes the directory.
+            await cts.CancelAsync();
+            await reader;
         }
 
-        await cts.CancelAsync();
-        await reader;
-
+        Assert.True(reads > 0, "the reader never read the model file");
         Assert.Equal(0, partialReads);
         Assert.Empty(Directory.EnumerateFiles(Path.GetDirectoryName(target)!, "*.tmp"));
         Assert.True((await _repository.IsExistingAsync(new CkModelIdVersionRange("System", "[2.0,3.0)"))).Exists);

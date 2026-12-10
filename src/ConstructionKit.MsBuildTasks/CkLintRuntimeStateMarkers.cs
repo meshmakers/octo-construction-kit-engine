@@ -34,7 +34,7 @@ namespace Meshmakers.Octo.ConstructionKit.MsBuildTasks;
 ///         marker fails the build with a clear pointer to the offending YAML line.
 ///     </para>
 ///     <para>
-///         Scanning is folder-local: every <c>attributes/*.yaml</c> file under each declared
+///         Scanning is folder-local: every <c>attributes/*.yaml</c> and <c>attributes/*.yml</c> file under each declared
 ///         <c>&lt;ConstructionKitFolder&gt;</c> is parsed; the task does not chase CK dependencies
 ///         into NuGet-imported models. The author has no leverage over imported attributes
 ///         anyway; they were vetted by the model they came from.
@@ -85,7 +85,23 @@ public class CkLintRuntimeStateMarkers : Microsoft.Build.Utilities.Task
                 continue;
             }
 
-            foreach (var yamlFile in Directory.GetFiles(attributesFolder, "*.yaml", SearchOption.TopDirectoryOnly))
+            var yamlFiles = new List<string>();
+            foreach (var pattern in new[] { "*.yaml", "*.yml" })
+            {
+                foreach (var candidate in Directory.GetFiles(attributesFolder, pattern, SearchOption.TopDirectoryOnly))
+                {
+                    var extension = Path.GetExtension(candidate);
+                    if (string.Equals(extension, ".yaml", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(extension, ".yml", StringComparison.OrdinalIgnoreCase))
+                    {
+                        yamlFiles.Add(candidate);
+                    }
+                }
+            }
+
+            yamlFiles.Sort(StringComparer.Ordinal);
+
+            foreach (var yamlFile in yamlFiles)
             {
                 attributeFileCount++;
 

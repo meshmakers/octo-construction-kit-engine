@@ -129,7 +129,19 @@ temp file *in the target directory* (`.ck-<name>-<ver>.json.<guid>.tmp`, never m
 enumeration) and renames it into place (`File.Move(..., overwrite: true)`; `File.Replace` on netstandard2.0),
 deleting the temp file in all cases. The former `File.Copy(temp, target, overwrite)` rewrote the target in place, so
 a parallel sibling compile could read a half-written model — and a concurrent reader even made the publish fail
-("being used by another process"). Pinned by `PublishAsync_ForcedRepublish_ReaderNeverSeesAPartialFile_*`.
+("being used by another process"). Pinned by
+`PublishAsync_ForcedRepublishWhileGetAsyncReads_ReaderNeverSeesAPartialFile_*`.
+
+**Readers never hold a file a publish renames over.** On Windows the rename (`MoveFileEx`) is refused while any handle
+on the target is open — also one opened with `FileShare.Delete`. So `LocalFileSystemCatalog` reads the model file
+(`GetAsync`) and every index file into memory and closes it before it parses (`CatalogFileIo.ReadSharedAsync`,
+`CatalogFileIo.ReadAllTextShared`), like the catalog-cache readers. A file another process holds (another engine, a
+virus scanner) still blocks the rename for as long as it is open: the publish retries the move and the index updates
+with a growing delay (25 ms up to 1 s) for 30 s (`CatalogFileIo.RetryTransientAsync`, the same policy as
+`CatalogFileIo.WriteJsonExclusiveAsync`) and then fails with an `IOException` naming the file and the attempts. On Unix
+a rename never waits for open handles. The in-memory catalog is refreshed once, after the retry: the cache writer has
+its own retry budget, and a failed refresh fails the publish without moving the files again. Pinned by
+`LocalFileSystemCatalogSharedReadTests`.
 
 **Index files are atomic and serialized (review N3).** The three `catalog.json` index files (root, model library,
 major versions) are read-modify-write. `PublishAsync` now updates them under a cross-process lock

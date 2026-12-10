@@ -36,6 +36,12 @@ public class LocalFileSystemCatalog : CachedCatalog
         _ckJsonSerializer = ckJsonSerializer;
     }
 
+    /// <summary>
+    ///     How long a publish retries moving the model file and the index files into place while they are held open
+    ///     (a reader of another process or a virus scanner on Windows). Tests set a short one.
+    /// </summary>
+    internal TimeSpan PublishRetryBudget { get; set; } = CatalogFileIo.DefaultWriteRetryBudget;
+
     /// <inheritdoc />
     /// <remarks>
     ///     Evaluated live from <see cref="LocalFileSystemCatalogOptions.IsEnabled" /> rather than frozen at
@@ -268,13 +274,11 @@ public class LocalFileSystemCatalog : CachedCatalog
             throw ModelCatalogException.ModelNotFound(modelId, CatalogName);
         }
 
-#if NETSTANDARD2_0
-        using var streamReader = File.OpenRead(compiledModelFilePath);
-#else
-        await using var streamReader = File.OpenRead(compiledModelFilePath);
-#endif
+        // A publish replaces the model file by a rename, which Windows refuses while the file is open: read it into
+        // memory and close it before parsing.
+        using var content = await CatalogFileIo.ReadSharedAsync(compiledModelFilePath).ConfigureAwait(false);
         var compiledModelRoot = await _ckJsonSerializer
-            .DeserializeCompiledModelRootAsync(streamReader, compiledModelFilePath, operationResult,
+            .DeserializeCompiledModelRootAsync(content, compiledModelFilePath, operationResult,
                 tolerantToUnknownProperties: true)
             .ConfigureAwait(false);
         if (operationResult.HasErrors)
@@ -345,41 +349,38 @@ public class LocalFileSystemCatalog : CachedCatalog
                 throw ModelCatalogException.PublishFailed(ckCompiledModel.ModelId, CatalogName, e);
             }
 
-            Exception? lastException = null;
-            var i = 0;
-            while (i++ < 20)
+            // The rename is refused on Windows while another process holds the model or an index file open (a
+            // reader of another engine, a virus scanner): retry with a growing delay, as the cache writers do. The
+            // steps are idempotent - a model file already in place is not moved again.
+            var budget = PublishRetryBudget;
+            try
             {
-                try
-                {
-                    CatalogFileIo.MoveIntoPlace(tempFilePath, compiledModelFilePath);
+                await CatalogFileIo.RetryTransientAsync(async () =>
+                    {
+                        CatalogFileIo.MoveIntoPlace(tempFilePath, compiledModelFilePath);
 
-                    // Review N3 / AB#6584: the three index files are read-modify-write, serialized by the lock
-                    // taken above.
-                    // Update the major version
-                    await UpdateModelVersionsCatalogAsync(root, ckCompiledModel.ModelId,
-                            ckCompiledModel.Description)
-                        .ConfigureAwait(false);
+                        // Review N3: the three index files are read-modify-write, serialized by the lock taken above.
+                        await UpdateModelVersionsCatalogAsync(root, ckCompiledModel.ModelId,
+                                ckCompiledModel.Description)
+                            .ConfigureAwait(false);
+                        await UpdateModelLibraryCatalogAsync(root, ckCompiledModel.ModelId).ConfigureAwait(false);
+                        await UpdateRootCatalogAsync(root, ckCompiledModel.ModelId).ConfigureAwait(false);
+                    }, budget,
+                    (attempts, e) => new IOException(
+                        $"Could not move '{compiledModelFilePath}' and its index files into place " +
+                        $"({attempts} attempt(s) within {budget.TotalSeconds:0.#} s); last error " +
+                        $"{e.GetType().FullName}: {e.Message}", e))
+                    .ConfigureAwait(false);
 
-                    // Update the overall model library catalog
-                    await UpdateModelLibraryCatalogAsync(root, ckCompiledModel.ModelId)
-                        .ConfigureAwait(false);
-
-                    // Update the root catalog
-                    await UpdateRootCatalogAsync(root, ckCompiledModel.ModelId).ConfigureAwait(false);
-
-                    // Refresh the in-memory catalog
-                    await RefreshCatalogAsync(true).ConfigureAwait(false);
-
-                    return;
-                }
-                catch (Exception ex)
-                {
-                    await Task.Delay(100).ConfigureAwait(false);
-                    lastException = ex;
-                }
+                // Refresh the in-memory catalog once the files are in place - outside the retry, because the cache
+                // writer retries on its own budget and a failed cache write must not move the files again. A failure
+                // here still fails the publish.
+                await RefreshCatalogAsync(true).ConfigureAwait(false);
             }
-
-            throw ModelCatalogException.PublishFailed(ckCompiledModel.ModelId, CatalogName, lastException!);
+            catch (Exception e)
+            {
+                throw ModelCatalogException.PublishFailed(ckCompiledModel.ModelId, CatalogName, e);
+            }
         }
         finally
         {
@@ -508,7 +509,7 @@ public class LocalFileSystemCatalog : CachedCatalog
     private string? ReadIndexText(string relativePath)
     {
         var path = Path.Combine(_options.Value.RootPath, relativePath);
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        return File.Exists(path) ? CatalogFileIo.ReadAllTextShared(path) : null;
     }
 
     /// <summary>Atomically writes the index text; null means "nothing to change".</summary>
@@ -569,7 +570,7 @@ public class LocalFileSystemCatalog : CachedCatalog
                 return null;
             }
 
-            using var fileStream = File.OpenRead(catalogPath);
+            using var fileStream = await CatalogFileIo.ReadSharedAsync(catalogPath).ConfigureAwait(false);
 
             return await JsonSerializer.DeserializeAsync<SharedCatalogTypes.RootCatalog>(
                 fileStream,
@@ -593,7 +594,7 @@ public class LocalFileSystemCatalog : CachedCatalog
                 return null;
             }
 
-            using var fileStream = File.OpenRead(fullCatalogPath);
+            using var fileStream = await CatalogFileIo.ReadSharedAsync(fullCatalogPath).ConfigureAwait(false);
 
             var modelLibraryCatalog = await JsonSerializer
                 .DeserializeAsync<SharedCatalogTypes.ModelLibraryCatalog>(
@@ -629,7 +630,7 @@ public class LocalFileSystemCatalog : CachedCatalog
                 return null;
             }
 
-            using var fileStream = File.OpenRead(catalogPath);
+            using var fileStream = await CatalogFileIo.ReadSharedAsync(catalogPath).ConfigureAwait(false);
 
             var versionsCatalog = await JsonSerializer
                 .DeserializeAsync<SharedCatalogTypes.ModelLibraryVersionsCatalog>(

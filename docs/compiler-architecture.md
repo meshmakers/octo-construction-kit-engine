@@ -117,6 +117,9 @@ The YAML serializer:
 - `records/` - Record (value object) definitions
 - `enums/` - Enumeration definitions
 - `associations/` - Association role definitions
+- `interfaces/` - Interface definitions
+
+Every folder takes both `*.yaml` and `*.yml` files (read in ordinal order of the path).
 
 ### Phase 2: Schema Validation
 

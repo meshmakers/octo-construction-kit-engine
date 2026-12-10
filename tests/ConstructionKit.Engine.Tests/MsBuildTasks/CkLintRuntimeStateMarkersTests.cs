@@ -71,6 +71,22 @@ public sealed class CkLintRuntimeStateMarkersTests : IDisposable
     }
 
     [Fact]
+    public void Execute_UnmarkedAttributeInAYmlFile_ReportsErrorAndReturnsFalse()
+    {
+        var ckFolder = CreateCkFolder("ConstructionKit");
+        WriteAttributesYaml(ckFolder, "core.yaml", ("Status", isRuntimeState: true));
+        WriteAttributesYaml(ckFolder, "extra.yml", ("Lonely", isRuntimeState: null));
+
+        var task = MakeTask(ckFolder);
+
+        Assert.False(task.Execute());
+        var error = Assert.Single(_errors);
+        Assert.Equal("OCTO-CK001", error.Code);
+        Assert.Contains("Lonely", error.Message ?? string.Empty);
+        Assert.EndsWith("extra.yml", error.File ?? string.Empty);
+    }
+
+    [Fact]
     public void Execute_MultipleUnmarkedAttributes_ReportsAllAndReturnsFalse()
     {
         var ckFolder = CreateCkFolder("ConstructionKit");

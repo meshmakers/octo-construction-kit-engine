@@ -248,6 +248,31 @@ public class CompilerService : ICompilerService
     }
 
     /// <summary>
+    ///     Lists the CK source files of one element folder: every <c>*.yaml</c> and <c>*.yml</c> file directly in
+    ///     <paramref name="directory" />, in ordinal order so that the compilation does not depend on the file system.
+    /// </summary>
+    private static IEnumerable<string> EnumerateCkSourceFiles(string directory)
+    {
+        // The extension is checked again because on Windows the pattern "*.yml" would also match longer extensions.
+        var files = new List<string>();
+        foreach (var pattern in new[] { "*.yaml", "*.yml" })
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, pattern))
+            {
+                var extension = Path.GetExtension(file);
+                if (string.Equals(extension, ".yaml", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(extension, ".yml", StringComparison.OrdinalIgnoreCase))
+                {
+                    files.Add(file);
+                }
+            }
+        }
+
+        files.Sort(StringComparer.Ordinal);
+        return files;
+    }
+
+    /// <summary>
     ///     Phase 1 (docs review): every element folder reads only its own root key, so elements declared under another
     ///     key (e.g. <c>interfaces:</c> in <c>types/x.yaml</c>) were silently dropped. Message 110 (warning) names them;
     ///     behaviour is otherwise unchanged for every element kind.
@@ -309,7 +334,7 @@ public class CompilerService : ICompilerService
         var types = new Dictionary<CkTypeId, CkCompiledTypeDto>();
         if (Directory.Exists(typesDirectory))
         {
-            foreach (var typeFile in Directory.EnumerateFiles(typesDirectory, "*.yaml"))
+            foreach (var typeFile in EnumerateCkSourceFiles(typesDirectory))
             {
                 try
                 {
@@ -378,7 +403,7 @@ public class CompilerService : ICompilerService
         var records = new List<CkRecordDto>();
         if (Directory.Exists(recordsDirectory))
         {
-            foreach (var recordFile in Directory.EnumerateFiles(recordsDirectory, "*.yaml"))
+            foreach (var recordFile in EnumerateCkSourceFiles(recordsDirectory))
             {
                 try
                 {
@@ -416,7 +441,7 @@ public class CompilerService : ICompilerService
         var enums = new List<CkEnumDto>();
         if (Directory.Exists(enumsDirectory))
         {
-            foreach (var enumFile in Directory.EnumerateFiles(enumsDirectory, "*.yaml"))
+            foreach (var enumFile in EnumerateCkSourceFiles(enumsDirectory))
             {
                 try
                 {
@@ -453,7 +478,7 @@ public class CompilerService : ICompilerService
         var attributes = new List<CkAttributeDto>();
         if (Directory.Exists(attributesDirectory))
         {
-            foreach (var attributeFile in Directory.EnumerateFiles(attributesDirectory, "*.yaml"))
+            foreach (var attributeFile in EnumerateCkSourceFiles(attributesDirectory))
             {
                 try
                 {
@@ -491,7 +516,7 @@ public class CompilerService : ICompilerService
         var associationRoles = new List<CkAssociationRoleDto>();
         if (Directory.Exists(associationsDirectory))
         {
-            foreach (var associationFile in Directory.EnumerateFiles(associationsDirectory, "*.yaml"))
+            foreach (var associationFile in EnumerateCkSourceFiles(associationsDirectory))
             {
                 try
                 {
@@ -530,7 +555,7 @@ public class CompilerService : ICompilerService
         var interfaces = new List<CkInterfaceDto>();
         if (Directory.Exists(interfacesDirectory))
         {
-            foreach (var interfaceFile in Directory.EnumerateFiles(interfacesDirectory, "*.yaml"))
+            foreach (var interfaceFile in EnumerateCkSourceFiles(interfacesDirectory))
             {
                 try
                 {

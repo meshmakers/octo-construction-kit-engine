@@ -77,6 +77,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `InvalidOperationException`. It now carries `RtCkIdRecordIdConverter`; consumers get the fix with the next package
   version. The public API is unchanged.
 
+- **AB#10603** (AB#10655) — the item form of the association records of several origins pages per origin in the data
+  source. `IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, options)` with `Take > 0` asks the data source
+  for at most `Skip + Take` records per origin and the total per origin, and pages over those; before, every matching
+  record of every origin was loaded and the page was cut in memory (`associations { definitions(first: N) }` over a parent
+  with many records loaded all of them). For `GraphDirections.Any` the inbound records come first, as before, and the
+  outbound limit of an origin is what its inbound records left of `Skip + Take`. Items, order and totals are unchanged, and
+  so are the form without `Take` (every record) and with `Take = 0` (count only). New protected virtual
+  `RepositoryDataSource.GetRtAssociationParentPagesAsync` (with `RtAssociationParentKey`, `RtAssociationParentPage`): the
+  base implementation enumerates the matching records as before; `octo-construction-kit-engine-mongodb` overrides it with
+  one aggregate per CK type and direction that holds at most `Skip + Take` records per origin. Docs:
+  `docs/runtime-semantics.md` ("Association records of several origins").
+
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
   names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -

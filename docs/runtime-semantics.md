@@ -89,6 +89,27 @@ stored document of the same association (origin, role, target) would keep a revo
   Edges removed by an entity delete in the same batch are not part of this check (as for a role stored once, an
   entity delete cascades without a cardinality check).
 
+## Association records of several origins
+
+`IRuntimeRepository.GetRtAssociationsAsync(session, rtEntityIds, RtAssociationExtendedQueryOptions)` returns one result
+set per origin. The records of an origin are filtered by direction, role, related CK type, related entity and archive
+state; for `GraphDirections.Any` the inbound records come first, then the outbound ones. Within a direction the records
+keep the order of the store. Three forms:
+
+- **`Take` not set:** every matching record of every origin is loaded (callers that need all of them). `Skip` is
+  applied in memory.
+- **`Take = 0` (count only):** the records of every origin are counted in the store (grouped by origin, inbound and
+  outbound summed for `Any`); no record is loaded. Each result set has the total and no item.
+- **`Take > 0` (a page):** the data source returns, per origin, the total and at most `Skip + Take` records; the page
+  (`Skip`, then `Take`) is cut from those. For `Any` the outbound limit of an origin is what its inbound records left of
+  `Skip + Take`, so an origin never loads more than `Skip + Take` records. Items, order and totals are those of the form
+  without `Take` paged in memory.
+
+The per-origin limit runs through the protected virtual `RepositoryDataSource.GetRtAssociationParentPagesAsync`: one
+call per CK type of the origins and direction. The base implementation enumerates the matching records and keeps the
+first ones of each origin (the local directory repository); the MongoDB data source overrides it with one aggregate that
+holds at most the limit of records per origin (`octo-construction-kit-engine-mongodb`).
+
 ## Atomic update of one RecordArray item
 
 Problem: pipelines that read an entity, change one item of a `RecordArray` in memory and write the whole array back lose

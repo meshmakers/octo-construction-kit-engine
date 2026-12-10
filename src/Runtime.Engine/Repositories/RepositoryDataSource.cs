@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.Runtime.Contracts;
@@ -91,6 +92,13 @@ public abstract class RepositoryDataSource : IRepositoryDataSource
                 kvp => new ResultSet<RtAssociation>([], kvp.Value, null, null)));
         }
 
+        if (options.Take > 0)
+        {
+            return await GetRtAssociationPagesAsync(session, rtEntityIds, options, entityGroups, inbound, outbound)
+                .ConfigureAwait(false);
+        }
+
+        // Without a positive take every matching record is loaded: the callers that need all associations of the origins.
         var associations = new Dictionary<RtEntityId, List<RtAssociation>>();
         foreach (var rtEntityId in rtEntityIds)
         {
@@ -140,38 +148,152 @@ public abstract class RepositoryDataSource : IRepositoryDataSource
         return new AssociationMultipleOriginResultSet(multipleResult);
     }
 
+    // The item form with a page (take > 0): every origin loads at most skip + take records, the total is counted on the
+    // server. For GraphDirections.Any the page runs over the inbound records first and then the outbound ones (as the
+    // form without take does), so the outbound limit of an origin is what its inbound records left of skip + take.
+    private async Task<IMultipleOriginResultSet<RtAssociation>> GetRtAssociationPagesAsync(IOctoSession session,
+        ICollection<RtEntityId> rtEntityIds, RtAssociationExtendedQueryOptions options,
+        List<(RtCkId<CkTypeId> CkTypeId, List<OctoObjectId> RtIds)> entityGroups, bool inbound, bool outbound)
+    {
+        var take = options.Take!.Value;
+        var skip = options.Skip ?? 0;
+        var limit = (int)Math.Min(int.MaxValue, (long)Math.Max(0, skip) + take);
+
+        var results = rtEntityIds.ToDictionary(id => id,
+            _ => new ResultSet<RtAssociation>([], 0, null, null));
+        foreach (var (ckTypeId, rtIds) in entityGroups)
+        {
+            var origins = rtIds.Distinct().ToList();
+            IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage> inboundPages = EmptyPages;
+            IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage> outboundPages = EmptyPages;
+            if (inbound)
+            {
+                inboundPages = await GetRtAssociationParentPagesAsync(session,
+                    InboundFilter(options, ckTypeId, rtIds), RtAssociationParentKey.Target,
+                    origins.ToDictionary(id => id, _ => limit)).ConfigureAwait(false);
+            }
+
+            if (outbound)
+            {
+                outboundPages = await GetRtAssociationParentPagesAsync(session,
+                    OutboundFilter(options, ckTypeId, rtIds), RtAssociationParentKey.Origin,
+                    origins.ToDictionary(id => id, id => limit - LoadedCount(inboundPages, id, limit)))
+                    .ConfigureAwait(false);
+            }
+
+            foreach (var rtId in origins)
+            {
+                var inboundPage = inboundPages.GetValueOrDefault(rtId);
+                var outboundPage = outboundPages.GetValueOrDefault(rtId);
+                var inboundItems = (inboundPage?.Items ?? []).Take(limit).ToList();
+                var items = inboundItems
+                    .Concat((outboundPage?.Items ?? []).Take(limit - inboundItems.Count))
+                    .ToList();
+                var resultSet = new ResultSet<RtAssociation>(items,
+                    (inboundPage?.TotalCount ?? 0) + (outboundPage?.TotalCount ?? 0), null, null);
+                if (options.Skip.HasValue)
+                {
+                    resultSet.Skip(options.Skip.Value);
+                }
+
+                resultSet.Take(take);
+                results[new RtEntityId(ckTypeId, rtId)] = resultSet;
+            }
+        }
+
+        return new AssociationMultipleOriginResultSet(results);
+    }
+
+    private static readonly IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage> EmptyPages =
+        new Dictionary<OctoObjectId, RtAssociationParentPage>();
+
+    private static int LoadedCount(IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage> pages,
+        OctoObjectId rtId, int limit) =>
+        pages.TryGetValue(rtId, out var page) ? Math.Min(limit, page.Items.Count) : 0;
+
+    /// <summary>
+    ///     Returns, for one CK type and one direction, the total of the matching association records of every parent and
+    ///     its first records: at most <paramref name="limits" />[parent] of them (0: the total only). A parent without a
+    ///     matching record may be missing from the result. The records of a parent keep the order of the store; the item
+    ///     form of <see cref="GetRtAssociationsAsync(IOctoSession, IEnumerable{RtEntityId}, RtAssociationExtendedQueryOptions)" />
+    ///     pages over them.
+    /// </summary>
+    /// <remarks>
+    ///     The base implementation enumerates every matching record and keeps the first ones of each parent. A data source
+    ///     whose store can limit the records per parent on the server overrides it, with one read per call.
+    /// </remarks>
+    /// <param name="session">The session object</param>
+    /// <param name="filter">The records of the call: one CK type, one direction and the filters of the query options</param>
+    /// <param name="parentKey">Which end of a record is its parent: the target (inbound) or the origin (outbound)</param>
+    /// <param name="limits">The parents of the call with the number of records to return for each</param>
+    /// <returns>Per parent, the total and the first records</returns>
+    protected virtual async Task<IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage>>
+        GetRtAssociationParentPagesAsync(IOctoSession session, Expression<Func<RtAssociation, bool>> filter,
+            RtAssociationParentKey parentKey, IReadOnlyDictionary<OctoObjectId, int> limits)
+    {
+        var queryable = await RtAssociations.AsQueryableAsync(session).ConfigureAwait(false);
+        var counts = new Dictionary<OctoObjectId, long>();
+        var items = new Dictionary<OctoObjectId, List<RtAssociation>>();
+        foreach (var rtAssociation in queryable.Where(filter))
+        {
+            var parent = parentKey == RtAssociationParentKey.Target ? rtAssociation.TargetRtId : rtAssociation.OriginRtId;
+            counts[parent] = counts.GetValueOrDefault(parent) + 1;
+            if (!items.TryGetValue(parent, out var list))
+            {
+                list = [];
+                items.Add(parent, list);
+            }
+
+            if (list.Count < limits.GetValueOrDefault(parent))
+            {
+                list.Add(rtAssociation);
+            }
+        }
+
+        return counts.ToDictionary(kvp => kvp.Key,
+            kvp => new RtAssociationParentPage(kvp.Value, items[kvp.Key]));
+    }
+
     // The associations whose target is one of the given entities of one CK type, filtered by the options.
     private static IQueryable<RtAssociation> InboundAssociations(IQueryable<RtAssociation> queryable,
-        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
+        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds) =>
+        queryable.Where(InboundFilter(options, ckTypeId, rtIds));
+
+    private static Expression<Func<RtAssociation, bool>> InboundFilter(RtAssociationExtendedQueryOptions options,
+        RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
     {
         var includeArchived = options.GlobalFilter?.IncludeArchived ?? false;
         var roleId = options.RoleId;
         var relatedRtCkTypeId = options.RelatedRtCkTypeId;
         var relatedRtId = options.RelatedRtId;
-        return queryable.Where(x =>
+        return x =>
             (includeArchived || x.RtState != RtState.Archived) &&
             (roleId == null || x.AssociationRoleId == roleId) &&
             (relatedRtCkTypeId == null || x.OriginCkTypeId == relatedRtCkTypeId) &&
             (relatedRtId == null || x.OriginRtId == relatedRtId) &&
             x.TargetCkTypeId == ckTypeId &&
-            rtIds.Contains(x.TargetRtId));
+            rtIds.Contains(x.TargetRtId);
     }
 
     // The associations whose origin is one of the given entities of one CK type, filtered by the options.
     private static IQueryable<RtAssociation> OutboundAssociations(IQueryable<RtAssociation> queryable,
-        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
+        RtAssociationExtendedQueryOptions options, RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds) =>
+        queryable.Where(OutboundFilter(options, ckTypeId, rtIds));
+
+    private static Expression<Func<RtAssociation, bool>> OutboundFilter(RtAssociationExtendedQueryOptions options,
+        RtCkId<CkTypeId> ckTypeId, List<OctoObjectId> rtIds)
     {
         var includeArchived = options.GlobalFilter?.IncludeArchived ?? false;
         var roleId = options.RoleId;
         var relatedRtCkTypeId = options.RelatedRtCkTypeId;
         var relatedRtId = options.RelatedRtId;
-        return queryable.Where(x =>
+        return x =>
             (includeArchived || x.RtState != RtState.Archived) &&
             (roleId == null || x.AssociationRoleId == roleId) &&
             (relatedRtCkTypeId == null || x.TargetCkTypeId == relatedRtCkTypeId) &&
             (relatedRtId == null || x.TargetRtId == relatedRtId) &&
             x.OriginCkTypeId == ckTypeId &&
-            rtIds.Contains(x.OriginRtId));
+            rtIds.Contains(x.OriginRtId);
     }
 
     private static void AddAssociation(Dictionary<RtEntityId, List<RtAssociation>> associations, RtEntityId rtEntityId,

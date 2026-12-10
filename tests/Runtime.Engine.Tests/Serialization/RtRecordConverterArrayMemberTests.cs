@@ -131,10 +131,60 @@ public class RtRecordConverterArrayMemberTests
         Assert.Equal("12345", releaseRecord.Attributes[1].Value);
     }
 
+    [Theory]
+    [InlineData("~")]
+    [InlineData("null")]
+    [InlineData("Null")]
+    [InlineData("")]
+    public async Task DeserializeAsync_RecordWithNullMember_ReadsNull(string nullLiteral)
+    {
+        var yaml = ModelHeader + $"""
+                        - id: System/NumberRangeRelease.Nested
+                          value: {nullLiteral}
+            """;
+
+        var releaseRecord = await DeserializeReleaseRecordAsync(yaml);
+
+        Assert.Null(releaseRecord.Attributes[1].Value);
+    }
+
+    [Fact]
+    public async Task DeserializeAsync_RecordWithQuotedNullMember_KeepsTheText()
+    {
+        var yaml = ModelHeader + """
+                        - id: System/NumberRangeRelease.Counter
+                          value: "null"
+            """;
+
+        var releaseRecord = await DeserializeReleaseRecordAsync(yaml);
+
+        Assert.Equal("null", releaseRecord.Attributes[1].Value);
+    }
+
+    [Fact]
+    public async Task SerializeAsync_RecordWithNullRecordAndNullRecordArrayMembers_RoundTripsAsNull()
+    {
+        var releaseRecord = new RtRecordTcDto
+        {
+            CkRecordId = "System/NumberRangeRelease",
+            Attributes =
+            {
+                new RtAttributeTcDto { Id = "System/NumberRangeRelease.StateAttribute", Value = "BillingDocumentState" },
+                new RtAttributeTcDto { Id = "System/NumberRangeRelease.Nested", Value = null },
+                new RtAttributeTcDto { Id = "System/NumberRangeRelease.Steps", Value = null }
+            }
+        };
+
+        var readRecord = await RoundTripAsync(releaseRecord);
+
+        Assert.Equal("BillingDocumentState", readRecord.Attributes[0].Value);
+        Assert.Null(readRecord.Attributes[1].Value);
+        Assert.Null(readRecord.Attributes[2].Value);
+    }
+
     [Fact]
     public async Task SerializeAsync_RecordWithListAndNestedRecordMembers_RoundTrips()
     {
-        var rtYamlSerializer = new RtYamlSerializer(new RtSchemaValidator());
         var releaseRecord = new RtRecordTcDto
         {
             CkRecordId = "System/NumberRangeRelease",
@@ -153,6 +203,21 @@ public class RtRecordConverterArrayMemberTests
                 }
             }
         };
+
+        var readRecord = await RoundTripAsync(releaseRecord);
+
+        Assert.Equal("BillingDocumentState", readRecord.Attributes[0].Value);
+        Assert.Equal(new object[] { "Released", "Sent" }, Assert.IsType<List<object>>(readRecord.Attributes[1].Value));
+        Assert.Equal("inner", Assert.IsType<RtRecordTcDto>(readRecord.Attributes[2].Value).Attributes.Single().Value);
+        var readSteps = Assert.IsType<List<object>>(readRecord.Attributes[3].Value);
+        Assert.Collection(readSteps,
+            step => Assert.Equal("first", Assert.IsType<RtRecordTcDto>(step).Attributes.Single().Value),
+            step => Assert.Equal("second", Assert.IsType<RtRecordTcDto>(step).Attributes.Single().Value));
+    }
+
+    private static async Task<RtRecordTcDto> RoundTripAsync(RtRecordTcDto releaseRecord)
+    {
+        var rtYamlSerializer = new RtYamlSerializer(new RtSchemaValidator());
         var modelRoot = new RtModelRootTcDto
         {
             Dependencies = { new CkModelIdVersionRange("System-1.0.0") },
@@ -174,14 +239,7 @@ public class RtRecordConverterArrayMemberTests
         stream.Position = 0;
         var deserialized = await rtYamlSerializer.DeserializeAsync(stream, "round-trip", new OperationResult());
 
-        var readRecord = Assert.IsType<RtRecordTcDto>(deserialized.Entities[0].Attributes[0].Value);
-        Assert.Equal("BillingDocumentState", readRecord.Attributes[0].Value);
-        Assert.Equal(new object[] { "Released", "Sent" }, Assert.IsType<List<object>>(readRecord.Attributes[1].Value));
-        Assert.Equal("inner", Assert.IsType<RtRecordTcDto>(readRecord.Attributes[2].Value).Attributes.Single().Value);
-        var readSteps = Assert.IsType<List<object>>(readRecord.Attributes[3].Value);
-        Assert.Collection(readSteps,
-            step => Assert.Equal("first", Assert.IsType<RtRecordTcDto>(step).Attributes.Single().Value),
-            step => Assert.Equal("second", Assert.IsType<RtRecordTcDto>(step).Attributes.Single().Value));
+        return Assert.IsType<RtRecordTcDto>(deserialized.Entities[0].Attributes[0].Value);
     }
 
     private static RtRecordTcDto CreateInnerRecord(string designation) => new()

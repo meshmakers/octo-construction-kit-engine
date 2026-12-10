@@ -43,8 +43,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   read a record member only as a scalar, so a StringArray member (for example `System/NumberRangeRelease.ReleasedValues`
   in `System/AutoIncrement.Release`), a nested record or a RecordArray member failed the seed with
   `Expected 'Scalar', got 'SequenceStart'` (or `'MappingStart'`). A list member is now read as a list, a record member as
-  a record, at any depth, as on the top level of an entity; a scalar member is still read as its string. Writing already
-  produced these shapes and now round-trips.
+  a record, at any depth, as on the top level of an entity; a scalar member is still read as its string. A null member
+  (`~`, `null`, an empty plain value, or a member whose `value` the writer left out) is read as null, as on the top
+  level; a quoted `"null"` stays text. Before, a null was read as its text, and a member without `value` failed the
+  read. Writing already produced these shapes and now round-trips.
   **Behaviour change:** the RT import refuses a list or a record given for a `String` attribute, on an entity and in a
   record (`ExchangeException`: "attribute '<name>' of type '<entity type>' is a String, but the value is a list or a
   record", a record member names its entity's type; nothing is written). Before, such a value was stored as its .NET type name

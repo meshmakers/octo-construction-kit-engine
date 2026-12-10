@@ -315,6 +315,23 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
+    public async Task SystemUpsert_RecordWithNullRecordAndNullRecordArrayMembers_IsWritten()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var itemWithNullMembers = ItemDto("a", "A");
+        itemWithNullMembers.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Detail"), Value = null });
+        itemWithNullMembers.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Details"), Value = null });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Single", itemWithNullMembers)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var writtenItem = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["Single"]);
+        Assert.Equal("A", writtenItem.Attributes["Label"]);
+    }
+
+    [Fact]
     public async Task SystemUpsert_RecordWithAStringArrayMember_StoresTheList()
     {
         var h = new Harness();

@@ -1089,7 +1089,7 @@ internal class ImportRtModelCommand(
 
     private static bool IsNonListValueForRecordArray(object? value)
     {
-        return value is not (null or JsonElement or IEnumerable);
+        return value is string || value is not (null or JsonElement or IEnumerable);
     }
 
     private object RecordFromJsonElement(JsonElement jsonElement, RtCkId<CkAttributeId> attributeId)

@@ -535,20 +535,24 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
         Assert.Empty(h.Written);
     }
 
-    [Fact]
-    public async Task SystemUpsert_SingleRecordForARecordArray_OverStoredRecords_IsRefused_AndKeepsTheStoredRecords()
+    [Theory]
+    [InlineData("single record")]
+    [InlineData("empty text")]
+    public async Task SystemUpsert_NonListValueForARecordArray_OverStoredRecords_IsRefused_AndKeepsTheStoredRecords(
+        string valueShape)
     {
         var h = new Harness();
         var storedEntries = new List<RtRecord> { StoredEntry("a", "stored-a"), StoredEntry("b", "stored-b") };
         var stored = h.Store(("Entries", storedEntries));
-        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Entries", EntryDto("c", "C1"))));
+        object nonListValue = valueShape == "single record" ? EntryDto("c", "C1") : string.Empty;
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Entries", nonListValue)));
 
         var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
             TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
             blankingPolicy: RtImportBlankingPolicy.Allow));
 
         Assert.Contains("'Entries'", refusal.Message);
-        Assert.Contains("RecordArray", refusal.Message);
+        Assert.Contains("is a RecordArray, but the value is not a list of records", refusal.Message);
         Assert.Empty(h.Written);
         var keptEntries = ((IEnumerable<RtRecord>)stored.Attributes["Entries"]!).ToList();
         Assert.Equal(["stored-a", "stored-b"], keptEntries.Select(entry => entry.Attributes["Label"]));

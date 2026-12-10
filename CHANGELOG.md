@@ -39,6 +39,41 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   (`CatalogFileIo.RetryTransientAsync`, shared with the cache writer) instead of 20 x 100 ms, so a file another process
   holds for a few seconds no longer fails it; after the budget it fails with an `IOException` that names the file and
   the number of attempts. Other errors of the move are no longer retried.
+- **AB#10652** — a record in a YAML runtime model (blueprint seed) may have list and record members. `RtYamlSerializer`
+  read a record member only as a scalar, so a StringArray member (for example `System/NumberRangeRelease.ReleasedValues`
+  in `System/AutoIncrement.Release`), a nested record or a RecordArray member failed the seed with
+  `Expected 'Scalar', got 'SequenceStart'` (or `'MappingStart'`). A list member is now read as a list, a record member as
+  a record, at any depth, as on the top level of an entity; a scalar member is still read as its string. Writing already
+  produced these shapes and now round-trips.
+  **Behaviour change:** the RT import refuses a list or a record given for a `String` attribute, on an entity and in a
+  record (`ExchangeException`: "attribute '<name>' of type '<entity type>' is a String, but the value is a list or a
+  record", a record member names its entity's type; nothing is written). Before, such a value was stored as its .NET type name
+  (``System.Collections.Generic.List`1[System.Object]``); every other scalar type already failed. A seed that relied on
+  that now fails the import. None of the 487 seed files in the local monorepo checkouts (2026-12-07) gives a `String`
+  attribute a list or a record. A System.Text.Json array or object (`JsonElement`, as blueprint migration steps pass
+  values) counts as a list or a record too; before, it was stored as JSON text. The import also refuses a `StringArray`
+  attribute with a list or a record as an element ("is a StringArray, but an element is a list or a record"); before,
+  that element was stored as its .NET type name or JSON text. A `RecordArray` attribute or record member with an
+  element that is not a record (`value: [a, b]`) is refused too ("is a RecordArray, but the value is not a list of records",
+  nothing written); before, it failed with an `InvalidCastException`. Also refused, nothing written: a value for a
+  `Record` that is not a record (a list or a scalar) or a record without `ckRecordId` ("is a Record, but the value is
+  not a readable record"), and a single record or a text (also an empty one) for a `RecordArray` instead of a list.
+  Before, the wrong `Record` value was dropped, a single record or an empty text stored the `RecordArray` as an empty
+  list (on an upsert over the stored records), and a record without `ckRecordId` failed with a `NullReferenceException`.
+  A blueprint migration Add step (System.Text.Json, every value a `JsonElement`) now stores a `Record` attribute given
+  as a JSON object with `ckRecordId` and a `RecordArray` given as a JSON array of such objects, nested members included;
+  before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a
+  readable `ckRecordId` (missing, empty or not a string) for a `Record` ("is a Record, but the value is not a readable
+  record") and an array element
+  that is not such an object for a `RecordArray` are refused, nothing written. A migration **Update** step follows the
+  same rule for `String` attributes: a JSON object or array for a `String` attribute fails the step before any entity
+  is replaced ("Migration update rejected: … is a String, but the value is a list or a record"); before, it was stored
+  as raw JSON text.
+  **Meshmakers.Octo.Runtime.Contracts:** `RtRecordTcDto.CkRecordId` carried the System.Text.Json converter for type ids
+  (`RtCkIdTypeIdConverter`), so every System.Text.Json serialization or deserialization of an `RtRecordTcDto` threw
+  `InvalidOperationException`. It now carries `RtCkIdRecordIdConverter`; consumers get the fix with the next package
+  version. The public API is unchanged.
+
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.
   `AuditEvent.LogMessage` (new, additive) is the form of an event for a service log: every publisher whose `Message`
   names a subject sets it and names the caller by its client id (`RtLoggableCaller.ClientName`, `none` when unknown) -

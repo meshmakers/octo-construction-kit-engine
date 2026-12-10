@@ -222,6 +222,42 @@ public class ExchangeException : PersistenceException
         return new ExchangeException($"Attribute '{modelAttributeId}' does not exist at {elementType} '{ckId}'.");
     }
 
+    internal static Exception StructuredValueForStringAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId, string rejectedOperation = "Import")
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"{rejectedOperation} rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a String, but the value is a list " +
+            "or a record. Nothing was written; give the attribute a single text value.");
+    }
+
+    internal static Exception StructuredElementForStringArrayAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId)
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a StringArray, but an element " +
+            "is a list or a record. Nothing was written; give every element a single text value.");
+    }
+
+    internal static Exception NonRecordValueForRecordAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId)
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a Record, but the value is " +
+            "not a readable record. Nothing was written; give the value as a record with its ckRecordId.");
+    }
+
+    internal static Exception NonRecordElementForRecordArrayAttribute<TKey>(string attributeName, string elementType,
+        CkId<TKey> ckId)
+        where TKey : IComparable<TKey>, ICkElementId
+    {
+        return new ExchangeException(
+            $"Import rejected: attribute '{attributeName}' of {elementType} '{ckId}' is a RecordArray, but the value " +
+            "is not a list of records. Nothing was written; give the value as a list of records with their ckRecordId.");
+    }
+
     internal static Exception MandatoryAttributesMissing(int entityCount, string violationSummary)
     {
         return new ExchangeException(

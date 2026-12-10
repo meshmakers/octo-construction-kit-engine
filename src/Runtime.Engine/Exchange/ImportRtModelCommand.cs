@@ -1,5 +1,6 @@
 ﻿using System.Collections;
 using System.Collections.Concurrent;
+using System.Text.Json;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
@@ -21,6 +22,7 @@ using Meshmakers.Octo.Runtime.Engine.Repositories;
 using Meshmakers.Octo.Runtime.Engine.Secrets;
 using Meshmakers.Octo.Runtime.Engine.Security;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json.Linq;
 using YamlDotNet.Core;
 
 using Meshmakers.Octo.Runtime.Engine.StreamData;
@@ -1015,6 +1017,85 @@ internal class ImportRtModelCommand(
         }
     }
 
+    private static bool HasStructuredElementForStringArrayAttribute(CkTypeAttributeGraph typeAttributeGraph,
+        object? value)
+    {
+        if (typeAttributeGraph.ValueType != AttributeValueTypesDto.StringArray)
+        {
+            return false;
+        }
+
+        if (value is JsonElement { ValueKind: JsonValueKind.Array } jsonArray)
+        {
+            return jsonArray.EnumerateArray()
+                .Any(jsonElement => StructuredAttributeValueRule.IsStructuredValue(jsonElement));
+        }
+
+        if (value is string or JValue || value is not IEnumerable elements)
+        {
+            return false;
+        }
+
+        return elements.Cast<object?>().Any(StructuredAttributeValueRule.IsStructuredValue);
+    }
+
+    private static readonly JsonSerializerOptions MigrationRecordJsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private IEnumerable? RecordArrayElements(object? value, RtCkId<CkAttributeId> attributeId)
+    {
+        return value switch
+        {
+            JsonElement { ValueKind: JsonValueKind.Null or JsonValueKind.Undefined } => null,
+            JsonElement { ValueKind: JsonValueKind.Array } jsonArray => jsonArray.EnumerateArray()
+                .Select(jsonElement => RecordFromJsonElement(jsonElement, attributeId)).ToList(),
+            JsonElement jsonElement => new[] { jsonElement },
+            IEnumerable elements => elements,
+            _ => null
+        };
+    }
+
+    private static bool HasNoRecordId(RtRecordTcDto record)
+    {
+        return record.CkRecordId is null;
+    }
+
+    private static bool IsUnreadableRecordValue(object? recordValue)
+    {
+        return recordValue switch
+        {
+            null => false,
+            RtRecordTcDto record => HasNoRecordId(record),
+            _ => true
+        };
+    }
+
+    private static bool IsNonListValueForRecordArray(object? value)
+    {
+        return value is string || value is not (null or JsonElement or IEnumerable);
+    }
+
+    private object RecordFromJsonElement(JsonElement jsonElement, RtCkId<CkAttributeId> attributeId)
+    {
+        if (jsonElement.ValueKind != JsonValueKind.Object)
+        {
+            return jsonElement;
+        }
+
+        try
+        {
+            return jsonElement.Deserialize<RtRecordTcDto>(MigrationRecordJsonOptions) ?? (object)jsonElement;
+        }
+        catch (Exception readException) when (readException is JsonException or ModelParseException)
+        {
+            logger.LogError(readException, "A JSON value of attribute '{AttributeId}' is not a readable record",
+                attributeId);
+            return jsonElement;
+        }
+    }
+
     private void AssignAttributes<TKey>(IRuntimeRepository runtimeRepository,
         RtTypeWithAttributesTcDto rtTypeWithAttributesDto,
         CkTypeWithAttributesGraph ckTypeWithAttributesGraph, RtTypeWithAttributes rtTypeWithAttributes,
@@ -1033,9 +1114,37 @@ internal class ImportRtModelCommand(
                 throw ExchangeException.AttributeNotFound(modelAttribute.Id, elementType, ckId);
             }
 
+            if (StructuredAttributeValueRule.IsStructuredValueForStringAttribute(typeAttributeGraph, modelAttribute.Value))
+            {
+                logger.LogError("'{ModelAttributeId}' is a String attribute of '{CkId}' but holds a list or record",
+                    modelAttribute.Id, ckId);
+                throw ExchangeException.StructuredValueForStringAttribute(typeAttributeGraph.AttributeName, elementType,
+                    ckId);
+            }
+
+            if (HasStructuredElementForStringArrayAttribute(typeAttributeGraph, modelAttribute.Value))
+            {
+                logger.LogError(
+                    "'{ModelAttributeId}' is a StringArray attribute of '{CkId}' but an element is a list or record",
+                    modelAttribute.Id, ckId);
+                throw ExchangeException.StructuredElementForStringArrayAttribute(typeAttributeGraph.AttributeName,
+                    elementType, ckId);
+            }
+
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.Record)
             {
-                if (modelAttribute.Value is RtRecordTcDto rtRecordDto)
+                var recordValue = modelAttribute.Value is JsonElement { ValueKind: JsonValueKind.Object } recordJson
+                    ? RecordFromJsonElement(recordJson, modelAttribute.Id)
+                    : modelAttribute.Value;
+                if (IsUnreadableRecordValue(recordValue))
+                {
+                    logger.LogError("'{ModelAttributeId}' is a Record attribute of '{CkId}' but the value is not a record",
+                        modelAttribute.Id, ckId);
+                    throw ExchangeException.NonRecordValueForRecordAttribute(typeAttributeGraph.AttributeName,
+                        elementType, ckId);
+                }
+
+                if (recordValue is RtRecordTcDto rtRecordDto)
                 {
                     var ckRecordGraph = cacheService.GetRtCkRecord(runtimeRepository.TenantId, rtRecordDto.CkRecordId);
 
@@ -1051,11 +1160,29 @@ internal class ImportRtModelCommand(
 
             if (typeAttributeGraph.ValueType == AttributeValueTypesDto.RecordArray)
             {
-                var rtRecords = new List<RtRecord>();
-                if (modelAttribute.Value is IEnumerable rtRecordDtoList)
+                if (IsNonListValueForRecordArray(modelAttribute.Value))
                 {
-                    foreach (RtRecordTcDto record in rtRecordDtoList)
+                    logger.LogError(
+                        "'{ModelAttributeId}' is a RecordArray attribute of '{CkId}' but the value is not a list",
+                        modelAttribute.Id, ckId);
+                    throw ExchangeException.NonRecordElementForRecordArrayAttribute(
+                        typeAttributeGraph.AttributeName, elementType, ckId);
+                }
+
+                var rtRecords = new List<RtRecord>();
+                if (RecordArrayElements(modelAttribute.Value, modelAttribute.Id) is { } rtRecordDtoList)
+                {
+                    foreach (var element in rtRecordDtoList)
                     {
+                        if (element is not RtRecordTcDto record || HasNoRecordId(record))
+                        {
+                            logger.LogError(
+                                "'{ModelAttributeId}' is a RecordArray attribute of '{CkId}' but an element is not a record",
+                                modelAttribute.Id, ckId);
+                            throw ExchangeException.NonRecordElementForRecordArrayAttribute(
+                                typeAttributeGraph.AttributeName, elementType, ckId);
+                        }
+
                         var ckRecordGraph = cacheService.GetRtCkRecord(runtimeRepository.TenantId, record.CkRecordId);
 
                         var rtRecord = new RtRecord { CkRecordId = ckRecordGraph.CkRecordId.ToRtCkId() };

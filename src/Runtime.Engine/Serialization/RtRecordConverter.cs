@@ -59,12 +59,10 @@ internal class RtRecordConverter : IYamlTypeConverter
                             throw RuntimeModelParseException.KeyExpectedDuringDeserialization(nameof(RtAttributeTcDto.Value));
                         }
 
-                        var value = parser.Consume<Scalar>();
-
                         rtRecord.Attributes.Add(new RtAttributeTcDto
                         {
                             Id = idValue.Value,
-                            Value = value.Value
+                            Value = ReadMemberValue(parser, rootDeserializer)
                         });
                     }
                 }
@@ -72,6 +70,16 @@ internal class RtRecordConverter : IYamlTypeConverter
         }
 
         return rtRecord;
+    }
+
+    private static object? ReadMemberValue(IParser parser, ObjectDeserializer rootDeserializer)
+    {
+        if (parser.TryConsume<Scalar>(out var scalarValue))
+        {
+            return scalarValue.Value;
+        }
+
+        return rootDeserializer(typeof(object));
     }
 
     public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer rootSerializer)

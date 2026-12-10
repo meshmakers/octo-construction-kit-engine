@@ -359,6 +359,33 @@ public class BlueprintAttributeAccessRefusalTests
             A<OctoObjectId>._, A<RtEntity>._)).MustHaveHappenedOnceExactly();
     }
 
+    public static TheoryData<object> StructuredValues => new()
+    {
+        new[] { "first", "second" },
+        new Dictionary<string, object> { ["text"] = "first" }
+    };
+
+    [Theory]
+    [MemberData(nameof(StructuredValues))]
+    public async Task MigrationUpdate_ListOrRecordForAStringAttribute_FailsTheStep_BeforeAnyEntityIsReplaced(
+        object structuredValue)
+    {
+        GivenTenantEntity(AccountType, Id(1), V1);
+        GivenTenantEntity(AccountType, Id(2), V1);
+
+        var result = await CreateExecutor().ExecuteAsync(Tenant,
+            Migration(Step(MigrationActionType.Update, AccountType,
+                new Dictionary<string, object> { ["Created"] = "c", ["Name"] = structuredValue })),
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.False(result.Success);
+        var error = Assert.Single(result.Errors);
+        Assert.Contains("'Name'", error);
+        Assert.Contains("is a String, but the value is a list or a record", error);
+        A.CallTo(() => _repository.ReplaceOneRtEntityByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+            A<OctoObjectId>._, A<RtEntity>._)).MustNotHaveHappened();
+    }
+
     [Theory]
     [InlineData(TransformType.SetValue, null, "Email", "Email")]
     [InlineData(TransformType.Copy, "Name", "PasswordHash", "PasswordHash")]

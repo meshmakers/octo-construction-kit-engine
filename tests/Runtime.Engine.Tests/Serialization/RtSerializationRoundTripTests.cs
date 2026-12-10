@@ -135,4 +135,21 @@ public class RtSerializationRoundTripTests
         Assert.Equal("C", (string?)result.Attributes["unit"]);
         Assert.Equal(timestamp, result.Timestamp);
     }
+
+    [Fact]
+    public void RtRecordTcDto_KeepsItsCkRecordId_ThroughSystemTextJson()
+    {
+        var recordId = new RtCkId<CkRecordId>("Test/Entry");
+        var recordDto = new Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs.RtRecordTcDto
+        {
+            CkRecordId = recordId
+        };
+
+        var json = JsonSerializer.Serialize(recordDto);
+        var result = JsonSerializer.Deserialize<Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs.RtRecordTcDto>(
+            json);
+
+        Assert.NotNull(result);
+        Assert.Equal(recordId.SemanticVersionedFullName, result!.CkRecordId.SemanticVersionedFullName);
+    }
 }

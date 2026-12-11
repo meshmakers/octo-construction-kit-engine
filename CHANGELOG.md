@@ -86,7 +86,8 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   so are the form without `Take` (every record) and with `Take = 0` (count only). New protected virtual
   `RepositoryDataSource.GetRtAssociationParentPagesAsync` (with `RtAssociationParentKey`, `RtAssociationParentPage`): the
   base implementation enumerates the matching records as before; `octo-construction-kit-engine-mongodb` overrides it with
-  one aggregate per CK type and direction that holds at most `Skip + Take` records per origin. Docs:
+  one aggregate per CK type and direction that holds at most n records per origin (n = the largest limit of the call's
+  origins, at most `Skip + Take`; an origin with a smaller limit is cut to it when the result is read). Docs:
   `docs/runtime-semantics.md` ("Association records of several origins").
 
 - **AB#10636** (security) — the engine's default audit sink never writes the `sub` into a service log line.

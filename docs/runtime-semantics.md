@@ -102,13 +102,16 @@ keep the order of the store. Three forms:
   outbound summed for `Any`); no record is loaded. Each result set has the total and no item.
 - **`Take > 0` (a page):** the data source returns, per origin, the total and at most `Skip + Take` records; the page
   (`Skip`, then `Take`) is cut from those. For `Any` the outbound limit of an origin is what its inbound records left of
-  `Skip + Take`, so an origin never loads more than `Skip + Take` records. Items, order and totals are those of the form
-  without `Take` paged in memory.
+  `Skip + Take`, so the page of an origin is cut from at most `Skip + Take` records. Items, order and totals are those of
+  the form without `Take` paged in memory.
 
 The per-origin limit runs through the protected virtual `RepositoryDataSource.GetRtAssociationParentPagesAsync`: one
 call per CK type of the origins and direction. The base implementation enumerates the matching records and keeps the
 first ones of each origin (the local directory repository); the MongoDB data source overrides it with one aggregate that
-holds at most the limit of records per origin (`octo-construction-kit-engine-mongodb`).
+holds at most n records per origin (`octo-construction-kit-engine-mongodb`). n is one constant per aggregate: the largest
+limit of the origins of the call, at most `Skip + Take`. An origin with a smaller limit (the outbound records of `Any`)
+returns up to n records too and is cut to its own limit when the result is read; an origin with limit 0 returns none. So
+an origin transfers at most `Skip + Take` records per direction, for `Any` up to `2 × (Skip + Take)`.
 
 ## Atomic update of one RecordArray item
 

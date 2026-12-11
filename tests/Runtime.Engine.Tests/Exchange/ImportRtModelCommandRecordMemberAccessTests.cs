@@ -315,6 +315,25 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
+    public async Task SystemUpsert_RecordWithNullRecordAndNullRecordArrayMembers_ThroughTheYamlSerializer_IsWritten()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var itemWithNullMembers = ItemDto("a", "A");
+        itemWithNullMembers.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Detail"), Value = null });
+        itemWithNullMembers.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Details"), Value = null });
+        await h.YamlRoundTripsAsync(HolderDto(stored.RtId, ("Name", "n"), ("Single", itemWithNullMembers)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var writtenItem = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["Single"]);
+        Assert.Equal("A", writtenItem.Attributes["Label"]);
+        Assert.False(writtenItem.Attributes.ContainsKey("Detail"));
+        Assert.Empty(Assert.IsAssignableFrom<IEnumerable<RtRecord>>(writtenItem.Attributes["Details"]));
+    }
+
+    [Fact]
     public async Task SystemUpsert_RecordWithAStringArrayMember_StoresTheList()
     {
         var h = new Harness();
@@ -1245,6 +1264,26 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
             var root = new RtModelRootTcDto { Entities = entities.ToList() };
             A.CallTo(() => Yaml.DeserializeAsync(A<Stream>._, A<string>._, A<OperationResult>._))
                 .Returns(Task.FromResult(root));
+        }
+
+        public async Task YamlRoundTripsAsync(params RtEntityTcDto[] entities)
+        {
+            var yamlSerializer = new RtYamlSerializer(new RtSchemaValidator());
+            var root = new RtModelRootTcDto
+            {
+                Dependencies = { new CkModelIdVersionRange(ModelId) },
+                Entities = entities.ToList()
+            };
+            var writtenYaml = new MemoryStream();
+            await using (var streamWriter = new StreamWriter(writtenYaml, leaveOpen: true))
+            {
+                await yamlSerializer.SerializeAsync(streamWriter, root);
+            }
+
+            var yamlBytes = writtenYaml.ToArray();
+            A.CallTo(() => Yaml.DeserializeAsync(A<Stream>._, A<string>._, A<OperationResult>._))
+                .ReturnsLazily(() => yamlSerializer.DeserializeAsync(new MemoryStream(yamlBytes), "round-trip",
+                    new OperationResult()));
         }
 
         public void JsonReturnsBulks(params RtEntityTcDto[][] bulks)

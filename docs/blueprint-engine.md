@@ -238,7 +238,10 @@ stream handed every pending entity out again with each further entity of a file 
   an `RtRecordTcDto`; before, the type-id converter made every such call throw.
 - **List and record members of a record in YAML** (seeds): `RtRecordConverter` reads a record member that is a list as
   `List<object>` (strings, or `RtRecordTcDto` for a RecordArray member) and a member that is a mapping as a nested
-  `RtRecordTcDto`, at any depth - the shapes the top level of an entity already had. A scalar member stays its string.
+  `RtRecordTcDto`, at any depth - the shapes the top level of an entity already had. A scalar member stays its string;
+  a member is null only in the writer's own null form (no `value` key, or an empty plain `value:`), so a null `Record`
+  or `RecordArray` member round-trips and imports as before (no record, an empty list). The words `null`, `~`, `Null`
+  and `NULL` stay text: the writer emits them unquoted for a String value, and reading them as null would lose that text.
   Before, every non-scalar member failed with `Expected 'Scalar', got 'SequenceStart'`, so a StringArray member such as
   `System/NumberRangeRelease.ReleasedValues` could not be seeded. The import refuses a list or a record for a `String`
   attribute (entity or record member, `ExchangeException`, nothing written; a `JsonElement` array or object counts as

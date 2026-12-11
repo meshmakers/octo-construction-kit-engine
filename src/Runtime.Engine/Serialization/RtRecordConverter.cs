@@ -53,6 +53,12 @@ internal class RtRecordConverter : IYamlTypeConverter
                         }
 
                         var idValue = parser.Consume<Scalar>();
+                        if (parser.Accept<MappingEnd>(out _))
+                        {
+                            rtRecord.Attributes.Add(new RtAttributeTcDto { Id = idValue.Value, Value = null });
+                            continue;
+                        }
+
                         key = parser.Consume<Scalar>();
                         if (key.Value != nameof(RtAttributeTcDto.Value).ToCamelCase())
                         {
@@ -76,10 +82,15 @@ internal class RtRecordConverter : IYamlTypeConverter
     {
         if (parser.TryConsume<Scalar>(out var scalarValue))
         {
-            return scalarValue.Value;
+            return IsEmptyPlainScalar(scalarValue) ? null : scalarValue.Value;
         }
 
         return rootDeserializer(typeof(object));
+    }
+
+    private static bool IsEmptyPlainScalar(Scalar scalar)
+    {
+        return scalar.Style == ScalarStyle.Plain && scalar.Value.Length == 0;
     }
 
     public void WriteYaml(IEmitter emitter, object? value, Type type, ObjectSerializer rootSerializer)

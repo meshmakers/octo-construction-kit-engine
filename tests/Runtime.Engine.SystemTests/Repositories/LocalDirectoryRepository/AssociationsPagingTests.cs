@@ -112,6 +112,138 @@ public class AssociationsPagingTests(CacheServiceFixture fixture) : IClassFixtur
         Assert.Equal(origins[0].RtId, secondPage[1].OriginRtId);
     }
 
+    public static TheoryData<GraphDirections, int?, int, int> ExtremeWindows()
+    {
+        var data = new TheoryData<GraphDirections, int?, int, int>();
+        foreach (var direction in new[] { GraphDirections.Inbound, GraphDirections.Outbound, GraphDirections.Any })
+        {
+            // skip, take and the limit the data source must be asked for: skip + take clamped to [take, int.MaxValue].
+            data.Add(direction, int.MaxValue, int.MaxValue, int.MaxValue);
+            data.Add(direction, int.MaxValue, 1, int.MaxValue);
+            data.Add(direction, int.MaxValue - 1, 1, int.MaxValue);
+            data.Add(direction, 1, int.MaxValue, int.MaxValue);
+            data.Add(direction, -5, 2, 2);
+            data.Add(direction, int.MinValue, 3, 3);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(ExtremeWindows))]
+    public async Task ExtremeSkipAndTake_DoNotOverflowTheLimit_AndKeepTheResultOfTheUnpagedForm(
+        GraphDirections direction, int? skip, int take, int expectedLimit)
+    {
+        var (repository, spy, origins) = await CreateZonesWithSensorsAsync();
+
+        // The form without take applies the same skip; the page is its items cut to take.
+        var unpaged = await repository.GetRtAssociationsAsync(new LocalSession(), origins,
+            RtAssociationExtendedQueryOptions.Create(direction, skip, null));
+        spy.Calls.Clear();
+        var page = await repository.GetRtAssociationsAsync(new LocalSession(), origins,
+            RtAssociationExtendedQueryOptions.Create(direction, skip, take));
+
+        Assert.NotEmpty(spy.Calls);
+        Assert.All(spy.Calls.Where(c => c.ParentKey == RtAssociationParentKey.Target || direction != GraphDirections.Any),
+            call => Assert.All(call.Limits.Values, limit => Assert.Equal(expectedLimit, limit)));
+        Assert.All(spy.Calls, call => Assert.All(call.Limits.Values,
+            limit => Assert.InRange(limit, 0, expectedLimit)));
+        foreach (var origin in origins)
+        {
+            Assert.Equal(unpaged[origin].TotalCount, page[origin].TotalCount);
+            Assert.Equal(unpaged[origin].Items.Take(take).Select(a => a.AssociationId),
+                page[origin].Items.Select(a => a.AssociationId));
+        }
+    }
+
+    [Theory]
+    [InlineData(GraphDirections.Inbound)]
+    [InlineData(GraphDirections.Outbound)]
+    [InlineData(GraphDirections.Any)]
+    public async Task ArchivedRecords_StayOutOfAPage_UnlessIncluded(GraphDirections direction)
+    {
+        var (repository, dataSource, origins) = await CreateZonesWithSensorsAsync();
+        var firstZone = origins[0];
+
+        // Archive two of the five inbound records of the first zone (as the archive delete of an entity does: the
+        // records stay, with RtState Archived).
+        var before = await repository.GetRtAssociationsAsync(new LocalSession(), [firstZone],
+            RtAssociationExtendedQueryOptions.Create(GraphDirections.Inbound));
+        var archivedIds = before[firstZone].Items.Take(2).Select(a => a.AssociationId).ToList();
+        await dataSource.RtAssociations.UpdateManyAsync(new LocalSession(), a => archivedIds.Contains(a.AssociationId),
+            new RtAssociation { RtState = RtState.Archived });
+
+        foreach (var includeArchived in new[] { false, true })
+        {
+            RtAssociationExtendedQueryOptions Options(int? skip, int? take)
+            {
+                var options = RtAssociationExtendedQueryOptions.Create(direction, skip, take);
+                options.Global(includeArchived);
+                return options;
+            }
+
+            var all = await repository.GetRtAssociationsAsync(new LocalSession(), origins, Options(null, null));
+            foreach (var (skip, take) in new (int?, int)[] { (null, 1), (0, 3), (2, 3), (4, 3), (5, 2) })
+            {
+                var page = await repository.GetRtAssociationsAsync(new LocalSession(), origins, Options(skip, take));
+                foreach (var origin in origins)
+                {
+                    Assert.Equal(all[origin].TotalCount, page[origin].TotalCount);
+                    Assert.Equal(all[origin].Items.Skip(skip ?? 0).Take(take).Select(a => a.AssociationId),
+                        page[origin].Items.Select(a => a.AssociationId));
+                    Assert.All(page[origin].Items,
+                        a => Assert.True(includeArchived || a.RtState != RtState.Archived));
+                }
+            }
+
+            if (direction != GraphDirections.Outbound)
+            {
+                // The archived records exist: they count only when included (5 sensors, 2 of them archived).
+                var expected = (includeArchived ? 5 : 3) + (direction == GraphDirections.Any ? 1 : 0);
+                Assert.Equal(expected, all[firstZone].TotalCount);
+                Assert.Equal(includeArchived ? 2 : 0, all[firstZone].Items.Count(a => a.RtState == RtState.Archived));
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(GraphDirections.Inbound)]
+    [InlineData(GraphDirections.Outbound)]
+    [InlineData(GraphDirections.Any)]
+    public async Task ADataSourceThatReturnsMoreThanItsLimit_IsCutToTheLimit_AndKeepsTheResultOfTheUnpagedForm(
+        GraphDirections direction)
+    {
+        var (repository, spy, origins) = await CreateZonesWithSensorsAsync();
+        var all = await repository.GetRtAssociationsAsync(new LocalSession(), origins,
+            RtAssociationExtendedQueryOptions.Create(direction));
+
+        // The override ignores the limits it is asked for and returns every matching record of every parent.
+        spy.IgnoreLimits = true;
+        spy.Calls.Clear();
+        foreach (var (skip, take) in new (int?, int)[] { (null, 1), (0, 3), (2, 3), (4, 2), (5, 1), (6, 1) })
+        {
+            var page = await repository.GetRtAssociationsAsync(new LocalSession(), origins,
+                RtAssociationExtendedQueryOptions.Create(direction, skip, take));
+
+            // What the inbound read returned beyond its limit never makes the outbound limit negative.
+            Assert.All(spy.Calls, call => Assert.All(call.Limits.Values, limit => Assert.True(limit >= 0)));
+            foreach (var origin in origins)
+            {
+                Assert.Equal(all[origin].TotalCount, page[origin].TotalCount);
+                Assert.Equal(all[origin].Items.Skip(skip ?? 0).Take(take).Select(a => a.AssociationId),
+                    page[origin].Items.Select(a => a.AssociationId));
+            }
+        }
+
+        if (direction != GraphDirections.Outbound)
+        {
+            // The override did return more than asked (the first zone has 5 inbound records, the small windows ask for
+            // fewer); outbound alone has at most one record per origin, never more than a limit.
+            Assert.Contains(spy.Calls, call => call.Returned.Any(kvp =>
+                kvp.Value.Items.Count > call.Limits.GetValueOrDefault(kvp.Key)));
+        }
+    }
+
     // Three zones (5, 2 and 0 sensors) below one district, all new in the shared repository. Origins: the zones, then
     // the district.
     private async Task<(LocalDirectoryRuntimeRepository Repository, RecordingDataSource DataSource,
@@ -171,11 +303,15 @@ public class AssociationsPagingTests(CacheServiceFixture fixture) : IClassFixtur
     {
         public List<RecordedCall> Calls { get; } = [];
 
+        // A misbehaving override: returns every matching record of every parent, whatever limit it is asked for.
+        public bool IgnoreLimits { get; set; }
+
         protected override async Task<IReadOnlyDictionary<OctoObjectId, RtAssociationParentPage>>
             GetRtAssociationParentPagesAsync(IOctoSession session, Expression<Func<RtAssociation, bool>> filter,
                 RtAssociationParentKey parentKey, IReadOnlyDictionary<OctoObjectId, int> limits)
         {
-            var returned = await base.GetRtAssociationParentPagesAsync(session, filter, parentKey, limits);
+            var asked = IgnoreLimits ? limits.ToDictionary(kvp => kvp.Key, _ => int.MaxValue) : limits;
+            var returned = await base.GetRtAssociationParentPagesAsync(session, filter, parentKey, asked);
             Calls.Add(new RecordedCall(parentKey, limits, returned));
             return returned;
         }

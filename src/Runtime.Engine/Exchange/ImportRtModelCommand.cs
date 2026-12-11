@@ -1062,14 +1062,9 @@ internal class ImportRtModelCommand(
         return record.CkRecordId is null;
     }
 
-    private static bool IsUnreadableRecordValue(object? recordValue)
+    private static bool IsRecordWithoutRecordId(object? givenValue)
     {
-        return recordValue switch
-        {
-            null => false,
-            RtRecordTcDto record => HasNoRecordId(record),
-            _ => true
-        };
+        return givenValue is RtRecordTcDto record && HasNoRecordId(record);
     }
 
     private static bool IsNonListValueForRecordArray(object? value)
@@ -1136,15 +1131,15 @@ internal class ImportRtModelCommand(
                 var recordValue = modelAttribute.Value is JsonElement { ValueKind: JsonValueKind.Object } recordJson
                     ? RecordFromJsonElement(recordJson, modelAttribute.Id)
                     : modelAttribute.Value;
-                if (IsUnreadableRecordValue(recordValue))
+                if (IsRecordWithoutRecordId(modelAttribute.Value))
                 {
-                    logger.LogError("'{ModelAttributeId}' is a Record attribute of '{CkId}' but the value is not a record",
+                    logger.LogError("'{ModelAttributeId}' is a Record attribute of '{CkId}' but the record has no ckRecordId",
                         modelAttribute.Id, ckId);
                     throw ExchangeException.NonRecordValueForRecordAttribute(typeAttributeGraph.AttributeName,
                         elementType, ckId);
                 }
 
-                if (recordValue is RtRecordTcDto rtRecordDto)
+                if (recordValue is RtRecordTcDto { CkRecordId: not null } rtRecordDto)
                 {
                     var ckRecordGraph = cacheService.GetRtCkRecord(runtimeRepository.TenantId, rtRecordDto.CkRecordId);
 

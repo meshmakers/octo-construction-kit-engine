@@ -58,17 +58,21 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   attribute with a list or a record as an element ("is a StringArray, but an element is a list or a record"); before,
   that element was stored as its .NET type name or JSON text. A `RecordArray` attribute or record member with an
   element that is not a record (`value: [a, b]`) is refused too ("is a RecordArray, but the value is not a list of records",
-  nothing written); before, it failed with an `InvalidCastException`. Also refused, nothing written: a value for a
-  `Record` that is not a record (a list or a scalar) or a record without `ckRecordId` ("is a Record, but the value is
-  not a readable record"), and a single record or a text (also an empty one) for a `RecordArray` instead of a list.
-  Before, the wrong `Record` value was dropped, a single record or an empty text stored the `RecordArray` as an empty
-  list (on an upsert over the stored records), and a record without `ckRecordId` failed with a `NullReferenceException`.
+  nothing written); before, it failed with an `InvalidCastException`. Also refused, nothing written: a record without
+  `ckRecordId` for a `Record` ("is a Record, but the value is not a readable record"; before, a `NullReferenceException`),
+  and a single record or a text (also an empty one) for a `RecordArray` instead of a list (before, stored as an empty list,
+  on an upsert over the stored records).
+  **Withdrawn before release:** the refusal of a value for a `Record` that is not a record (a list, a text or another
+  scalar), which the first version of this change added, is taken back. Such a value is dropped again without an error,
+  as before this change, and the rest of the entity or record is written; whether the import should refuse it is decided
+  separately. A record without `ckRecordId` stays refused, because before this change it was a `NullReferenceException`,
+  not a drop.
   A blueprint migration Add step (System.Text.Json, every value a `JsonElement`) now stores a `Record` attribute given
   as a JSON object with `ckRecordId` and a `RecordArray` given as a JSON array of such objects, nested members included;
-  before, both were dropped without an error (the record was missing, the array stored empty). A JSON object without a
-  readable `ckRecordId` (missing, empty or not a string) for a `Record` ("is a Record, but the value is not a readable
-  record") and an array element
-  that is not such an object for a `RecordArray` are refused, nothing written. A migration **Update** step follows the
+  before, both were dropped without an error (the record was missing, the array stored empty). A JSON value for a
+  `Record` that is not such an object (an object without a readable `ckRecordId` - missing, empty or not a string -, an
+  array, a text) is dropped as before; an array element that is not such an object for a `RecordArray` is refused,
+  nothing written. A migration **Update** step follows the
   same rule for `String` attributes: a JSON object or array for a `String` attribute fails the step before any entity
   is replaced ("Migration update rejected: … is a String, but the value is a list or a record"); before, it was stored
   as raw JSON text.

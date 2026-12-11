@@ -522,36 +522,52 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
-    public async Task SystemUpsert_ListForARecordAttribute_IsRefused_AndWritesNothing()
+    public async Task SystemUpsert_ListForARecordAttribute_IsDropped_AndTheRestIsWritten()
     {
         var h = new Harness();
         var stored = h.Store();
         var entryInAList = new List<object> { EntryDto("k", "A1") };
         h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", entryInAList)));
 
-        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
-            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
-            blankingPolicy: RtImportBlankingPolicy.Allow));
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
 
-        Assert.Contains("'OneEntry'", refusal.Message);
-        Assert.Contains("is a Record", refusal.Message);
-        Assert.Empty(h.Written);
+        var written = Assert.Single(h.Written);
+        Assert.Equal("n", written.Attributes["Name"]);
+        Assert.False(written.Attributes.TryGetValue("OneEntry", out var droppedEntry) && droppedEntry != null);
     }
 
     [Fact]
-    public async Task SystemUpsert_TextForARecordAttribute_IsRefused_AndWritesNothing()
+    public async Task SystemUpsert_TextForARecordAttribute_IsDropped_AndTheRestIsWritten()
     {
         var h = new Harness();
         var stored = h.Store();
         h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", "not a record")));
 
-        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
-            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
-            blankingPolicy: RtImportBlankingPolicy.Allow));
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
 
-        Assert.Contains("'OneEntry'", refusal.Message);
-        Assert.Contains("is a Record", refusal.Message);
-        Assert.Empty(h.Written);
+        var written = Assert.Single(h.Written);
+        Assert.Equal("n", written.Attributes["Name"]);
+        Assert.False(written.Attributes.TryGetValue("OneEntry", out var droppedEntry) && droppedEntry != null);
+    }
+
+    [Fact]
+    public async Task SystemUpsert_TextForARecordMemberOfARecord_IsDropped_AndTheRestOfTheRecordIsWritten()
+    {
+        var h = new Harness();
+        var stored = h.Store();
+        var wrapper = new RtRecordTcDto { CkRecordId = Wrapper.CkRecordId.ToRtCkId() };
+        wrapper.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Note"), Value = "kept note" });
+        wrapper.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Inner"), Value = "not a record" });
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("Wrapped", wrapper)));
+
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
+
+        var writtenWrapper = Assert.IsType<RtRecord>(Assert.Single(h.Written).Attributes["Wrapped"]);
+        Assert.Equal("kept note", writtenWrapper.Attributes["Note"]);
+        Assert.False(writtenWrapper.Attributes.TryGetValue("Inner", out var droppedInner) && droppedInner != null);
     }
 
     [Theory]
@@ -682,40 +698,40 @@ public class ImportRtModelCommandRecordMemberAccessTests : IDisposable
     }
 
     [Fact]
-    public async Task SystemUpsert_JsonElementObjectWithoutRecordIdForARecordAttribute_IsRefused_AndWritesNothing()
+    public async Task SystemUpsert_JsonElementObjectWithoutRecordIdForARecordAttribute_IsDropped_AndTheRestIsWritten()
     {
         var h = new Harness();
         var stored = h.Store();
         var objectWithoutRecordId = ToMigrationJsonElement(new { label = "A1" });
         h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", objectWithoutRecordId)));
 
-        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
-            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
-            blankingPolicy: RtImportBlankingPolicy.Allow));
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
 
-        Assert.Contains("'OneEntry'", refusal.Message);
-        Assert.Contains("is a Record", refusal.Message);
-        Assert.Empty(h.Written);
+        var written = Assert.Single(h.Written);
+        Assert.Equal("n", written.Attributes["Name"]);
+        Assert.False(written.Attributes.TryGetValue("OneEntry", out var droppedEntry) && droppedEntry != null);
     }
 
     [Theory]
     [InlineData("{\"ckRecordId\":5,\"attributes\":[]}")]
     [InlineData("{\"ckRecordId\":\"\",\"attributes\":[]}")]
-    public async Task SystemUpsert_JsonElementObjectWithAnUnreadableRecordIdForARecordAttribute_IsRefused_AndWritesNothing(
-        string recordJson)
+    [InlineData("[\"first\",\"second\"]")]
+    [InlineData("\"a text\"")]
+    public async Task SystemUpsert_JsonElementThatIsNoReadableRecordForARecordAttribute_IsDropped_AndTheRestIsWritten(
+        string valueJson)
     {
         var h = new Harness();
         var stored = h.Store();
-        var objectWithUnreadableRecordId = System.Text.Json.JsonDocument.Parse(recordJson).RootElement.Clone();
-        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", objectWithUnreadableRecordId)));
+        var jsonValue = System.Text.Json.JsonDocument.Parse(valueJson).RootElement.Clone();
+        h.YamlReturns(HolderDto(stored.RtId, ("Name", "n"), ("OneEntry", jsonValue)));
 
-        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => h.CreateCommand().ImportAsync(h.Repository,
-            TempFile(), ExchangeMimeTypes.MimeTypeYaml, ImportStrategy.Upsert,
-            blankingPolicy: RtImportBlankingPolicy.Allow));
+        await h.CreateCommand().ImportAsync(h.Repository, TempFile(), ExchangeMimeTypes.MimeTypeYaml,
+            ImportStrategy.Upsert, blankingPolicy: RtImportBlankingPolicy.Allow);
 
-        Assert.Contains("'OneEntry'", refusal.Message);
-        Assert.Contains("is a Record", refusal.Message);
-        Assert.Empty(h.Written);
+        var written = Assert.Single(h.Written);
+        Assert.Equal("n", written.Attributes["Name"]);
+        Assert.False(written.Attributes.TryGetValue("OneEntry", out var droppedEntry) && droppedEntry != null);
     }
 
     [Fact]

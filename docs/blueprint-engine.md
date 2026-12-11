@@ -248,15 +248,17 @@ stream handed every pending entity out again with each further entity of a file 
   one), and a list or a record as an element of a `StringArray` attribute; before, `Convert.ToString` stored the .NET
   type name or the JSON text. An element of a `RecordArray` attribute or record member that is not a record is
   refused the same way (before: `InvalidCastException`), and so is a single record or a text (also an empty one) given
-  for a `RecordArray` instead of a list (before: stored as an empty list, over the stored records on an upsert). A value for a `Record` that is not
-  a record (a list or a scalar) or a record without `ckRecordId` is refused as "not a readable record" (before: dropped,
-  or a `NullReferenceException`).
+  for a `RecordArray` instead of a list (before: stored as an empty list, over the stored records on an upsert). A record
+  without `ckRecordId` for a `Record` is refused as "not a readable record" (before: a `NullReferenceException`). A value
+  for a `Record` that is not a record (a list, a text or another scalar) is dropped without an error, and the rest of the
+  entity or record is written.
 - **Records from a migration Add step**: `BlueprintMigrationExecutor` reads `step.Data` with System.Text.Json, so a
   record value reaches the import as a `JsonElement`. The import stores a `Record` attribute given as a JSON object with
   `ckRecordId` and a `RecordArray` given as a JSON array of such objects (read into `RtRecordTcDto`, nested members
   included); a YAML seed and the JSON import already deliver `RtRecordTcDto`. Refused (`ExchangeException`, nothing
-  written): a JSON object without a readable `ckRecordId` (missing, empty or not a string) for a `Record`, and an array element that is not such an object
-  for a `RecordArray`. Before, both shapes were dropped without an error. An **Update step** follows the import's rule
+  written): an array element that is not such an object for a `RecordArray` (before: dropped without an error). A JSON
+  value for a `Record` that is not such an object (an object without a readable `ckRecordId` - missing, empty or not a
+  string -, an array, a text) is dropped without an error, as before. An **Update step** follows the import's rule
   for `String` attributes (`StructuredAttributeValueRule`, shared with the import): a JSON object or array for a `String`
   attribute fails the whole step before the first entity is replaced (`ExchangeException`, "Migration update rejected:
   attribute '<name>' of type '<type>' is a String, but the value is a list or a record"); before, it was stored as raw

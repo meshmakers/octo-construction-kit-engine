@@ -379,7 +379,7 @@ internal class ContentGenerator(
                 var parameters = string.Join(", ", (method.Definition.Parameters ?? []).Select(p =>
                     $"{p.Name}{(p.IsOptional ? "?" : "")}: {p.ValueType}"));
                 await outputFile.WriteLineAsync(
-                        $"| {method.Definition.MethodId}{(method.Visibility == CkVisibilityDto.Internal ? " (internal)" : "")}{HandlerMarker(method.Definition)}{ModeMarker(method.Definition)}{ReplacesGenericCreateMarker(method.Definition)}{DataAccessMarker(method)} | {method.Definition.Kind} | {parameters} | " +
+                        $"| {method.Definition.MethodId}{(method.Visibility == CkVisibilityDto.Internal ? " (internal)" : "")}{HandlerMarker(method.Definition)}{ModeMarker(method.Definition)}{ReplacesGenericCreateMarker(method.Definition)}{DataAccessMarker(method)}{CallerKeysMarker(method)} | {method.Definition.Kind} | {parameters} | " +
                         $"{ResultText(method.Definition)} | {method.DeclaringCkTypeId.ToRtCkId().SemanticVersionedFullName} |")
                     .ConfigureAwait(false);
             }
@@ -406,6 +406,14 @@ internal class ContentGenerator(
     /// </summary>
     private static string DataAccessMarker(CkMethodGraph method) =>
         method.DataAccess == CkMethodDataAccessDto.Read ? " (data access: Read)" : "";
+
+    /// <summary>
+    ///     <c> (parent-tenant administration)</c> and <c> (any caller of the tenant)</c> for a method that declares the caller
+    ///     keys; empty otherwise, so the documentation of existing models is unchanged.
+    /// </summary>
+    private static string CallerKeysMarker(CkMethodGraph method) =>
+        (method.AllowParentTenantAdministration ? " (parent-tenant administration)" : "") +
+        (method.AnyTenantCaller ? " (any caller of the tenant)" : "");
 
     /// <summary>
     ///     AB#6877: <c> (handler: pipeline)</c> for a method that is not implemented by a service; empty for the default,

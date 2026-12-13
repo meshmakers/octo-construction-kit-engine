@@ -89,6 +89,7 @@ public class CkV2SchemaTests
                 authorization:
                   roles: [ Reader ]
                   dataAccess: Read
+                  allowParentTenantAdministration: true
         records:
           - recordId: Address
             attributes:
@@ -195,6 +196,11 @@ public class CkV2SchemaTests
         Assert.Equal(CkMethodModes.Async, changePassword.Execution.Mode);
         Assert.Null(user.Methods[2].Execution!.Mode);
         Assert.Equal(CkMethodModes.Sync, CkMethodModes.Effective(user.Methods[2].Execution!.Mode));
+        // The caller keys are read as authored; an omitted key is false.
+        Assert.True(user.Methods[3].Authorization!.AllowParentTenantAdministration);
+        Assert.False(user.Methods[3].Authorization!.AnyTenantCaller);
+        Assert.False(changePassword.Authorization.AllowParentTenantAdministration);
+        Assert.False(changePassword.Authorization.AnyTenantCaller);
     }
 
     [Theory]

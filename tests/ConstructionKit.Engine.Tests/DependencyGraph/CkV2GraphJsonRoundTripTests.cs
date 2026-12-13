@@ -169,6 +169,37 @@ public class CkV2GraphJsonRoundTripTests(ITestOutputHelper output) : CkV2Resolve
     }
 
     [Fact]
+    public async Task CallerKeys_SurviveTheCacheJson_AndAreNotWrittenWhenFalse()
+    {
+        var model = Model();
+        Type(model, "Account").Methods!.Single(m => m.MethodId == "Lock-1").Authorization =
+            new CkMethodAuthorizationDto { Roles = ["TenantManagement"], AllowParentTenantAdministration = true };
+        Type(model, "Principal").Methods!.Single(m => m.MethodId == "Unlock-1").Authorization =
+            new CkMethodAuthorizationDto { AnyTenantCaller = true };
+        var operationResult = new OperationResult();
+        var graph = Resolve(model, operationResult);
+        Assert.Empty(operationResult.Messages);
+
+        var cache = await RoundTripAsync(graph);
+
+        var methods = cache.GetRtCkType("target", new RtCkId<CkTypeId>($"{M}/Account")).AllMethods;
+        Assert.True(methods["Lock-1"].AllowParentTenantAdministration);
+        Assert.False(methods["Lock-1"].AnyTenantCaller);
+        Assert.True(methods["Unlock-1"].AnyTenantCaller);
+        Assert.False(methods["Unlock-1"].AllowParentTenantAdministration);
+
+        // A model that does not use the keys writes none into the cache JSON.
+        var plainSource = new CkCacheService(NullLogger<CkCacheService>.Instance);
+        plainSource.CreateTenant("plain");
+        plainSource.LoadCkModelGraph("plain", Resolve(Model(), new OperationResult()));
+        using var stream = new MemoryStream();
+        await plainSource.SaveCacheAsync("plain", stream);
+        var json = Encoding.UTF8.GetString(stream.ToArray());
+        Assert.DoesNotContain("allowParentTenantAdministration", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("anyTenantCaller", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public async Task DataAccess_SurvivesTheCacheJson_AndOmittedMeansWriteWithoutAKey()
     {
         var model = Model();

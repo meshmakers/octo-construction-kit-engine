@@ -71,4 +71,18 @@ public sealed record CkMethodGraph(CkId<CkTypeId> DeclaringCkTypeId, CkMethodDto
     /// </summary>
     [JsonIgnore]
     public CkMethodDataAccessDto DataAccess => CkMethodAuthorization.Resolve(Definition.Authorization);
+
+    /// <summary>
+    ///     True when the method declares <c>authorization.allowParentTenantAdministration</c>: a parent tenant's
+    ///     administrator may call it on a registered child tenant.
+    /// </summary>
+    [JsonIgnore]
+    public bool AllowParentTenantAdministration => Definition.Authorization?.AllowParentTenantAdministration == true;
+
+    /// <summary>
+    ///     True when the method declares <c>authorization.anyTenantCaller</c>: every user of the tenant may call it
+    ///     without one of the declared roles.
+    /// </summary>
+    [JsonIgnore]
+    public bool AnyTenantCaller => Definition.Authorization?.AnyTenantCaller == true;
 }

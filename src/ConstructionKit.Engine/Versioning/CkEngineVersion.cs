@@ -53,6 +53,17 @@ public static class CkEngineVersion
     public const string DataAccessMinEngineVersion = "3.5.40";
 
     /// <summary>
+    ///     The lowest engine version that reads a method's caller keys <c>authorization.allowParentTenantAdministration</c>
+    ///     and <c>authorization.anyTenantCaller</c>: the first libs release that contains the fields. An older engine would
+    ///     drop the unknown keys silently (the method would then refuse the callers the keys admit), so a model that sets
+    ///     either key on any method carries this value as <c>minEngineVersion</c> and older engines refuse it with message
+    ///     126, which names the cause instead of a silent refusal. Models that do not use the keys keep their other minimum.
+    ///     <b>Must equal the number of the release that first ships the fields</b> (the next patch after the last
+    ///     <c>r3.5.x</c> tag at merge time); raise it before merging when a release was cut in between.
+    /// </summary>
+    public const string MethodCallerKeysMinEngineVersion = "3.5.108";
+
+    /// <summary>
     ///     The lowest engine version that reads a method's <c>execution.mode</c> (AB#6925): the first libs release that
     ///     contains the field. An older CK v2 engine would drop the unknown key silently and run an <c>async</c> method
     ///     as a synchronous call, so a model that sets the key on any method (also <c>sync</c>) carries this value as
@@ -116,7 +127,7 @@ public static class CkEngineVersion
     ///     The <c>minEngineVersion</c> the compiler writes for a model: <see cref="CkV2MinEngineVersion" /> for a
     ///     <c>ckLanguage: 2</c> or range-retaining model, <see cref="ReplacesGenericCreateMinEngineVersion" /> when a
     ///     method sets <c>replacesGenericCreate</c>, the higher feature minimum when a method marks its result
-    ///     <c>sensitive</c>, declares <c>authorization.dataAccess</c> or sets <c>execution.mode</c>, or a type declares
+    ///     <c>sensitive</c>, declares <c>authorization.dataAccess</c>, a caller key or sets <c>execution.mode</c>, or a type declares
     ///     <c>writeAccess</c>, otherwise
     ///     <c>null</c> (v1 output unchanged).
     /// </summary>
@@ -143,11 +154,20 @@ public static class CkEngineVersion
             model.Types?.Any(t => t.Methods?.Any(m => m.Execution?.Mode != null) == true) == true ||
             model.Interfaces?.Any(i => i.Methods?.Any(m => m.Execution?.Mode != null) == true) == true;
         required = usesExecutionMode ? Max([required, ExecutionModeMinEngineVersion]) : required;
+        // A model that sets a caller key ('allowParentTenantAdministration', 'anyTenantCaller') on any method needs an
+        // engine that knows it.
+        var usesCallerKeys =
+            model.Types?.Any(t => t.Methods?.Any(UsesCallerKey) == true) == true ||
+            model.Interfaces?.Any(i => i.Methods?.Any(UsesCallerKey) == true) == true;
+        required = usesCallerKeys ? Max([required, MethodCallerKeysMinEngineVersion]) : required;
         // AB#8574: a model that restricts the writers of any type needs an engine that enforces it; an older engine would
         // ignore the restriction.
         var usesWriteAccess = model.Types?.Any(t => t.WriteAccess != null) == true;
         return usesWriteAccess ? Max([required, WriteAccessMinEngineVersion]) : required;
     }
+
+    private static bool UsesCallerKey(CkMethodDto method) =>
+        method.Authorization is { AllowParentTenantAdministration: true } or { AnyTenantCaller: true };
 
     /// <summary>
     ///     The highest of several <c>minEngineVersion</c> values (<c>null</c> entries ignored; <c>null</c> when none).

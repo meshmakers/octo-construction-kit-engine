@@ -511,6 +511,128 @@ public class MethodRowTests
         Assert.All(classified.Where(c => c.Change.Property == "authorization"), c => Assert.Equal(CkSemVerLevel.None, c.Level));
     }
 
+    [Theory]
+    [InlineData("type")]
+    [InlineData("interface")]
+    public void M20_AllowParentTenantAdministration_FalseToTrue_IsMinorAndRequiresAnAcknowledgement(string owner)
+    {
+        // Omitted = false; declaring the key widens who may call the method.
+        var classified = Change(owner, m => m.Authorization!.AllowParentTenantAdministration = true);
+
+        var change = Assert.Single(classified, c => c.Change.Property == "allowParentTenantAdministration");
+        Assert.Equal(CkSemVerLevel.Minor, change.Level);
+        Assert.Equal("false", change.Change.OldValue);
+        Assert.Equal("true", change.Change.NewValue);
+        Assert.True(change.RequiresAcknowledge);
+        Assert.True(change.IsBehavioural);
+        Assert.Contains("method access widened", change.Reason);
+        Assert.Contains("row M20", change.Reason);
+        Assert.Equal(CkSemVerLevel.Minor, Required(classified));
+        Assert.EndsWith("/ChangePassword-1", change.Change.ElementId, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("type")]
+    [InlineData("interface")]
+    public void M20_AllowParentTenantAdministration_TrueToFalse_IsMajorAndNotAcknowledgeable(string owner)
+    {
+        var baseline = Model();
+        Method(baseline, owner).Authorization!.AllowParentTenantAdministration = true;
+
+        var change = Assert.Single(Classify(baseline, Model()), c => c.Change.Property == "allowParentTenantAdministration");
+
+        Assert.Equal(CkSemVerLevel.Major, change.Level);
+        Assert.False(change.RequiresAcknowledge);
+        Assert.Equal("true", change.Change.OldValue);
+        Assert.Equal("false", change.Change.NewValue);
+    }
+
+    [Fact]
+    public void M20_AllowParentTenantAdministration_DeclaredWithTheBlockAdded_IsStillItsOwnMinorChange()
+    {
+        var noBlock = Model();
+        Method(noBlock, "type").Authorization = null;
+        var withKey = Model();
+        Method(withKey, "type").Authorization = new CkMethodAuthorizationDto { AllowParentTenantAdministration = true };
+
+        var change = Assert.Single(Classify(noBlock, withKey), c => c.Change.Property == "allowParentTenantAdministration");
+
+        Assert.Equal(CkSemVerLevel.Minor, change.Level);
+        Assert.True(change.RequiresAcknowledge);
+    }
+
+    [Fact]
+    public void M20_AllowParentTenantAdministration_Unchanged_IsNoChange()
+    {
+        var baseline = Model();
+        Method(baseline, "type").Authorization!.AllowParentTenantAdministration = true;
+        var current = Model();
+        Method(current, "type").Authorization!.AllowParentTenantAdministration = true;
+
+        Assert.DoesNotContain(Classify(baseline, current), c => c.Change.Property == "allowParentTenantAdministration");
+    }
+
+    [Theory]
+    [InlineData("type")]
+    [InlineData("interface")]
+    public void M21_AnyTenantCaller_FalseToTrue_IsMinorAndRequiresAnAcknowledgement(string owner)
+    {
+        // Omitted = false; declaring the key widens who may call the method.
+        var classified = Change(owner, m => m.Authorization!.AnyTenantCaller = true);
+
+        var change = Assert.Single(classified, c => c.Change.Property == "anyTenantCaller");
+        Assert.Equal(CkSemVerLevel.Minor, change.Level);
+        Assert.Equal("false", change.Change.OldValue);
+        Assert.Equal("true", change.Change.NewValue);
+        Assert.True(change.RequiresAcknowledge);
+        Assert.True(change.IsBehavioural);
+        Assert.Contains("method access widened", change.Reason);
+        Assert.Contains("row M21", change.Reason);
+        Assert.Equal(CkSemVerLevel.Minor, Required(classified));
+        Assert.EndsWith("/ChangePassword-1", change.Change.ElementId, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("type")]
+    [InlineData("interface")]
+    public void M21_AnyTenantCaller_TrueToFalse_IsMajorAndNotAcknowledgeable(string owner)
+    {
+        var baseline = Model();
+        Method(baseline, owner).Authorization!.AnyTenantCaller = true;
+
+        var change = Assert.Single(Classify(baseline, Model()), c => c.Change.Property == "anyTenantCaller");
+
+        Assert.Equal(CkSemVerLevel.Major, change.Level);
+        Assert.False(change.RequiresAcknowledge);
+        Assert.Equal("true", change.Change.OldValue);
+        Assert.Equal("false", change.Change.NewValue);
+    }
+
+    [Fact]
+    public void M21_AnyTenantCaller_DeclaredWithTheBlockAdded_IsStillItsOwnMinorChange()
+    {
+        var noBlock = Model();
+        Method(noBlock, "type").Authorization = null;
+        var withKey = Model();
+        Method(withKey, "type").Authorization = new CkMethodAuthorizationDto { AnyTenantCaller = true };
+
+        var change = Assert.Single(Classify(noBlock, withKey), c => c.Change.Property == "anyTenantCaller");
+
+        Assert.Equal(CkSemVerLevel.Minor, change.Level);
+        Assert.True(change.RequiresAcknowledge);
+    }
+
+    [Fact]
+    public void M21_AnyTenantCaller_Unchanged_IsNoChange()
+    {
+        var baseline = Model();
+        Method(baseline, "type").Authorization!.AnyTenantCaller = true;
+        var current = Model();
+        Method(current, "type").Authorization!.AnyTenantCaller = true;
+
+        Assert.DoesNotContain(Classify(baseline, current), c => c.Change.Property == "anyTenantCaller");
+    }
+
     [Fact]
     public void M18_NewMethodThatDeclaresRead_IsAMethodAddition()
     {

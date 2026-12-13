@@ -198,6 +198,14 @@
             "Write"
           ],
           "description": "AB#7036: the data permission a caller needs on the target record. Read = the method only reads its target, a read grant suffices. Omitted = Write (a write grant is needed). Not allowed together with replacesGenericCreate (a create is a write; message 135). Requires ckLanguage: 2."
+        },
+        "allowParentTenantAdministration": {
+          "type": "boolean",
+          "description": "True when an administrator of a parent tenant (user token of the parent, one of the declared roles) may call the method on a registered child tenant. Default false. Needs a non-empty roles list and no anyTenantCaller (message 104). Requires ckLanguage: 2."
+        },
+        "anyTenantCaller": {
+          "type": "boolean",
+          "description": "True when every user of the tenant (octo_api, the declared scopes and a sub claim) may call the method without a role. Default false (the roles decide). Not allowed together with roles or allowParentTenantAdministration (message 104). Requires ckLanguage: 2."
         }
       },
       "additionalProperties": false

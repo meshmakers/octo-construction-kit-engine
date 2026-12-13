@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#10955** (security) - two optional caller keys on the `authorization` block of a CK v2 method, both `bool`, default
+  `false`: `allowParentTenantAdministration` (an administrator of a parent tenant - user token of the parent, one of the
+  declared roles - may call the method on a registered child tenant; the services enforce the hierarchy rule) and
+  `anyTenantCaller` (every user of the tenant with `octo_api`, the declared scopes and a `sub` may call the method without
+  a role). Compile rule message 104: `allowParentTenantAdministration` needs a non-empty `roles` list, `anyTenantCaller`
+  excludes `roles`, the two keys exclude each other; message 90 in a `ckLanguage` 1 model. SemVer rows M20/M21
+  (`false` -> `true` Minor + acknowledge, "security: method access widened"; `true` -> `false` Major). A model that sets
+  either key carries `minEngineVersion` `CkEngineVersion.MethodCallerKeysMinEngineVersion` (`3.5.108`; raise it before
+  merging when a release was cut in between). `CkMethodGraph.AllowParentTenantAdministration` / `AnyTenantCaller`; the
+  docs generator marks such methods. Models that do not use the keys compile byte-identically. The model-language keys
+  need a schema release before a catalog model uses them.
+
 - **AB#6550** (security) - seed guards for blueprint operations. New host interface `IBlueprintSeedGuard`
   (`Runtime.Contracts/Blueprints`): `ApplyBlueprintAsync` asks every registered guard for the seed of the root and every
   imported dependency blueprint, `ApplyUpdateAsync` for the target seed, before anything is written; a refusal fails the

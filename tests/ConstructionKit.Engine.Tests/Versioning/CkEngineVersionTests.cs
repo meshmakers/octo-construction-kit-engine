@@ -254,6 +254,50 @@ public class CkEngineVersionTests(ITestOutputHelper output) : CkV2ResolverTestBa
             Version.Parse(CkEngineVersion.ReplacesGenericCreateMinEngineVersion)));
     }
 
+    // ── caller keys: allowParentTenantAdministration / anyTenantCaller ─────────────
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void RequiredMinEngineVersion_RaisedWhenAMethodSetsACallerKey(bool parent, bool anyCaller)
+    {
+        var plain = Model();
+        Assert.Equal(CkEngineVersion.CkV2MinEngineVersion, CkEngineVersion.GetRequiredMinEngineVersion(plain));
+
+        var declared = Model();
+        var authorization = Type(declared, "Principal").Methods!.Single(m => m.MethodId == "ChangePassword-1").Authorization!;
+        authorization.AllowParentTenantAdministration = parent;
+        authorization.AnyTenantCaller = anyCaller;
+        Assert.Equal(CkEngineVersion.MethodCallerKeysMinEngineVersion, CkEngineVersion.GetRequiredMinEngineVersion(declared));
+        Assert.True(Version.Parse(CkEngineVersion.MethodCallerKeysMinEngineVersion) >
+                    Version.Parse(CkEngineVersion.WriteAccessMinEngineVersion));
+
+        // An interface method counts too.
+        var onInterface = Model();
+        (onInterface.Interfaces ??= []).Add(new CkInterfaceDto
+        {
+            InterfaceId = "Backups-1",
+            Methods = [new() { MethodId = "Dump-1", Authorization = new() { Roles = ["Admin"], AllowParentTenantAdministration = parent, AnyTenantCaller = anyCaller } }]
+        });
+        Assert.Equal(CkEngineVersion.MethodCallerKeysMinEngineVersion, CkEngineVersion.GetRequiredMinEngineVersion(onInterface));
+    }
+
+    [Fact]
+    public void Code126_ModelWithACallerKey_IsRefusedByAnEngineThatPredatesTheField()
+    {
+        var model = Model();
+        Type(model, "Principal").Methods!.Single(m => m.MethodId == "ChangePassword-1").Authorization!
+            .AllowParentTenantAdministration = true;
+        model.MinEngineVersion = CkEngineVersion.GetRequiredMinEngineVersion(model);
+        var operationResult = new OperationResult();
+        var first = Version.Parse(CkEngineVersion.MethodCallerKeysMinEngineVersion);
+        var predating = new Version(first.Major, first.Minor, first.Build - 1);
+
+        Assert.False(CkEngineVersion.CheckModel(model, "loc", operationResult, predating));
+        Assert.Equal(126, Assert.Single(operationResult.Messages).MessageNumber);
+        Assert.True(CkEngineVersion.CheckModel(model, "loc", new OperationResult(), first));
+    }
+
     // ── authorization.dataAccess (AB#7036) ──────────────────────────────────────────
 
     [Fact]

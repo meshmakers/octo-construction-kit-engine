@@ -173,6 +173,29 @@ equal the number of the release that first ships the field (the next patch after
 the last tag). Tests: `CkV2MethodResolverTests` (`Code135_*`), `CkV2CompileTests.DataAccess_*`, `CkV2GraphJsonRoundTripTests.DataAccess_*`,
 `CkV2GeneratedContractsTests`, `CkEngineVersionTests`, `MethodRowTests.M18_*`, `CkV2SchemaTests`.
 
+**Method caller keys `authorization.allowParentTenantAdministration` / `authorization.anyTenantCaller`** touch points, same
+numbering (both live on `CkMethodAuthorizationDto`, next to `roles` / `allowSelf` / `scopes` / `dataAccess`; `bool`, omitted =
+`false`; they widen **who** may call a method — the parent-tenant rule and the role bypass are enforced by the services'
+method authorization, nothing in the engine enforces them): (1) method schema `CkMethodAuthorization.allowParentTenantAdministration`
+/ `.anyTenantCaller` (boolean; the model-language keys need a **schema release** at schemas.meshmakers.cloud, a catalog model
+must not use them before that; an older compiler refuses them loudly because the definition has `additionalProperties: false`);
+(2) compiled schema via the shared `$ref`; (3) `CkMethodAuthorizationDto.AllowParentTenantAdministration` / `.AnyTenantCaller`
+(`OmitDefaults` in YAML, `JsonIgnore(WhenWritingDefault)` in JSON, so models that do not use the keys serialize
+byte-identically); (4) copied by reference with `Methods`; (5) `CkMethodGraph.AllowParentTenantAdministration` / `.AnyTenantCaller`
+(`[JsonIgnore]`, derived from the serialized definition); (6) message 104 (`InheritanceResolver.ValidateMethodCallerKeys`:
+`allowParentTenantAdministration` without roles, `anyTenantCaller` with roles, both keys) and message 90 in a v1 model
+(`ElementResolver.CheckCkLanguage`, features `authorization.allowParentTenantAdministration` / `authorization.anyTenantCaller`);
+(7) diff properties `allowParentTenantAdministration` / `anyTenantCaller` (effective values, emitted independently of the
+authorization block), classifier rows **M20** / **M21** (`false` → `true` Minor + `requiresAcknowledge` + behavioural
+"security: method access widened"; `true` → `false` Major), guard probes, the method `signature` summary appends the key name
+only when set; (8) —; (9) `Types.md` marks a method `(parent-tenant administration)` / `(any caller of the tenant)`;
+(10) engine-mongodb `CkMethodAuthorization` map (reflection gate); (11) asset-repo CK meta: follow-up, not needed for
+enforcement; (12) Studio: follow-up. **minEngineVersion:** `CkEngineVersion.MethodCallerKeysMinEngineVersion` for a model in
+which any type **or interface** method sets either key; must equal the release that first ships the fields. Tests:
+`CkV2MethodResolverTests` (`Code104_CallerKeys*`, `Code104_*CallerKeys*`, `Code90_CallerKey*`),
+`CkV2GraphJsonRoundTripTests.CallerKeys_*`, `CkV2SchemaTests`, `CkEngineVersionTests` (`*CallerKey*`), `MethodRowTests.M20_*`
+/ `M21_*`.
+
 **Type `writeAccess` touch points**, same numbering (the block lives on `CkTypeDto.WriteAccess`,
 `CkTypeWriteAccessDto { Principals, Channels }`, constants `CkWritePrincipals`; `null` = omitted = unrestricted, so
 existing models serialize byte-identically; full description `docs/data-permissions.md`): (1) type schema

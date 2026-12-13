@@ -319,6 +319,34 @@ public class CkMethodAuthorizationDto
     [JsonConverter(typeof(JsonStringEnumConverter))]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CkMethodDataAccessDto? DataAccess { get; set; }
+
+    /// <summary>
+    ///     True when an administrator of a <b>parent</b> tenant may call the method on a registered child tenant: a user
+    ///     token (with <c>sub</c>) issued for tenant P may call it on tenant C when the tenant hierarchy names C a child of P
+    ///     and the caller holds one of the declared <see cref="Roles" /> (the same rule as REST endpoints marked
+    ///     <c>[AllowParentTenantAdministration]</c>). Default <c>false</c>: a call is accepted only with a token of its own
+    ///     tenant. The key widens who may call the method, so it is security-relevant for SemVer (row M20) and needs a
+    ///     non-empty <see cref="Roles" /> list and no <see cref="AnyTenantCaller" /> (message 104). Not serialized when
+    ///     <c>false</c>, so models that do not use the key serialize byte-identically; a model that sets it carries a raised
+    ///     <c>minEngineVersion</c> (<c>CkEngineVersion.MethodCallerKeysMinEngineVersion</c>). Requires <c>ckLanguage: 2</c>.
+    /// </summary>
+    [YamlMember(Alias = "allowParentTenantAdministration", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AllowParentTenantAdministration { get; set; }
+
+    /// <summary>
+    ///     True when every authenticated <b>user</b> of the method's tenant may call it, without one of the declared roles:
+    ///     the scope <c>octo_api</c> and the declared <see cref="Scopes" /> stay required, the caller token must carry a
+    ///     <c>sub</c> and be issued for the tenant of the call, and data permissions still filter what the handler reads or
+    ///     writes. Default <c>false</c>: the roles decide (default-deny). Service tokens (no <c>sub</c>) never pass through
+    ///     this key, and it never applies to a call of a parent tenant (<see cref="AllowParentTenantAdministration" />). Not
+    ///     allowed together with <see cref="Roles" /> or <see cref="AllowParentTenantAdministration" /> (message 104).
+    ///     Security-relevant for SemVer (row M21); serialization and <c>minEngineVersion</c> as for
+    ///     <see cref="AllowParentTenantAdministration" />. Requires <c>ckLanguage: 2</c>.
+    /// </summary>
+    [YamlMember(Alias = "anyTenantCaller", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool AnyTenantCaller { get; set; }
 }
 
 /// <summary>

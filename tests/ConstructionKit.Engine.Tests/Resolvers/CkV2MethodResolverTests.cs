@@ -802,6 +802,99 @@ public class CkV2MethodResolverTests(ITestOutputHelper output) : CkV2ResolverTes
         Assert.Equal($"{M}/Account.Lock-1", inherited.QualifiedMethodId);
     }
 
+    // ── caller keys: allowParentTenantAdministration / anyTenantCaller (message 104) ──
+
+    [Fact]
+    public void Code104_CallerKeys_ValidCombinations_OK_AndReachTheGraph()
+    {
+        var model = Model();
+        Type(model, "Tag").Methods =
+        [
+            new() { MethodId = "Dump-1", Kind = CkMethodKindDto.Static, Authorization = new() { Roles = ["TenantManagement"], AllowParentTenantAdministration = true } },
+            new() { MethodId = "Export-1", Kind = CkMethodKindDto.Static, Authorization = new() { AnyTenantCaller = true, Scopes = ["octo_api"] } },
+            new() { MethodId = "Plain-1", Kind = CkMethodKindDto.Static, Authorization = new() { Roles = ["Admin"] } }
+        ];
+
+        var operationResult = new OperationResult();
+        var graph = Resolve(model, operationResult);
+
+        Assert.Empty(operationResult.Messages);
+        var methods = graph.Types[$"{M}/Tag"].AllMethods;
+        Assert.True(methods["Dump-1"].AllowParentTenantAdministration);
+        Assert.False(methods["Dump-1"].AnyTenantCaller);
+        Assert.True(methods["Export-1"].AnyTenantCaller);
+        Assert.False(methods["Export-1"].AllowParentTenantAdministration);
+        Assert.False(methods["Plain-1"].AllowParentTenantAdministration);
+        Assert.False(methods["Plain-1"].AnyTenantCaller);
+    }
+
+    [Fact]
+    public void Code104_AllowParentTenantAdministrationWithoutRoles()
+    {
+        var model = Model();
+        Type(model, "Tag").Methods =
+        [
+            new() { MethodId = "Dump-1", Kind = CkMethodKindDto.Static, Authorization = new() { AllowParentTenantAdministration = true } }
+        ];
+
+        var message = Assert.Single(ResolveExpectingOnly(model, 104));
+        Assert.Contains("Dump-1", message.MessageText);
+        Assert.Contains("requires a non-empty 'roles' list", message.MessageText);
+    }
+
+    [Fact]
+    public void Code104_AnyTenantCallerTogetherWithRoles()
+    {
+        var model = Model();
+        Type(model, "Tag").Methods =
+        [
+            new() { MethodId = "Export-1", Kind = CkMethodKindDto.Static, Authorization = new() { Roles = ["Admin"], AnyTenantCaller = true } }
+        ];
+
+        var message = Assert.Single(ResolveExpectingOnly(model, 104));
+        Assert.Contains("Export-1", message.MessageText);
+        Assert.Contains("replaces the role check", message.MessageText);
+    }
+
+    [Fact]
+    public void Code104_BothCallerKeysTogether()
+    {
+        var model = Model();
+        Type(model, "Tag").Methods =
+        [
+            new()
+            {
+                MethodId = "Dump-1", Kind = CkMethodKindDto.Static,
+                Authorization = new() { Roles = ["TenantManagement"], AllowParentTenantAdministration = true, AnyTenantCaller = true }
+            }
+        ];
+
+        var message = Assert.Single(ResolveExpectingOnly(model, 104));
+        Assert.Contains("exclude each other", message.MessageText);
+    }
+
+    [Theory]
+    [InlineData(true, false, "authorization.allowParentTenantAdministration")]
+    [InlineData(false, true, "authorization.anyTenantCaller")]
+    public void Code90_CallerKeyInACkLanguage1Model(bool parent, bool anyCaller, string key)
+    {
+        var model = Model();
+        model.CkLanguage = 1;
+        Type(model, "Tag").Methods =
+        [
+            new()
+            {
+                MethodId = "Dump-1", Kind = CkMethodKindDto.Static,
+                Authorization = new() { Roles = parent ? ["TenantManagement"] : null, AllowParentTenantAdministration = parent, AnyTenantCaller = anyCaller }
+            }
+        ];
+
+        var operationResult = new OperationResult();
+        Resolve(model, operationResult);
+
+        Assert.Contains(operationResult.Messages, m => m.MessageNumber == 90 && m.MessageText.Contains(key));
+    }
+
     [Fact]
     public void Code90_FlagInACkLanguage1Model()
     {

@@ -516,6 +516,7 @@ internal class InheritanceResolver : IInheritanceResolver
             ValidateMethodReplacesGenericCreate(method, ckTypeId, location, operationResult, isInterfaceMethod,
                 isAbstractType);
             ValidateMethodDataAccess(method, ckTypeId, location, operationResult);
+            ValidateMethodCallerKeys(method, ckTypeId, location, operationResult);
 
             // N4 (AB#6338): role and scope names are compared as sets by the classifier and the F3.4 gateway; a name
             // with separators or spaces could be mistaken for several names or an empty one.
@@ -658,6 +659,46 @@ internal class InheritanceResolver : IInheritanceResolver
         if (reason != null)
         {
             operationResult.AddMessage(MessageCodes.CkMethodDataAccessInvalid(location, method.MethodId, ckTypeId,
+                reason));
+        }
+    }
+
+    /// <summary>
+    ///     Message 104: the two caller keys of <c>authorization</c> widen who may call a method, so their combination must
+    ///     be unambiguous. <c>allowParentTenantAdministration</c> needs a non-empty <c>roles</c> list (a parent tenant's
+    ///     caller is admitted only through a declared role, never through the administrator default) and no
+    ///     <c>anyTenantCaller</c>; <c>anyTenantCaller</c> replaces the role check, so declaring roles next to it is refused
+    ///     rather than silently ignored. The ckLanguage 2 requirement is message 90 (<c>ElementResolver</c>).
+    /// </summary>
+    private static void ValidateMethodCallerKeys(CkMethodDto method, object ckTypeId, string location,
+        OperationResult operationResult)
+    {
+        var authorization = method.Authorization;
+        if (authorization is null || (!authorization.AllowParentTenantAdministration && !authorization.AnyTenantCaller))
+        {
+            return;
+        }
+
+        var hasRoles = authorization.Roles?.Any(r => !string.IsNullOrWhiteSpace(r)) == true;
+        string? reason = null;
+        if (authorization.AllowParentTenantAdministration && authorization.AnyTenantCaller)
+        {
+            reason = "'allowParentTenantAdministration' and 'anyTenantCaller' exclude each other — a parent tenant's " +
+                     "caller is admitted only through a declared role";
+        }
+        else if (authorization.AllowParentTenantAdministration && !hasRoles)
+        {
+            reason = "'allowParentTenantAdministration: true' requires a non-empty 'roles' list — a parent tenant's " +
+                     "caller is admitted only through a declared role";
+        }
+        else if (authorization.AnyTenantCaller && hasRoles)
+        {
+            reason = "'anyTenantCaller: true' replaces the role check — remove 'roles' or the key";
+        }
+
+        if (reason != null)
+        {
+            operationResult.AddMessage(MessageCodes.CkMethodAuthorizationInvalid(location, method.MethodId, ckTypeId,
                 reason));
         }
     }

@@ -138,7 +138,9 @@ public class CkModelDiffService : ICkModelDiffService
             [typeof(CkMethodAuthorizationDto)] =
             [
                 nameof(CkMethodAuthorizationDto.Roles), nameof(CkMethodAuthorizationDto.AllowSelf),
-                nameof(CkMethodAuthorizationDto.Scopes), nameof(CkMethodAuthorizationDto.DataAccess)
+                nameof(CkMethodAuthorizationDto.Scopes), nameof(CkMethodAuthorizationDto.DataAccess),
+                nameof(CkMethodAuthorizationDto.AllowParentTenantAdministration),
+                nameof(CkMethodAuthorizationDto.AnyTenantCaller)
             ],
             [typeof(CkMethodExecutionDto)] =
             [
@@ -241,7 +243,7 @@ public class CkModelDiffService : ICkModelDiffService
         string[] methodProperties =
         [
             "description", "signature", "visibility", "kind", "replacesGenericCreate", "result", "resultSensitive", "timeoutSeconds", "idempotent", "handler", "mode", "authorization",
-            "roles", "scopes", "allowSelf", "dataAccess"
+            "roles", "scopes", "allowSelf", "dataAccess", "allowParentTenantAdministration", "anyTenantCaller"
         ];
         Element(CkModelElementKind.TypeMethod, methodProperties);
         Element(CkModelElementKind.Attribute, "valueType", "valueCkRecordId", "valueCkEnumId", "defaultValues",
@@ -631,6 +633,15 @@ public class CkModelDiffService : ICkModelDiffService
                     CkMethodAuthorization.Resolve(baselineMethod.Authorization).ToString(),
                     CkMethodAuthorization.Resolve(currentMethod.Authorization).ToString());
 
+                // Rows M20/M21: the caller keys (omitted = false), independent of the authorization block like
+                // dataAccess, so a block added or removed does not hide a change of who may call the method.
+                AddModified(methodChanges, kind, id, "allowParentTenantAdministration",
+                    baselineMethod.Authorization?.AllowParentTenantAdministration ?? false,
+                    currentMethod.Authorization?.AllowParentTenantAdministration ?? false);
+                AddModified(methodChanges, kind, id, "anyTenantCaller",
+                    baselineMethod.Authorization?.AnyTenantCaller ?? false,
+                    currentMethod.Authorization?.AnyTenantCaller ?? false);
+
                 DiffElements(methodChanges, CkModelElementKind.MethodParameter, baselineMethod.Parameters,
                     currentMethod.Parameters, p => $"{id}/{p.Name}",
                     (parameterChanges, parameterId, baselineParameter, currentParameter) =>
@@ -710,7 +721,9 @@ public class CkModelDiffService : ICkModelDiffService
             ? "none"
             : $"roles [{string.Join(", ", RoleSet(method.Authorization.Roles).OrderBy(r => r, StringComparer.Ordinal))}], allowSelf " +
               $"{FormatBool(method.Authorization.AllowSelf)}, scopes [{string.Join(", ", method.Authorization.Scopes ?? [])}]" +
-              (CkMethodAuthorization.Resolve(method.Authorization) == CkMethodDataAccessDto.Read ? ", dataAccess Read" : "");
+              (CkMethodAuthorization.Resolve(method.Authorization) == CkMethodDataAccessDto.Read ? ", dataAccess Read" : "") +
+              (method.Authorization.AllowParentTenantAdministration ? ", allowParentTenantAdministration" : "") +
+              (method.Authorization.AnyTenantCaller ? ", anyTenantCaller" : "");
         var timeout = (method.Execution?.TimeoutSeconds ?? CkMethodExecutionDto.DefaultTimeoutSeconds)
             .ToString(CultureInfo.InvariantCulture);
         return $"{method.Kind} ({parameters}) -> {result}; errors [{errors}]; authorization {authorization}; " +

@@ -618,6 +618,22 @@ public class CkSemVerClassifier : ICkSemVerClassifier
                         "method data access Write → Read — a read grant on the target suffices now; security: method access widened (row M18)")
                     : (CkSemVerLevel.Major,
                         "method data access Read → Write — callers with only a read grant on the target lose access; publish a new method version (row M18)");
+            case "allowParentTenantAdministration":
+                // Row M20: false -> true lets administrators of a parent tenant call the method on its child tenants
+                // (looser); true -> false refuses them again (stricter).
+                return change.NewValue == "true"
+                    ? (CkSemVerLevel.Minor,
+                        "method callable by parent-tenant administrators on child tenants — looser; security: method access widened (row M20)")
+                    : (CkSemVerLevel.Major,
+                        "method no longer callable by parent-tenant administrators — callers of a parent tenant lose access (row M20)");
+            case "anyTenantCaller":
+                // Row M21: false -> true lets every user of the tenant call the method without a role (looser);
+                // true -> false demands a declared role again (stricter).
+                return change.NewValue == "true"
+                    ? (CkSemVerLevel.Minor,
+                        "method callable by every user of the tenant without a role — looser; security: method access widened (row M21)")
+                    : (CkSemVerLevel.Major,
+                        "method no longer callable by every user of the tenant — callers without a declared role lose access (row M21)");
             default:
                 return (CkSemVerLevel.Major, DefensiveDefaultReasonPrefix + "method change — defensively classified as major");
         }
@@ -1142,6 +1158,14 @@ public class CkSemVerClassifier : ICkSemVerClassifier
     ///     their level and are reported in their own section; a unique index on a stable base and a security-sensitive
     ///     access tightening require an acknowledge.
     /// </summary>
+    private static string RowOfAuthorizationProperty(string property) => property switch
+    {
+        "dataAccess" => "M18",
+        "allowParentTenantAdministration" => "M20",
+        "anyTenantCaller" => "M21",
+        _ => "M12"
+    };
+
     private static CkClassifiedModelChange Mark(CkClassifiedModelChange classified, CkCompiledModelRoot baseline,
         CkCompiledModelRoot current, IReadOnlyList<CkCompiledModelRoot> earlierInMajor)
     {
@@ -1157,7 +1181,8 @@ public class CkSemVerClassifier : ICkSemVerClassifier
             // AB#6338: every looser authorization change is listed under "Behavioural changes" (security: method
             // access widened), so reviewers see it; the level is unchanged.
             { ElementKind: CkModelElementKind.TypeMethod or CkModelElementKind.InterfaceMethod,
-                Property: "roles" or "scopes" or "allowSelf" or "authorization" or "dataAccess" } => classified.Level == CkSemVerLevel.Minor,
+                Property: "roles" or "scopes" or "allowSelf" or "authorization" or "dataAccess"
+                    or "allowParentTenantAdministration" or "anyTenantCaller" } => classified.Level == CkSemVerLevel.Minor,
             // AB#6340: a narrowed range that still admits the previous resolution excludes newer installed versions.
             { ElementKind: CkModelElementKind.DependencyRange, Property: "range" } =>
                 classified.Level == CkSemVerLevel.Minor && classified.Reason.Contains("cannot import"),
@@ -1193,7 +1218,8 @@ public class CkSemVerClassifier : ICkSemVerClassifier
         // admitted, a looser block) changes who may invoke the method; it stays Minor but must be acknowledged with a
         // reason, like the security-sensitive access tightening. Level None (a block that grants nothing) is no change.
         if (change is { ElementKind: CkModelElementKind.TypeMethod or CkModelElementKind.InterfaceMethod,
-                Property: "roles" or "scopes" or "allowSelf" or "authorization" or "dataAccess" } &&
+                Property: "roles" or "scopes" or "allowSelf" or "authorization" or "dataAccess"
+                    or "allowParentTenantAdministration" or "anyTenantCaller" } &&
             classified.Level == CkSemVerLevel.Minor)
         {
             return classified with
@@ -1201,7 +1227,7 @@ public class CkSemVerClassifier : ICkSemVerClassifier
                 IsBehavioural = true,
                 RequiresAcknowledge = true,
                 Reason = classified.Reason + "; requires acknowledge with a security reason (row " +
-                         (change.Property == "dataAccess" ? "M18" : "M12") + ")"
+                         RowOfAuthorizationProperty(change.Property) + ")"
             };
         }
 

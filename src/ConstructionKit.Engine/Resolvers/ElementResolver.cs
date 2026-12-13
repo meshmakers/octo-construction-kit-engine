@@ -601,6 +601,17 @@ internal class ElementResolver : IElementResolver
                 Report(key, "authorization.dataAccess", $"{key}.{method.MethodId}");
             }
 
+            // The caller keys are CK v2 keys of their own (message 90 names each next to 'methods').
+            foreach (var method in (ckType.Methods ?? []).Where(m => m.Authorization?.AllowParentTenantAdministration == true))
+            {
+                Report(key, "authorization.allowParentTenantAdministration", $"{key}.{method.MethodId}");
+            }
+
+            foreach (var method in (ckType.Methods ?? []).Where(m => m.Authorization?.AnyTenantCaller == true))
+            {
+                Report(key, "authorization.anyTenantCaller", $"{key}.{method.MethodId}");
+            }
+
             // AB#6925: 'execution.mode' in a model without ckLanguage 2 is reported with its own code (142) naming the
             // method, in addition to the 90 for 'methods' above.
             foreach (var method in (ckType.Methods ?? []).Where(m => m.Execution?.Mode != null))

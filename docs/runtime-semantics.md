@@ -51,8 +51,22 @@ owns the audit-trail contract and a logging default.
 ## Delete is Archive by default; importing an archived entity again
 
 `DeleteStrategies.Archive` is the default of `DeleteOptions`, `BulkOperationOptions` and the GraphQL delete: the
-runtime entity and its associations only get `RtState = Archived`, the document keeps its `_id` (= rtId). Only
-`DeleteStrategies.Erase` removes it. Consequences for imports (`ImportStrategy` / `BulkInsertStrategies`):
+runtime entity only gets `RtState = Archived`, the document keeps its `_id` (= rtId). Only `DeleteStrategies.Erase`
+removes it. What happens to the associations:
+
+| Strategy | Entity | Its associations (as origin and as target) |
+|---|---|---|
+| `Archive` | stays, `RtState = Archived` | removed (hard delete), also for readers with `includeArchived` |
+| `Erase` | removed | removed |
+
+An archived entity therefore has no associations; a re-import of the same rtId creates the associations its model
+names (below). The graph rule engine collects every association of a deleted entity
+(`GraphRuleEngine.ValidateCkModel`) and `BulkRtMutation` removes them after the entity write, for both
+strategies; this has been the behaviour since 2023. Tests: `ArchiveDeleteAssociationsTests` (engine, local directory
+repository; engine-mongodb, MongoDB). Exception: an import of a runtime model whose entity carries `rtState: Archived`
+still writes that entity's associations with `RtState = Archived` (`ImportRtModelCommand`).
+
+Consequences for imports (`ImportStrategy` / `BulkInsertStrategies`):
 
 - `Insert` (`octo-cli ImportRt` default) replaces an ARCHIVED document with the same rtId (active again); an ACTIVE one
   still fails, with a message naming index and state. `Upsert` (`-w`) replaces in any case.

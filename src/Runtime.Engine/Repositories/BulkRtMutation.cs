@@ -702,7 +702,9 @@ internal class BulkRtMutation(
 
         if (options.DeleteStrategy == DeleteStrategies.Archive)
         {
-            // This case only set the state to delete.
+            // Archive sets the state of the entity only. Its associations are not archived: the graph rule engine
+            // collects all of them for every deleted entity (any strategy) and ApplyRtAssociationChangesAsync
+            // removes them after this step: an archived entity has no associations.
             List<TEntity> updatedEntities = new List<TEntity>();
             foreach (var rtEntityId in rtEntityIds)
             {
@@ -714,13 +716,6 @@ internal class BulkRtMutation(
                     RtArchivedDateTime = DateTime.UtcNow,
                     RtState = RtState.Archived
                 });
-
-                await repositoryDataSource.RtAssociations.UpdateManyAsync(session,
-                    a => (a.OriginCkTypeId == ckTypeId && a.OriginRtId == rtEntityId.RtId) ||
-                         (a.TargetCkTypeId == ckTypeId && a.TargetRtId == rtEntityId.RtId), new RtAssociation
-                    {
-                        RtState = RtState.Archived
-                    }).ConfigureAwait(false);
             }
 
             await collection.UpdateOneAsync(session, updatedEntities).ConfigureAwait(false);

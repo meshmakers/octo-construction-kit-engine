@@ -37,6 +37,12 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
+  associations; `Erase` removes both. This has been the effective behaviour since 2023 and is now the documented contract
+  (`docs/runtime-semantics.md`, section "Delete is Archive by default"). `BulkRtMutation` no longer sets the associations
+  of an archived entity to `RtState.Archived` right before they are removed (dead code since 2025-11, AB#2811). No
+  behaviour change, no stored-data change, no migration. Pinning tests for both strategies: `ArchiveDeleteAssociationsTests`
+  (local directory repository here, MongoDB in engine-mongodb).
 - **AB#1573** — the CK compiler reads model source files with the extension `.yml` exactly like `.yaml`. The folders
   `types/`, `records/`, `enums/`, `attributes/`, `associations/` and `interfaces/` take both, a file is read in ordinal
   order of its path, and the `CkLintRuntimeStateMarkers` lint and the incremental-build input globs of `CkCompile` see

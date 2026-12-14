@@ -11,12 +11,13 @@ using TestCkModel.Generated.Test.v1;
 namespace Meshmakers.Octo.Runtime.Engine.SystemTests.Repositories.LocalDirectoryRepository;
 
 /// <summary>
-///     AB#10866 reproduction on the local directory repository: what happens to the associations of an entity deleted
+///     Contract on the local directory repository: what happens to the associations of an entity deleted
 ///     through <c>ApplyChangesAsync</c> with <see cref="DeleteStrategies.Archive" /> or <see cref="DeleteStrategies.Erase" />.
+///     Archive keeps the entity with <see cref="RtState.Archived" /> and removes its associations; Erase removes both.
 ///     Reads use the non-pair path (<c>GetRtAssociationsAsync(session, RtEntityId, options)</c>), not the pair overload
-///     broken for includeArchived (AB#10775). Pins the CURRENT behaviour on main: no association record remains.
+///     that ignores includeArchived.
 /// </summary>
-public class ArchiveDeleteAssociationsReproTests(CacheServiceFixture fixture) : IClassFixture<CacheServiceFixture>
+public class ArchiveDeleteAssociationsTests(CacheServiceFixture fixture) : IClassFixture<CacheServiceFixture>
 {
     private async Task<LocalDirectoryRuntimeRepository> CreateRepositoryAsync()
     {
@@ -74,10 +75,10 @@ public class ArchiveDeleteAssociationsReproTests(CacheServiceFixture fixture) : 
     }
 
     [Fact]
-    public async Task ArchiveDeleteOfOrigin_CurrentBehaviour_LeavesNoAssociationRecord()
+    public async Task ArchiveDeleteOfOrigin_ArchivesEntityAndRemovesAssociationRecord()
     {
         var repository = await CreateRepositoryAsync();
-        var (origin, target) = await SeedAsync(repository, "AB10866_ArchiveOrigin");
+        var (origin, target) = await SeedAsync(repository, "ArchiveDelete_ArchiveOrigin");
 
         await DeleteAsync(repository, origin.ToRtEntityId(), DeleteStrategies.Archive);
 
@@ -88,19 +89,19 @@ public class ArchiveDeleteAssociationsReproTests(CacheServiceFixture fixture) : 
         var outbound = await CountAsync(repository, origin.ToRtEntityId(), GraphDirections.Outbound, true);
         var inbound = await CountAsync(repository, target.ToRtEntityId(), GraphDirections.Inbound, true);
         Assert.True(outbound == 0 && inbound == 0,
-            $"AB#10866 local archive/origin: outbound(includeArchived)={outbound}, inbound(includeArchived)={inbound}");
+            $"local archive/origin: outbound(includeArchived)={outbound}, inbound(includeArchived)={inbound}");
     }
 
     [Fact]
     public async Task EraseDeleteOfOrigin_RemovesEntityAndAssociationRecord()
     {
         var repository = await CreateRepositoryAsync();
-        var (origin, target) = await SeedAsync(repository, "AB10866_EraseOrigin");
+        var (origin, target) = await SeedAsync(repository, "ArchiveDelete_EraseOrigin");
 
         await DeleteAsync(repository, origin.ToRtEntityId(), DeleteStrategies.Erase);
 
         Assert.Null(await repository.GetRtEntityByRtIdAsync<RtOcean>(new LocalSession(), origin.RtId));
         var inbound = await CountAsync(repository, target.ToRtEntityId(), GraphDirections.Inbound, true);
-        Assert.True(inbound == 0, $"AB#10866 local erase/origin: inbound(includeArchived)={inbound}");
+        Assert.True(inbound == 0, $"local erase/origin: inbound(includeArchived)={inbound}");
     }
 }

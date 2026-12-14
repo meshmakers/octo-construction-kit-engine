@@ -81,26 +81,33 @@ internal class LocalRepositoryDataSource : RepositoryDataSource, ILocalRepositor
         return results;
     }
 
+    /// <summary>
+    ///     Returns every stored association record that matches one of the given origin/target/role pairs: all copies of
+    ///     a pair, each record once even when its pair is requested more than once.
+    /// </summary>
+    /// <remarks>
+    ///     Archived records are returned only when <see cref="RtAssociationBaseQueryOptions.GlobalFilter" /> includes
+    ///     them; the pair filters apply in both cases. The MongoDB data source differs here: it returns archived records
+    ///     of the requested pairs always and ignores <c>IncludeArchived</c>.
+    /// </remarks>
     public override async Task<IReadOnlyList<RtAssociation>> GetRtAssociationsAsync(IOctoSession session,
         IEnumerable<RtOriginTargetPair> rtOriginTargetPair, RtAssociationBaseQueryOptions associationQueryOptions)
     {
-        var queryable = await RtAssociations.AsQueryableAsync(session).ConfigureAwait(false);
-        bool includeArchived = associationQueryOptions.GlobalFilter?.IncludeArchived ?? false;
-        var associations = new List<RtAssociation>();
-        foreach (var pair in rtOriginTargetPair)
+        var pairs = rtOriginTargetPair.ToList();
+        if (pairs.Count == 0)
         {
-            var association = queryable.FirstOrDefault(a =>
-                includeArchived || a.RtState != RtState.Archived &&
-                a.OriginRtId == pair.Origin.RtId && a.OriginCkTypeId == pair.Origin.CkTypeId &&
-                a.TargetRtId == pair.Target.RtId && a.TargetCkTypeId == pair.Target.CkTypeId &&
-                a.AssociationRoleId == pair.AssociationRoleId);
-
-            if (association != null)
-            {
-                associations.Add(association);
-            }
+            return [];
         }
 
-        return associations;
+        var queryable = await RtAssociations.AsQueryableAsync(session).ConfigureAwait(false);
+        var includeArchived = associationQueryOptions.GlobalFilter?.IncludeArchived ?? false;
+
+        return queryable
+            .Where(a => (includeArchived || a.RtState != RtState.Archived) &&
+                        pairs.Any(pair =>
+                            a.OriginRtId == pair.Origin.RtId && a.OriginCkTypeId == pair.Origin.CkTypeId &&
+                            a.TargetRtId == pair.Target.RtId && a.TargetCkTypeId == pair.Target.CkTypeId &&
+                            a.AssociationRoleId == pair.AssociationRoleId))
+            .ToList();
     }
 }

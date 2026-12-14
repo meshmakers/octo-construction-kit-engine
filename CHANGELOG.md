@@ -37,6 +37,12 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#10775** — the local directory data source (`LocalRepositoryDataSource`, used by the engine's system tests) reads
+  associations by origin/target/role pair like the MongoDB data source: with archived records included the pair
+  filters still apply (before, an operator-precedence error matched every record), and every stored copy of a requested
+  pair is returned once instead of only the first one. Archived records stay excluded unless the global filter includes
+  them; the MongoDB data source keeps returning them always (unchanged, now documented on both). No public API, CK model
+  or schema change.
 - **AB#1573** — the CK compiler reads model source files with the extension `.yml` exactly like `.yaml`. The folders
   `types/`, `records/`, `enums/`, `attributes/`, `associations/` and `interfaces/` take both, a file is read in ordinal
   order of its path, and the `CkLintRuntimeStateMarkers` lint and the incremental-build input globs of `CkCompile` see

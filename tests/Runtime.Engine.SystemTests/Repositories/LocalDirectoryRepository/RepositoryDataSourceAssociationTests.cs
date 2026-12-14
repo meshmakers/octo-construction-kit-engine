@@ -433,4 +433,126 @@ public class RepositoryDataSourceAssociationTests(CacheServiceFixture fixture) :
     }
 
     #endregion
+
+    #region Origin-Target Pair Lookup
+
+    // The pair overload of the data source: the pair filters (origin, target, role) apply whether archived records are
+    // included or not, and every stored copy of a requested pair is returned once.
+
+    private async Task<(LocalRepositoryDataSource DataSource, RtOriginTargetPair Pair)> CreatePairAsync(
+        LocalDirectoryRuntimeRepository repository, string name)
+    {
+        var origin = await repository.CreateTransientRtEntityAsync<RtOcean>();
+        origin.Designation = name + "_Origin";
+        await repository.InsertOneRtEntityAsync(new LocalSession(), origin);
+
+        var target = await repository.CreateTransientRtEntityAsync<RtOcean>();
+        target.Designation = name + "_Target";
+        await repository.InsertOneRtEntityAsync(new LocalSession(), target);
+
+        var ckCacheService = await fixture.GetCacheServiceAsync();
+        var dataSource = new LocalRepositoryDataSource(fixture.TenantId, fixture.RepositoryPath, ckCacheService,
+            fixture.GetRtRepositorySerializer());
+        return (dataSource, new RtOriginTargetPair(origin.ToRtEntityId(), target.ToRtEntityId(),
+            SystemCkIds.RtCkRelatedRoleId));
+    }
+
+    private static RtAssociation CreateRecord(RtOriginTargetPair pair, RtState? rtState)
+    {
+        return new RtAssociation
+        {
+            AssociationId = OctoObjectId.GenerateNewId(),
+            AssociationRoleId = pair.AssociationRoleId,
+            OriginRtId = pair.Origin.RtId,
+            OriginCkTypeId = pair.Origin.CkTypeId,
+            TargetRtId = pair.Target.RtId,
+            TargetCkTypeId = pair.Target.CkTypeId,
+            RtState = rtState
+        };
+    }
+
+    private static RtAssociationBaseQueryOptions PairOptions(bool includeArchived)
+    {
+        return RtAssociationExtendedQueryOptions.Create(GraphDirections.Any).Global(includeArchived);
+    }
+
+    [Fact]
+    public async Task GetRtAssociationsAsync_Pairs_IncludeArchived_KeepsThePairFilters()
+    {
+        // Arrange - two pairs, each with one archived and one non-archived record
+        var repository = await CreateRepositoryAsync();
+        var (dataSource, pair1) = await CreatePairAsync(repository, "Pair_Archived1");
+        var (_, pair2) = await CreatePairAsync(repository, "Pair_Archived2");
+        var pair1Active = CreateRecord(pair1, RtState.Active);
+        var pair1Archived = CreateRecord(pair1, RtState.Archived);
+        var pair2Active = CreateRecord(pair2, RtState.Active);
+        var pair2Archived = CreateRecord(pair2, RtState.Archived);
+        await dataSource.RtAssociations.InsertManyAsync(new LocalSession(),
+            [pair2Archived, pair2Active, pair1Active, pair1Archived]);
+
+        // Act
+        var withArchived = await dataSource.GetRtAssociationsAsync(new LocalSession(), [pair1], PairOptions(true));
+        var withoutArchived =
+            await dataSource.GetRtAssociationsAsync(new LocalSession(), [pair1], PairOptions(false));
+
+        // Assert - only the records of the requested pair; the archived one only when included
+        Assert.Equal(
+            new[] { pair1Active.AssociationId, pair1Archived.AssociationId }.Order(),
+            withArchived.Select(a => a.AssociationId).Order());
+        Assert.Equal([pair1Active.AssociationId], withoutArchived.Select(a => a.AssociationId));
+    }
+
+    [Fact]
+    public async Task GetRtAssociationsAsync_Pairs_OtherPairsArchivedOnly_ReturnsNothingForAPairWithoutRecords()
+    {
+        // Arrange - the requested pair has no record, another pair has an archived one
+        var repository = await CreateRepositoryAsync();
+        var (dataSource, requested) = await CreatePairAsync(repository, "Pair_Empty");
+        var (_, other) = await CreatePairAsync(repository, "Pair_Other");
+        await dataSource.RtAssociations.InsertManyAsync(new LocalSession(),
+            [CreateRecord(other, RtState.Archived), CreateRecord(other, RtState.Active)]);
+
+        // Act
+        var withArchived =
+            await dataSource.GetRtAssociationsAsync(new LocalSession(), [requested], PairOptions(true));
+
+        // Assert
+        Assert.Empty(withArchived);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetRtAssociationsAsync_Pairs_APairStoredTwice_ReturnsEveryCopyOnce(bool includeArchived)
+    {
+        // Arrange - one pair stored twice, a second pair stored once
+        var repository = await CreateRepositoryAsync();
+        var (dataSource, pair) = await CreatePairAsync(repository, "Pair_Copies");
+        var (_, other) = await CreatePairAsync(repository, "Pair_CopiesOther");
+        var copy1 = CreateRecord(pair, RtState.Active);
+        var copy2 = CreateRecord(pair, null);
+        await dataSource.RtAssociations.InsertManyAsync(new LocalSession(),
+            [copy1, CreateRecord(other, RtState.Active), copy2]);
+
+        // Act - the pair is also requested twice
+        var result = await dataSource.GetRtAssociationsAsync(new LocalSession(), [pair, pair],
+            PairOptions(includeArchived));
+
+        // Assert
+        Assert.Equal(
+            new[] { copy1.AssociationId, copy2.AssociationId }.Order(),
+            result.Select(a => a.AssociationId).Order());
+    }
+
+    [Fact]
+    public async Task GetRtAssociationsAsync_Pairs_NoPairs_ReturnsEmpty()
+    {
+        var repository = await CreateRepositoryAsync();
+        var (dataSource, pair) = await CreatePairAsync(repository, "Pair_None");
+        await dataSource.RtAssociations.InsertOneAsync(new LocalSession(), CreateRecord(pair, RtState.Active));
+
+        Assert.Empty(await dataSource.GetRtAssociationsAsync(new LocalSession(), [], PairOptions(true)));
+    }
+
+    #endregion
 }

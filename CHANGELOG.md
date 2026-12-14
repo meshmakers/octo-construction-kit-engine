@@ -42,9 +42,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   before the write since 2023 and is now the documented contract (`docs/runtime-semantics.md`, section "Delete is
   Archive by default"). `BulkRtMutation` no longer sets the associations of an archived entity to `RtState.Archived`;
   instead, after removing the collected associations, it removes every association still stored with a deleted entity
-  as origin or target (both strategies). Behaviour change for one case: an association another writer stores after
-  the rule engine's read and before the delete (session without a transaction) was archived by an archive delete and
-  kept by an erase; it is now removed in both cases, so no active association points at a deleted entity. In a MongoDB
+  as origin or target (both strategies, active or archived). Behaviour changes: an association another writer stores
+  after the rule engine's read and before the delete (session without a transaction) was archived by an archive delete
+  and kept by an erase; it is now removed in both cases, so no active association points at a deleted entity. An
+  archived association of the deleted entity (written by an import of an archived entity, or by an older version) was
+  kept and is now removed too. In a MongoDB
   transaction both reads see the transaction's snapshot; an association committed by another writer after that
   snapshot stays, as before. No stored-data change, no migration. Tests for both strategies:
   `ArchiveDeleteAssociationsTests` (local directory repository here, including an association written after the rule

@@ -66,7 +66,8 @@ After that it removes every association still stored with a deleted entity as or
 (`DeleteRemainingAssociationsOfDeletedEntitiesAsync`): an association another writer stores between the rule engine's
 read and the delete is removed too, so no active association - which would still count for role and data-permission
 evaluation - points at a deleted entity (AB#10866; before, an archive delete archived such an association and an erase
-kept it). In a MongoDB transaction both reads see the transaction's snapshot: an association another writer commits
+kept it). This step has no state filter: archived associations of the deleted entity (written by an import, below,
+or by older versions) are removed as well. In a MongoDB transaction both reads see the transaction's snapshot: an association another writer commits
 after that snapshot is not seen and stays. Tests: `ArchiveDeleteAssociationsTests` (engine, local directory repository,
 including an association written after the rule engine's read; engine-mongodb, MongoDB). Exception: an import of a
 runtime model whose entity carries `rtState: Archived` still writes that entity's associations with

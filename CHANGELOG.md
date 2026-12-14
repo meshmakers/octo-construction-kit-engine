@@ -38,11 +38,17 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 ### Fixed
 
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
-  associations; `Erase` removes both. This has been the effective behaviour since 2023 and is now the documented contract
-  (`docs/runtime-semantics.md`, section "Delete is Archive by default"). `BulkRtMutation` no longer sets the associations
-  of an archived entity to `RtState.Archived` right before they are removed (dead code since 2025-11, AB#2811). No
-  behaviour change, no stored-data change, no migration. Pinning tests for both strategies: `ArchiveDeleteAssociationsTests`
-  (local directory repository here, MongoDB in engine-mongodb).
+  associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads
+  before the write since 2023 and is now the documented contract (`docs/runtime-semantics.md`, section "Delete is
+  Archive by default"). `BulkRtMutation` no longer sets the associations of an archived entity to `RtState.Archived`;
+  instead, after removing the collected associations, it removes every association still stored with a deleted entity
+  as origin or target (both strategies). Behaviour change for one case: an association another writer stores after
+  the rule engine's read and before the delete (session without a transaction) was archived by an archive delete and
+  kept by an erase; it is now removed in both cases, so no active association points at a deleted entity. In a MongoDB
+  transaction both reads see the transaction's snapshot; an association committed by another writer after that
+  snapshot stays, as before. No stored-data change, no migration. Tests for both strategies: `ArchiveDeleteAssociationsTests` (local
+  directory repository here, including an association written after the rule engine's read; MongoDB in
+  engine-mongodb).
 - **AB#1573** — the CK compiler reads model source files with the extension `.yml` exactly like `.yaml`. The folders
   `types/`, `records/`, `enums/`, `attributes/`, `associations/` and `interfaces/` take both, a file is read in ordinal
   order of its path, and the `CkLintRuntimeStateMarkers` lint and the incremental-build input globs of `CkCompile` see

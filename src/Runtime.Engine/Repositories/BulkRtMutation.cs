@@ -90,7 +90,8 @@ internal class BulkRtMutation(
         await ApplyRtEntityChangesAsync(session, repositoryDataSource, ckCacheService, entityValidatorResult, options,
                 callerResult, skippedUpdates)
             .ConfigureAwait(false);
-        await ApplyRtAssociationChangesAsync(session, repositoryDataSource, graphValidationResult)
+        await ApplyRtAssociationChangesAsync(session, repositoryDataSource, graphValidationResult,
+                entityValidatorResult.RtEntitiesToDelete)
             .ConfigureAwait(false);
 
         await WriteStornoAuditEntriesAsync(session, repositoryDataSource, ckCacheService,
@@ -702,7 +703,9 @@ internal class BulkRtMutation(
 
         if (options.DeleteStrategy == DeleteStrategies.Archive)
         {
-            // This case only set the state to delete.
+            // Archive sets the state of the entity only. Its associations are not archived but removed after this
+            // step, for both strategies: ApplyRtAssociationChangesAsync deletes the ones the graph rule engine
+            // collected and then every association still stored for a deleted entity (AB#10866).
             List<TEntity> updatedEntities = new List<TEntity>();
             foreach (var rtEntityId in rtEntityIds)
             {
@@ -714,13 +717,6 @@ internal class BulkRtMutation(
                     RtArchivedDateTime = DateTime.UtcNow,
                     RtState = RtState.Archived
                 });
-
-                await repositoryDataSource.RtAssociations.UpdateManyAsync(session,
-                    a => (a.OriginCkTypeId == ckTypeId && a.OriginRtId == rtEntityId.RtId) ||
-                         (a.TargetCkTypeId == ckTypeId && a.TargetRtId == rtEntityId.RtId), new RtAssociation
-                    {
-                        RtState = RtState.Archived
-                    }).ConfigureAwait(false);
             }
 
             await collection.UpdateOneAsync(session, updatedEntities).ConfigureAwait(false);
@@ -739,7 +735,7 @@ internal class BulkRtMutation(
     }
 
     private async Task ApplyRtAssociationChangesAsync(IOctoSession session, IRepositoryDataSource repositoryDataSource,
-        GraphRuleEngineResult graphRuleEngineResult)
+        GraphRuleEngineResult graphRuleEngineResult, IReadOnlyList<RtEntityId> deletedEntityIds)
     {
         if (graphRuleEngineResult.RtAssociationsToDelete.Any())
         {
@@ -747,10 +743,33 @@ internal class BulkRtMutation(
                 .ConfigureAwait(false);
         }
 
+        await DeleteRemainingAssociationsOfDeletedEntitiesAsync(session, repositoryDataSource, deletedEntityIds)
+            .ConfigureAwait(false);
+
         if (graphRuleEngineResult.RtAssociationsToCreate.Any())
         {
             await InsertRtAssociationsAsync(session, repositoryDataSource, graphRuleEngineResult.RtAssociationsToCreate)
                 .ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    ///     AB#10866: removes every association still stored with a deleted entity (Archive or Erase) as origin or
+    ///     target. The graph rule engine reads the associations of a deleted entity before the write; one another
+    ///     writer stores after that read is not in its list and would stay active, pointing at an archived (or erased)
+    ///     entity and still counting for role and data-permission evaluation. Runs after the delete of the collected
+    ///     associations (that delete fails when one of its ids is already gone) and before the inserts of the batch.
+    /// </summary>
+    private static async Task DeleteRemainingAssociationsOfDeletedEntitiesAsync(IOctoSession session,
+        IRepositoryDataSource repositoryDataSource, IReadOnlyList<RtEntityId> deletedEntityIds)
+    {
+        foreach (var deletedEntityId in deletedEntityIds)
+        {
+            var ckTypeId = deletedEntityId.CkTypeId;
+            var rtId = deletedEntityId.RtId;
+            await repositoryDataSource.RtAssociations.DeleteManyAsync(session,
+                a => (a.OriginCkTypeId == ckTypeId && a.OriginRtId == rtId) ||
+                     (a.TargetCkTypeId == ckTypeId && a.TargetRtId == rtId)).ConfigureAwait(false);
         }
     }
 

@@ -30,6 +30,7 @@ ckc ValidateVersion -p <ck-folder> [-p <ck-folder2> ...]
 | `-o, --output` | Additionally writes the report as Markdown (e.g. for PR comments). |
 | `-rf, --refresh` | Forces a catalog cache refresh before the baseline is determined. Always use this in CI. |
 | `-cl, --changelog` | Writes/updates the `CHANGELOG.md` section of the declared version next to `ckModel.yaml`. Only runs after successful validation; older sections are never rewritten. Changelog fragments of the model (`changelog.d/`, see "Changelog fragments") are written into the section and deleted. |
+| `-rcf, --requireCollectedFragments` | Escalates waiting changelog fragments of a model from a warning to an error (`OCTO-CK106`, `OCTO-CK108`). For the CI run that publishes the models, so that no version is published with uncollected fragments. |
 | `-rmm, --requireMigrationForMajor` | Escalates a missing migration for a required major bump from a warning to an error. |
 | `-ap, --apply` | writes the **minimum valid version** into `ckModel.yaml` for every package that fails with `OCTO-CK100`, see "Applying the minimum version" below. |
 | `-lce, -lcr` | Enable/point the local file system catalog for this invocation (same semantics as `Compile`). |
@@ -128,8 +129,9 @@ highest level in the diff:
 | `OCTO-CK103` | A dependency range is satisfied by no published version and no sibling package validated earlier in the same run | Publish the dependency first, correct the range, or pass the dependency's source path before the consumer's (dependency order) |
 | `OCTO-CK104` | Major bump without a matching migration (only with `--requireMigrationForMajor`) | Add a migration with `toVersion` == declared version |
 | `OCTO-CK105` | A changelog fragment in `changelog.d/` breaks the fragment format, or its `target:` does not exist or is no CK model changelog (no `ckModel.yaml` next to it) | Fix or remove the fragment, or point `target:` at the `CHANGELOG.md` next to an existing `ckModel.yaml` ("Changelog fragments" below) |
-| `OCTO-CK106` | A changelog fragment targets the model, but the declared version is already published (its section is never rewritten) | Raise the version in `ckModel.yaml`; `--changelog` then writes the fragment into the new section |
-| `OCTO-CK107` | With `--changelog`: fragments target the model and its `CHANGELOG.md` already has a section of the declared version | Remove that section and run `--changelog` again: fragments are collected only into a new section |
+| `OCTO-CK106` | A changelog fragment targets the model, but the declared version is already published (its section is never rewritten). A warning; an error with `--changelog` or `--requireCollectedFragments` | Raise the version in `ckModel.yaml`; `--changelog` then writes the fragment into the new section |
+| `OCTO-CK107` | With `--changelog`: the `CHANGELOG.md` already has a section of the declared version, and fragments wait for the model or the section holds lines the generator does not write (fragments collected before, hand-written text) | Remove that section and run `--changelog` again: fragments are collected only into a new section |
+| `OCTO-CK108` | Without `--changelog`: changelog fragments wait for the model and the declared version is not published yet. A warning; an error with `--requireCollectedFragments` | Run the version bump with `--changelog`, which collects them, before the version is published |
 
 The compile gate (next section) uses the `OCTO-CK2xx` range.
 
@@ -1297,7 +1299,7 @@ With `--changelog`, the command writes/updates a `CHANGELOG.md` next to `ckModel
 classified diff: one section per version with date, bump level, and every change including its
 classification (`### Breaking` / `### Added` / `### Changed`). Existing sections of older
 versions are never rewritten; repeated runs replace only the section of the currently declared
-version (idempotent). Generation only runs after successful validation. Without the flag, the
+version (idempotent, as long as the section holds only generated lines; see `OCTO-CK107`). Generation only runs after successful validation. Without the flag, the
 command is fully read-only.
 
 ### Changelog fragments
@@ -1332,7 +1334,21 @@ flag the report says which fragments wait for the model.
 
 Fragments are collected only into a **new** section: a run with `--changelog` replaces the section of the declared
 version, so text collected before would be lost. When the section already exists and fragments wait, the run fails with
-`OCTO-CK107`. A fragment for a model whose declared version is already published fails with `OCTO-CK106`: a published
+`OCTO-CK107`.
+
+**Who collects.** A branch may add a fragment before the version bump: without `--changelog` the run reports the
+waiting fragments as warnings (`OCTO-CK108` for an unpublished declared version, `OCTO-CK106` for a published one).
+Every CK version bump - also a direct-to-main bump of a release cascade - runs `ValidateVersion --changelog`, which
+collects them. The run that publishes the models passes `--requireCollectedFragments`: waiting fragments are then
+errors, so no version is published with uncollected fragments (a published version with waiting fragments would turn
+every later build red with `OCTO-CK106`).
+
+A second `--changelog` run after the fragments were collected fails with `OCTO-CK107` too: the existing
+section holds lines the generator does not write (the collected fragment text, or text written by hand), and replacing
+the section would lose them. Lines the generator writes are the group headings `Breaking`, `Added`, `Changed`,
+`Behavioural changes` and `Acknowledged changes`, italic lines (`_..._`) and change lines (`- <change> _(<level>)_`).
+Keep the section and run without `--changelog`, or move the text back into a fragment, remove the section and run
+`--changelog` again. A fragment for a model whose declared version is already published is `OCTO-CK106` (an error with `--changelog`): a published
 section is never rewritten, raise the version. Without fragments of the model the output is unchanged, byte for byte.
 
 ## Known limitations (V1)

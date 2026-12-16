@@ -41,6 +41,7 @@ internal class ValidateVersionCommand : CkcCommand
     private readonly IArgument _refreshArg;
     private readonly IArgument _changelogArg;
     private readonly IArgument _requireMigrationArg;
+    private readonly IArgument _requireCollectedFragmentsArg;
     private readonly IArgument _applyArg;
     private readonly IArgument _localCatalogEnabled;
     private readonly IArgument _localCatalogRoot;
@@ -91,6 +92,13 @@ internal class ValidateVersionCommand : CkcCommand
             ],
             0);
 
+        _requireCollectedFragmentsArg = CommandArgumentValue.AddArgument("rcf", "requireCollectedFragments",
+            [
+                "Escalates changelog fragments that wait for the model from a warning to an error: OCTO-CK106 (the",
+                "declared version is already published) and OCTO-CK108 (the declared version is not published yet and",
+                "the run does not collect them with --changelog). For the run that publishes the models."
+            ], 0);
+
         _requireMigrationArg = CommandArgumentValue.AddArgument("rmm", "requireMigrationForMajor",
             ["Escalates a missing migration for a required major bump from a warning to an error."], 0);
 
@@ -128,6 +136,7 @@ internal class ValidateVersionCommand : CkcCommand
         var writeChangelog = CommandArgumentValue.IsArgumentUsed(_changelogArg);
         var requireMigrationForMajor = CommandArgumentValue.IsArgumentUsed(_requireMigrationArg);
         var apply = CommandArgumentValue.IsArgumentUsed(_applyArg);
+        _requireCollectedFragments = CommandArgumentValue.IsArgumentUsed(_requireCollectedFragmentsArg);
 
         if (CommandArgumentValue.IsArgumentUsed(_localCatalogEnabled))
         {
@@ -165,6 +174,11 @@ internal class ValidateVersionCommand : CkcCommand
     }
 
     private string? _perRunCatalogDescription;
+
+    /// <summary>
+    ///     --requireCollectedFragments: waiting changelog fragments (OCTO-CK106, OCTO-CK108) are errors instead of warnings.
+    /// </summary>
+    private bool _requireCollectedFragments;
 
     private async Task ExecuteCoreAsync(List<string> rootPaths, string? catalogName, string? outputFilePath,
         bool writeChangelog, bool requireMigrationForMajor, bool apply)
@@ -319,7 +333,7 @@ internal class ValidateVersionCommand : CkcCommand
 
             // First publication: any version is valid — the declared version is the starting point
             notes.Add("First publication — the model exists in no catalog yet; the declared version is the baseline.");
-            await AddFragmentFindingsAsync(rootPath, declaredVersion, fragments, writeChangelog, errors, notes);
+            await AddFragmentFindingsAsync(rootPath, declaredVersion, fragments, writeChangelog, errors, warnings);
             if (AddStaleAcknowledgementsOnFirstPublication(meta, modelName, errors) || errors.Count > 0)
             {
                 WriteReport(markdownReport, modelName, rootPath, null, declaredVersion, null, [], errors, warnings, notes);
@@ -413,7 +427,9 @@ internal class ValidateVersionCommand : CkcCommand
 
             if (fragments.Count > 0)
             {
-                errors.Add(
+                // An error with --changelog (it cannot write them) or --requireCollectedFragments (the publishing run);
+                // otherwise a warning: a branch may add a fragment before the version bump that collects it
+                (writeChangelog || _requireCollectedFragments ? errors : warnings).Add(
                     $"OCTO-CK106: {fragments.Count} changelog fragment(s) target the CHANGELOG.md of model '{modelName}' " +
                     $"({fragments.PathList}), but the declared version {declaredVersion} is already published and its " +
                     "section is never rewritten. Raise the version in ckModel.yaml; --changelog then writes the " +
@@ -488,7 +504,7 @@ internal class ValidateVersionCommand : CkcCommand
         //     replace it and lose the text collected before), or note that --changelog collects them
         if (!isRebuildOfPublishedRelease)
         {
-            await AddFragmentFindingsAsync(rootPath, declaredVersion, fragments, writeChangelog, errors, notes);
+            await AddFragmentFindingsAsync(rootPath, declaredVersion, fragments, writeChangelog, errors, warnings);
         }
 
         // 9. Register the package for sibling dependency resolution of later packages in this run
@@ -899,31 +915,56 @@ internal class ValidateVersionCommand : CkcCommand
     /// <summary>
     ///     For the fragments of this model: with <c>--changelog</c> refuses (<c>OCTO-CK107</c>) a CHANGELOG.md that
     ///     already has a section of the declared version - a second run would replace that section and lose the text
-    ///     collected into it before; without the flag adds a note that a run with <c>--changelog</c> collects them.
+    ///     collected into it before; without the flag reports the waiting fragments (<c>OCTO-CK108</c>, a warning, an
+    ///     error with <c>--requireCollectedFragments</c>).
+    ///     Without waiting fragments <c>--changelog</c> also refuses (<c>OCTO-CK107</c>) an existing section that holds
+    ///     lines the generator does not write (fragments collected by an earlier run, hand-written text).
     /// </summary>
     private async Task AddFragmentFindingsAsync(string rootPath, CkVersion declaredVersion, ModelFragments fragments,
-        bool writeChangelog, List<string> errors, List<string> notes)
+        bool writeChangelog, List<string> errors, List<string> warnings)
     {
-        if (fragments.Count == 0)
-        {
-            return;
-        }
-
         if (!writeChangelog)
         {
-            notes.Add($"{fragments.Count} changelog fragment(s) wait for this model ({fragments.PathList}); " +
-                      $"--changelog writes them into the section of {declaredVersion} and deletes them.");
+            if (fragments.Count > 0)
+            {
+                // The publishing run (--requireCollectedFragments) refuses: a version published with waiting fragments
+                // would turn every later build of it red with OCTO-CK106
+                (_requireCollectedFragments ? errors : warnings).Add(
+                    $"OCTO-CK108: {fragments.Count} changelog fragment(s) wait for this model ({fragments.PathList}) and " +
+                    "are not collected: run ValidateVersion with --changelog, which writes them into the section of " +
+                    $"{declaredVersion} and deletes them, before {declaredVersion} is published.");
+            }
+
             return;
         }
 
         var changelogFilePath = Path.Combine(rootPath, CkChangelogFragments.ChangelogFileName);
         var existingContent = File.Exists(changelogFilePath) ? await File.ReadAllTextAsync(changelogFilePath) : null;
-        if (_changelogGenerator.HasSection(existingContent, declaredVersion))
+        if (!_changelogGenerator.HasSection(existingContent, declaredVersion))
+        {
+            return;
+        }
+
+        if (fragments.Count > 0)
         {
             errors.Add(
                 $"OCTO-CK107: The CHANGELOG.md of this model already has a section for {declaredVersion}, and changelog " +
                 $"fragment(s) wait for it ({fragments.PathList}). Fragments are collected only into a new section: " +
                 $"remove the section of {declaredVersion} (its generated part is written again) and run --changelog again.");
+            return;
+        }
+
+        // A second run replaces the section: text collected from fragments by an earlier run (or written by hand)
+        // would be lost without a trace, the fragments are already deleted
+        var ungenerated = _changelogGenerator.GetUngeneratedLines(existingContent, declaredVersion);
+        if (ungenerated.Count > 0)
+        {
+            errors.Add(
+                $"OCTO-CK107: The section for {declaredVersion} in the CHANGELOG.md of this model holds {ungenerated.Count} " +
+                $"line(s) the generator does not write (collected changelog fragments or hand-written text, first: " +
+                $"'{ungenerated[0]}'); --changelog would replace the section and lose them. Keep the section as it is " +
+                "and run without --changelog, or move the text back into a fragment, remove the section and run " +
+                "--changelog again.");
         }
     }
 

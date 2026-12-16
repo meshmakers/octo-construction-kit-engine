@@ -26,6 +26,42 @@ public class CkChangelogGenerator : ICkChangelogGenerator
     }
 
     /// <inheritdoc />
+    public IReadOnlyList<string> GetUngeneratedLines(string? existingContent, CkVersion version)
+    {
+        var versionToken = version.ToString();
+        var section = ParseSections(existingContent).Sections.FirstOrDefault(s => s.VersionToken == versionToken);
+        if (section.Text == null)
+        {
+            return [];
+        }
+
+        // The first line is the "## <version> - <date>" heading; every other non-blank line must have a form the
+        // generator writes: a generated group heading, an italic line (note, required bump level) or a change line
+        // ("- <change> _(<level> ...)_"). Anything else is collected fragment text or hand-written text.
+        return section.Text.Split('\n')
+            .Skip(1)
+            .Select(l => l.TrimEnd('\r'))
+            .Where(l => l.Trim().Length > 0 && !IsGeneratedLine(l))
+            .ToList();
+    }
+
+    private static readonly string[] GeneratedGroupHeadings =
+        ["Breaking", "Added", "Changed", "Behavioural changes", "Acknowledged changes"];
+
+    private static bool IsGeneratedLine(string line)
+    {
+        if (line.StartsWith("### ", StringComparison.Ordinal))
+        {
+            return GeneratedGroupHeadings.Contains(line.Substring(4).TrimEnd());
+        }
+
+        return (line.Length > 1 && line.StartsWith("_", StringComparison.Ordinal) &&
+                line.EndsWith("_", StringComparison.Ordinal)) ||
+               (line.StartsWith("- ", StringComparison.Ordinal) && line.EndsWith(")_", StringComparison.Ordinal) &&
+                line.IndexOf(" _(", StringComparison.Ordinal) > 0);
+    }
+
+    /// <inheritdoc />
     public string Generate(string? existingContent, CkVersion version, DateTime date, CkSemVerLevel requiredLevel,
         IReadOnlyList<CkClassifiedModelChange> classifiedChanges, string? note,
         IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges, IReadOnlyList<CkChangelogFragment>? fragments)

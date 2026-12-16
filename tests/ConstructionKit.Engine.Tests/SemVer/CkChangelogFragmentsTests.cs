@@ -340,6 +340,32 @@ public sealed class CkChangelogFragmentsTests : IDisposable
         Assert.False(_generator.HasSection(null, new CkVersion("1.10.0")));
     }
 
+    [Fact]
+    public void GetUngeneratedLines_AGeneratedSection_HasNone()
+    {
+        var content = _generator.Generate("# Changelog\n\n## 1.0.0 - 2025-11-01\n\n- initial\n", new CkVersion("2.0.0"),
+            Date, CkSemVerLevel.Major, SampleChanges, "Version bump without structural model change.");
+
+        Assert.Empty(_generator.GetUngeneratedLines(content, new CkVersion("2.0.0")));
+        Assert.Empty(_generator.GetUngeneratedLines(content, new CkVersion("3.0.0")));
+        Assert.Empty(_generator.GetUngeneratedLines(null, new CkVersion("2.0.0")));
+    }
+
+    [Fact]
+    public void GetUngeneratedLines_ACollectedSection_NamesTheFragmentLines()
+    {
+        Fragment("AB1-add.md", "### Added\n- add\n");
+        Fragment("AB2-fix.md", "### Fixed\nfix a\n  continued\n");
+        var fragments = CkChangelogFragments.ReadAll(_root);
+
+        var content = _generator.Generate("# Changelog\n\n## 1.0.0 - 2025-11-01\n\n- initial\n", new CkVersion("2.0.0"),
+            Date, CkSemVerLevel.Major, SampleChanges, null, null, fragments);
+
+        Assert.Equal(["- add", "### Fixed", "fix a", "  continued"],
+            _generator.GetUngeneratedLines(content, new CkVersion("2.0.0")));
+        Assert.Equal(["- initial"], _generator.GetUngeneratedLines(content, new CkVersion("1.0.0")));
+    }
+
     // ------------------------------------------------------------------ regression: no fragments, no change
 
     public static TheoryData<string?, string, string?, bool, string> RegressionCases() => new()

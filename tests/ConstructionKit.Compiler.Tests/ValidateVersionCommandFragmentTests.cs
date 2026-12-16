@@ -100,15 +100,15 @@ public sealed partial class ValidateVersionCommandTests
 
         await RunAsync("-p", _sourceDir, "-o", _reportPath);
 
-        Assert.Contains("1 changelog fragment(s) wait for this model (changelog.d/AB1-a.md)", ReadReport());
+        Assert.Contains("OCTO-CK108: 1 changelog fragment(s) wait for this model (changelog.d/AB1-a.md)", ReadReport());
         Assert.Equal(["AB1-a.md"], FragmentNames());
         Assert.Equal("# Changelog\n\n## 1.0.0 - 2026-01-01\n\n- initial\n", File.ReadAllText(ModelChangelogPath));
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Fragment_ForAnAlreadyPublishedVersion_FailsWithCk106(bool writeChangelog)
+    [InlineData("-cl")]
+    [InlineData("-rcf")]
+    public async Task Fragment_ForAnAlreadyPublishedVersion_FailsWithCk106(string flag)
     {
         MakeRepository();
         WriteSource("1.0.0");
@@ -116,14 +116,49 @@ public sealed partial class ValidateVersionCommandTests
         WriteReleasedModelChangelog();
         WriteFragment("AB1-a.md", $"### Added\ntarget: {ModelChangelogTarget}\n- a\n");
 
-        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => writeChangelog
-            ? RunAsync("-p", _sourceDir, "-cl")
-            : RunAsync("-p", _sourceDir));
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => RunAsync("-p", _sourceDir, flag));
 
         Assert.Contains("OCTO-CK106", exception.Message);
         Assert.Contains("declared version 1.0.0 is already published", exception.Message);
         Assert.Equal("# Changelog\n\n## 1.0.0 - 2026-01-01\n\n- initial\n", File.ReadAllText(ModelChangelogPath));
         Assert.Equal(["AB1-a.md"], FragmentNames());
+    }
+
+    [Fact]
+    public async Task Fragment_ForAnAlreadyPublishedVersion_WithoutFlags_IsAWarningOnly()
+    {
+        MakeRepository();
+        WriteSource("1.0.0");
+        await PublishBaselineAsync();
+        WriteReleasedModelChangelog();
+        WriteFragment("AB1-a.md", $"### Added\ntarget: {ModelChangelogTarget}\n- a\n");
+
+        await RunAsync("-p", _sourceDir, "-o", _reportPath);
+
+        Assert.Contains("OCTO-CK106", ReadReport());
+        Assert.Equal(["AB1-a.md"], FragmentNames());
+    }
+
+    [Fact]
+    public async Task UncollectedFragments_OfAnUnpublishedVersion_FailTheRequireCollectedRunWithCk108()
+    {
+        MakeRepository();
+        WriteSource("1.0.0");
+        await PublishBaselineAsync();
+        WriteReleasedModelChangelog();
+        WriteSource("2.0.0", removeEnumValue: true);
+        WriteFragment("AB1-a.md", $"### Added\ntarget: {ModelChangelogTarget}\n- a\n");
+
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => RunAsync("-p", _sourceDir, "-rcf"));
+
+        Assert.Contains("OCTO-CK108", exception.Message);
+        Assert.Contains("run ValidateVersion with --changelog", exception.Message);
+        Assert.Equal(["AB1-a.md"], FragmentNames());
+
+        // Collected with --changelog, the publishing run passes
+        await RunAsync("-p", _sourceDir, "-cl");
+        await RunAsync("-p", _sourceDir, "-rcf");
+        Assert.Empty(FragmentNames());
     }
 
     [Fact]
@@ -192,6 +227,46 @@ public sealed partial class ValidateVersionCommandTests
         Assert.Contains("OCTO-CK107", exception.Message);
         Assert.Equal(written, File.ReadAllText(ModelChangelogPath));
         Assert.Equal(["AB1-a.md"], FragmentNames());
+    }
+
+    [Fact]
+    public async Task SecondChangelogRun_AfterTheFragmentsWereCollected_FailsWithCk107AndKeepsTheCollectedText()
+    {
+        MakeRepository();
+        WriteSource("1.0.0");
+        await PublishBaselineAsync();
+        WriteReleasedModelChangelog();
+        WriteSource("2.0.0", removeEnumValue: true);
+        WriteFragment("AB1-a.md", $"### Fixed\ntarget: {ModelChangelogTarget}\ncollected text\n");
+        await RunAsync("-p", _sourceDir, "-cl");
+        var collected = File.ReadAllText(ModelChangelogPath);
+        Assert.Contains("### Fixed\n\ncollected text\n", collected);
+
+        var exception = await Assert.ThrowsAsync<ModelValidationException>(() => RunAsync("-p", _sourceDir, "-cl"));
+
+        Assert.Contains("OCTO-CK107", exception.Message);
+        Assert.Contains("the generator does not write", exception.Message);
+        Assert.Equal(collected, File.ReadAllText(ModelChangelogPath));
+
+        // Without --changelog the run stays valid and leaves the section alone
+        await RunAsync("-p", _sourceDir);
+        Assert.Equal(collected, File.ReadAllText(ModelChangelogPath));
+    }
+
+    [Fact]
+    public async Task SecondChangelogRun_OverAGeneratedSection_StaysIdempotent()
+    {
+        MakeRepository();
+        WriteSource("1.0.0");
+        await PublishBaselineAsync();
+        WriteReleasedModelChangelog();
+        WriteSource("2.0.0", removeEnumValue: true);
+        await RunAsync("-p", _sourceDir, "-cl");
+        var first = File.ReadAllText(ModelChangelogPath);
+
+        await RunAsync("-p", _sourceDir, "-cl");
+
+        Assert.Equal(first, File.ReadAllText(ModelChangelogPath));
     }
 
     [Fact]

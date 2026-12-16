@@ -59,4 +59,14 @@ public interface ICkChangelogGenerator
     /// <param name="version">The version</param>
     /// <returns>Whether the section exists</returns>
     bool HasSection(string? existingContent, CkVersion version);
+
+    /// <summary>
+    ///     The non-blank lines of the section of <paramref name="version" /> in <paramref name="existingContent" /> that
+    ///     the generator does not write (collected fragment text or hand-written text): a regeneration of the section
+    ///     would lose them. Empty when the section does not exist or holds only generated lines.
+    /// </summary>
+    /// <param name="existingContent">The current changelog content, or null</param>
+    /// <param name="version">The version</param>
+    /// <returns>The lines a regeneration would lose</returns>
+    IReadOnlyList<string> GetUngeneratedLines(string? existingContent, CkVersion version);
 }

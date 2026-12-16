@@ -164,6 +164,14 @@ public class RuntimeRepositoryException : PersistenceException
             "Update the linked binary without an expected version.");
     }
 
+    internal static Exception FullWriteOfAttributeProjection(RtEntityId rtEntityId, EntityModOptions modOption)
+    {
+        return new RuntimeRepositoryException(
+            $"Entity '{rtEntityId}' was read with an attribute selection and holds only part of its attributes; " +
+            $"a {modOption} would drop the attributes it does not hold (AB#8902). Read the entity without " +
+            "an attribute selection before a full write, or write the changed attributes with a partial update.");
+    }
+
     internal static Exception InvalidValueType(object value, Type type)
     {
         return new RuntimeRepositoryException(

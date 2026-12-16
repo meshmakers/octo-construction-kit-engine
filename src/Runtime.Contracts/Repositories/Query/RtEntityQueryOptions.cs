@@ -74,6 +74,24 @@ public record RtEntityQueryOptions : FieldFilterCriteria
     public bool DisableCaching { get; private set; }
 
     /// <summary>
+    ///     The attributes the caller reads (AB#8902): <c>null</c> (the default) reads every attribute, as before.
+    ///     A list - also an empty one - makes the query return the entities with only these attributes inside
+    ///     <c>Attributes</c>, plus the attributes the query itself needs (field filters, attribute search, sort orders,
+    ///     geospatial filters, field and result aggregations); every other attribute is not read from the database.
+    ///     The system fields (<c>RtId</c>, <c>CkTypeId</c>, <c>RtWellKnownName</c>, <c>RtState</c>, <c>RtVersion</c>,
+    ///     the dates, <c>RtCreatedBy</c>, <c>RtDisplayName</c>, <c>RtDisplayDescription</c>) and the associations are
+    ///     always returned. Each entry is an attribute name or path; a path (<c>TimeRange.From</c>) selects its root
+    ///     attribute as a whole. Entities read with a selection are read models: a replace or insert of one that holds
+    ///     only part of its attributes is refused with a <see cref="RuntimeRepositoryException" /> before anything is
+    ///     written; a partial update writes only the attributes it holds.
+    /// </summary>
+    /// <remarks>
+    ///     A list (ordered, without duplicates) so that the reflective DataLoader batch key of the asset repository
+    ///     renders it; set it with <see cref="SelectAttributes" />.
+    /// </remarks>
+    public IList<string>? SelectedAttributes { get; private set; }
+
+    /// <summary>
     ///     Creates a new instance of <see cref="RtEntityQueryOptions" />.
     /// </summary>
     /// <param name="logicalOperator">The logical operator to use for combining field filters</param>
@@ -201,6 +219,38 @@ public record RtEntityQueryOptions : FieldFilterCriteria
     public RtEntityQueryOptions WithCachingDisabled()
     {
         DisableCaching = true;
+        return this;
+    }
+
+    /// <summary>
+    ///     Reads only the given attributes (AB#8902, see <see cref="SelectedAttributes" />). Called more than once, the
+    ///     selections add up; names are kept in the order of their first appearance, duplicates
+    ///     (case-insensitive) once. Without a call every attribute is read.
+    ///     <para>
+    ///         Typed getters of unselected attributes throw (a mandatory attribute that is missing from
+    ///         <c>Attributes</c> raises <c>InvalidAttributeValueException</c>): select every attribute the caller
+    ///         reads.
+    ///     </para>
+    /// </summary>
+    /// <param name="attributePaths">Attribute names or paths; a path selects its root attribute as a whole.</param>
+    public RtEntityQueryOptions SelectAttributes(params IEnumerable<string> attributePaths)
+    {
+        ArgumentNullException.ThrowIfNull(attributePaths);
+
+        SelectedAttributes ??= new List<string>();
+        foreach (var attributePath in attributePaths)
+        {
+            if (string.IsNullOrWhiteSpace(attributePath))
+            {
+                throw new ArgumentException("An attribute path must not be empty.", nameof(attributePaths));
+            }
+
+            if (!SelectedAttributes.Contains(attributePath, StringComparer.OrdinalIgnoreCase))
+            {
+                SelectedAttributes.Add(attributePath);
+            }
+        }
+
         return this;
     }
 }

@@ -1,0 +1,87 @@
+{
+  "source": "octo-pipeline-templates commit 73685ad5935efdce234a1d8c7a66cad23d3aeb2c, scripts/changelog/collect.py (render) and tests/changelog/test_collect.py (cases); recorded by running collect.py collect on each tree",
+  "cases": [
+    {
+      "name": "PluginCompatibility.CASES[0]",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB20-b.md": "### Fixed\nfix b\n",
+        "changelog.d/AB3-a.md": "### Added\n- add a\n  more\n\n",
+        "changelog.d/AB20-a.md": "### Fixed\nfix a\n",
+        "changelog.d/AB7-sec.md": "### Security\n\n- sec\n"
+      },
+      "collectorOutput": "# Changelog\n\nIntro.\n\n## 1.2.3 — 2026-12-15\n\n- old line (AB#5)\n\n### Added\n\n- add a\n  more\n\n### Fixed\n\nfix a\n\nfix b\n\n### Security\n\n- sec\n\n## 0.1.0 — 2026-01-01\n\n- first\n"
+    },
+    {
+      "name": "PluginCompatibility.CASES[1]",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB1-x.md": "### Changed\nx\n"
+      },
+      "collectorOutput": "# Changelog\n\n## 1.2.3 — 2026-12-15\n\n### Changed\n\nx\n\n## 0.1.0 — 2026-01-01\n\n- first\n"
+    },
+    {
+      "name": "PluginCompatibility.CASES[2]",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB1-x.md": "### Removed\nx"
+      },
+      "collectorOutput": "# Changelog\n\n## 1.2.3 — 2026-12-15\n\n### Removed\n\nx\n\n"
+    },
+    {
+      "name": "PluginCompatibility.CASES[3]",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB9-y.md": "### Deprecated\ny\n",
+        "changelog.d/AB10-z.md": "### Added\nz\n"
+      },
+      "collectorOutput": "# Changelog\n\n## 1.2.3 — 2026-12-15\n\n### Added\n\nz\n\n### Deprecated\n\ny\n\n"
+    },
+    {
+      "name": "Collect.test_order_and_deletion",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB20-b.md": "### Fixed\nfix b\n",
+        "changelog.d/AB3-a.md": "### Added\n- add a\n  more\n\n",
+        "changelog.d/AB20-a.md": "### Fixed\nfix a\n",
+        "changelog.d/AB7-sec.md": "### Security\n\n- sec\n",
+        "changelog.d/AB100-dep.md": "### Deprecated\nold api\n",
+        "changelog.d/AB4-rm.md": "### Removed\ngone\n",
+        "changelog.d/AB2-ch.md": "### Changed\nchanged\n"
+      },
+      "collectorOutput": "# Changelog\n\nIntro.\n\n## 1.2.3 — 2026-12-15\n\n- old line (AB#5)\n\n### Added\n\n- add a\n  more\n\n### Changed\n\nchanged\n\n### Deprecated\n\nold api\n\n### Removed\n\ngone\n\n### Fixed\n\nfix a\n\nfix b\n\n### Security\n\n- sec\n\n## 0.1.0 — 2026-01-01\n\n- first\n"
+    },
+    {
+      "name": "Collect.test_by_work_item_id_numerically",
+      "target": null,
+      "version": "1.2.3",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB100-a.md": "### Added\nhundred\n",
+        "changelog.d/AB9-z.md": "### Added\nnine\n"
+      },
+      "collectorOutput": "# Changelog\n\nIntro.\n\n## 1.2.3 — 2026-12-15\n\n- old line (AB#5)\n\n### Added\n\nnine\n\nhundred\n\n## 0.1.0 — 2026-01-01\n\n- first\n"
+    },
+    {
+      "name": "Collect.test_target_collects_and_deletes_exactly_its_fragments",
+      "target": "src/Ck/CHANGELOG.md",
+      "version": "2.1.0",
+      "date": "2026-12-15",
+      "fragments": {
+        "changelog.d/AB1-ck.md": "### Changed\ntarget: src/Ck/CHANGELOG.md\nck change\n",
+        "changelog.d/AB2-root.md": "### Added\nroot change\n"
+      },
+      "collectorOutput": "# CK changelog\n\n## 2.1.0 — 2026-12-15\n\n### Changed\n\nck change\n\n## 2.0.0 — 2026-01-01\n\n- old\n"
+    }
+  ]
+}

@@ -29,7 +29,8 @@ ckc ValidateVersion -p <ck-folder> [-p <ck-folder2> ...]
 | `-cn, --catalogName` | Pins **baseline retrieval and the FR-9 dependency-existence check** (`OCTO-CK102`/`OCTO-CK103`) to the named catalog. Without it, all readable catalogs are queried (catalog order: Embedded → LocalFileSystem → PrivateGitHub → PublicGitHub) and the baseline follows the rules in "Baseline" below. **It does not pin the compile-stage dependency *resolution*** — see the note below. |
 | `-o, --output` | Additionally writes the report as Markdown (e.g. for PR comments). |
 | `-rf, --refresh` | Forces a catalog cache refresh before the baseline is determined. Always use this in CI. |
-| `-cl, --changelog` | Writes/updates the `CHANGELOG.md` section of the declared version next to `ckModel.yaml`. Only runs after successful validation; older sections are never rewritten. |
+| `-cl, --changelog` | Writes/updates the `CHANGELOG.md` section of the declared version next to `ckModel.yaml`. Only runs after successful validation; older sections are never rewritten. Changelog fragments of the model (`changelog.d/`, see "Changelog fragments") are written into the section and deleted. |
+| `-rcf, --requireCollectedFragments` | Escalates waiting changelog fragments of a model from a warning to an error (`OCTO-CK106`, `OCTO-CK108`). For the CI run that publishes the models, so that no version is published with uncollected fragments. |
 | `-rmm, --requireMigrationForMajor` | Escalates a missing migration for a required major bump from a warning to an error. |
 | `-ap, --apply` | writes the **minimum valid version** into `ckModel.yaml` for every package that fails with `OCTO-CK100`, see "Applying the minimum version" below. |
 | `-lce, -lcr` | Enable/point the local file system catalog for this invocation (same semantics as `Compile`). |
@@ -127,6 +128,10 @@ highest level in the diff:
 | `OCTO-CK102` | Catalog source unreachable — baseline (or dependency check) impossible | Check network/VPN and catalog configuration, retry with `--refresh` |
 | `OCTO-CK103` | A dependency range is satisfied by no published version and no sibling package validated earlier in the same run | Publish the dependency first, correct the range, or pass the dependency's source path before the consumer's (dependency order) |
 | `OCTO-CK104` | Major bump without a matching migration (only with `--requireMigrationForMajor`) | Add a migration with `toVersion` == declared version |
+| `OCTO-CK105` | A changelog fragment in `changelog.d/` breaks the fragment format, or its `target:` does not exist or is no CK model changelog (no `ckModel.yaml` next to it) | Fix or remove the fragment, or point `target:` at the `CHANGELOG.md` next to an existing `ckModel.yaml` ("Changelog fragments" below) |
+| `OCTO-CK106` | A changelog fragment targets the model, but the declared version is already published (its section is never rewritten). A warning; an error with `--changelog` or `--requireCollectedFragments` | Raise the version in `ckModel.yaml`; `--changelog` then writes the fragment into the new section |
+| `OCTO-CK107` | With `--changelog`: the `CHANGELOG.md` already has a section of the declared version, and fragments wait for the model or the section holds lines the generator does not write (fragments collected before, hand-written text) | Remove that section and run `--changelog` again: fragments are collected only into a new section |
+| `OCTO-CK108` | Without `--changelog`: changelog fragments wait for the model and the declared version is not published yet. A warning; an error with `--requireCollectedFragments` | Run the version bump with `--changelog`, which collects them, before the version is published |
 
 The compile gate (next section) uses the `OCTO-CK2xx` range.
 
@@ -1294,8 +1299,57 @@ With `--changelog`, the command writes/updates a `CHANGELOG.md` next to `ckModel
 classified diff: one section per version with date, bump level, and every change including its
 classification (`### Breaking` / `### Added` / `### Changed`). Existing sections of older
 versions are never rewritten; repeated runs replace only the section of the currently declared
-version (idempotent). Generation only runs after successful validation. Without the flag, the
+version (idempotent, as long as the section holds only generated lines; see `OCTO-CK107`). Generation only runs after successful validation. Without the flag, the
 command is fully read-only.
+
+### Changelog fragments
+
+Two branches that write their change note into the same model `CHANGELOG.md` conflict. Instead, a branch adds one file
+per change in `changelog.d/` of the repository root, in the format of the shared changelog collector of all OctoMesh
+repositories:
+
+```markdown
+### Changed
+target: src/ConstructionKits/MyModel/ConstructionKit/CHANGELOG.md
+- **Short title:** what changed for tenants and model authors, and why.
+```
+
+- Name `changelog.d/AB<id>-<slug>.md` (work item id, slug in lower case `a-z`, `0-9` and `-`); nothing else in the
+  directory.
+- First line `### Added|Changed|Deprecated|Removed|Fixed|Security`; second line `target:` with the path of the model's
+  `CHANGELOG.md`, relative to the repository root (the file exists, a `ckModel.yaml` lies next to it); then Markdown
+  text without headings, code fences or HTML comments.
+
+The repository root is the nearest directory above the model with a `.git` entry. `ValidateVersion` checks **every**
+fragment of the repository, as the collector does (`OCTO-CK105`). With `--changelog` the fragments whose target is the
+validated model go into the section of the declared version and are deleted (the directory too when it is empty);
+fragments of other targets stay. Within the section the entries go under the heading of their section: `Added` and
+`Changed` after the generated lines (a blank line between), `Deprecated`, `Removed`, `Fixed` and `Security` after all
+generated groups. Within a section the order is that of the collector: by work item id, then file name, a blank line
+between two fragments (a parity test compares the entries with recorded output of the collector). The parity covers
+the fragment entries only: the section keeps the CK heading form `## <version> - <date>` and the generated groups, and
+the fragment entries are merged under the same-named generated headings instead of a second heading. A model without
+a `CHANGELOG.md` yet gets one with the header `# Changelog` (and a blank line) before its first fragment. Without the
+flag the report says which fragments wait for the model.
+
+Fragments are collected only into a **new** section: a run with `--changelog` replaces the section of the declared
+version, so text collected before would be lost. When the section already exists and fragments wait, the run fails with
+`OCTO-CK107`.
+
+**Who collects.** A branch may add a fragment before the version bump: without `--changelog` the run reports the
+waiting fragments as warnings (`OCTO-CK108` for an unpublished declared version, `OCTO-CK106` for a published one).
+Every CK version bump - also a direct-to-main bump of a release cascade - runs `ValidateVersion --changelog`, which
+collects them. The run that publishes the models passes `--requireCollectedFragments`: waiting fragments are then
+errors, so no version is published with uncollected fragments (a published version with waiting fragments would turn
+every later build red with `OCTO-CK106`).
+
+A second `--changelog` run after the fragments were collected fails with `OCTO-CK107` too: the existing
+section holds lines the generator does not write (the collected fragment text, or text written by hand), and replacing
+the section would lose them. Lines the generator writes are the group headings `Breaking`, `Added`, `Changed`,
+`Behavioural changes` and `Acknowledged changes`, italic lines (`_..._`) and change lines (`- <change> _(<level>)_`).
+Keep the section and run without `--changelog`, or move the text back into a fragment, remove the section and run
+`--changelog` again. A fragment for a model whose declared version is already published is `OCTO-CK106` (an error with `--changelog`): a published
+section is never rewritten, raise the version. Without fragments of the model the output is unchanged, byte for byte.
 
 ## Known limitations (V1)
 

@@ -15,7 +15,56 @@ public class CkChangelogGenerator : ICkChangelogGenerator
     /// <inheritdoc />
     public string Generate(string? existingContent, CkVersion version, DateTime date, CkSemVerLevel requiredLevel,
         IReadOnlyList<CkClassifiedModelChange> classifiedChanges, string? note = null,
-        IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges = null)
+        IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges = null) =>
+        Generate(existingContent, version, date, requiredLevel, classifiedChanges, note, acknowledgedChanges, null);
+
+    /// <inheritdoc />
+    public bool HasSection(string? existingContent, CkVersion version)
+    {
+        var versionToken = version.ToString();
+        return ParseSections(existingContent).Sections.Any(s => s.VersionToken == versionToken);
+    }
+
+    /// <inheritdoc />
+    public IReadOnlyList<string> GetUngeneratedLines(string? existingContent, CkVersion version)
+    {
+        var versionToken = version.ToString();
+        var section = ParseSections(existingContent).Sections.FirstOrDefault(s => s.VersionToken == versionToken);
+        if (section.Text == null)
+        {
+            return [];
+        }
+
+        // The first line is the "## <version> - <date>" heading; every other non-blank line must have a form the
+        // generator writes: a generated group heading, an italic line (note, required bump level) or a change line
+        // ("- <change> _(<level> ...)_"). Anything else is collected fragment text or hand-written text.
+        return section.Text.Split('\n')
+            .Skip(1)
+            .Select(l => l.TrimEnd('\r'))
+            .Where(l => l.Trim().Length > 0 && !IsGeneratedLine(l))
+            .ToList();
+    }
+
+    private static readonly string[] GeneratedGroupHeadings =
+        ["Breaking", "Added", "Changed", "Behavioural changes", "Acknowledged changes"];
+
+    private static bool IsGeneratedLine(string line)
+    {
+        if (line.StartsWith("### ", StringComparison.Ordinal))
+        {
+            return GeneratedGroupHeadings.Contains(line.Substring(4).TrimEnd());
+        }
+
+        return (line.Length > 1 && line.StartsWith("_", StringComparison.Ordinal) &&
+                line.EndsWith("_", StringComparison.Ordinal)) ||
+               (line.StartsWith("- ", StringComparison.Ordinal) && line.EndsWith(")_", StringComparison.Ordinal) &&
+                line.IndexOf(" _(", StringComparison.Ordinal) > 0);
+    }
+
+    /// <inheritdoc />
+    public string Generate(string? existingContent, CkVersion version, DateTime date, CkSemVerLevel requiredLevel,
+        IReadOnlyList<CkClassifiedModelChange> classifiedChanges, string? note,
+        IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges, IReadOnlyList<CkChangelogFragment>? fragments)
     {
         var (header, sections) = ParseSections(existingContent);
         var versionToken = version.ToString();
@@ -23,7 +72,7 @@ public class CkChangelogGenerator : ICkChangelogGenerator
         var replaceIndex = sections.FindIndex(s => s.VersionToken == versionToken);
         var hasFollowingSection = replaceIndex >= 0 ? replaceIndex < sections.Count - 1 : sections.Count > 0;
         var newSection = BuildSection(version, date, requiredLevel, classifiedChanges, note, hasFollowingSection,
-            acknowledgedChanges);
+            acknowledgedChanges, fragments);
 
         var result = new StringBuilder(header);
         if (replaceIndex >= 0)
@@ -105,7 +154,7 @@ public class CkChangelogGenerator : ICkChangelogGenerator
 
     private static string BuildSection(CkVersion version, DateTime date, CkSemVerLevel requiredLevel,
         IReadOnlyList<CkClassifiedModelChange> classifiedChanges, string? note, bool hasFollowingSection,
-        IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges)
+        IReadOnlyList<CkAcknowledgedChange>? acknowledgedChanges, IReadOnlyList<CkChangelogFragment>? fragments)
     {
         var section = new StringBuilder();
         section.Append(
@@ -120,15 +169,24 @@ public class CkChangelogGenerator : ICkChangelogGenerator
         {
             section.Append(
                 $"_Required bump level: {CkModelChangeFormatter.GetLevelLabel(requiredLevel).ToLowerInvariant()}._\n\n");
+        }
 
-            AppendGroup(section, "Breaking", classifiedChanges
-                .Where(c => c.Level == CkSemVerLevel.Major));
-            AppendGroup(section, "Added", classifiedChanges
+        // The entries of the changelog fragments go under the heading of their section - "Added" and
+        // "Changed" after the generated lines, the other sections after all generated groups. Without fragments
+        // (and without classified changes) nothing below adds output, so the section is byte-identical to before.
+        AppendGroup(section, "Breaking", classifiedChanges
+            .Where(c => c.Level == CkSemVerLevel.Major));
+        AppendGroup(section, "Added", classifiedChanges
                 .Where(c => c.Level != CkSemVerLevel.Major && !IsBehavioural(c) &&
-                            c.Change.ChangeKind == CkModelChangeKind.Added));
-            AppendGroup(section, "Changed", classifiedChanges
+                            c.Change.ChangeKind == CkModelChangeKind.Added),
+            CkChangelogFragments.RenderSectionEntries(fragments, "Added"));
+        AppendGroup(section, "Changed", classifiedChanges
                 .Where(c => c.Level != CkSemVerLevel.Major && !IsBehavioural(c) &&
-                            c.Change.ChangeKind != CkModelChangeKind.Added));
+                            c.Change.ChangeKind != CkModelChangeKind.Added),
+            CkChangelogFragments.RenderSectionEntries(fragments, "Changed"));
+
+        if (classifiedChanges.Count > 0)
+        {
             // AB#6270: behavioural changes and acknowledged exceptions get their own section (breaking ones stay
             // under "Breaking"). Without such changes the section output is unchanged.
             AppendGroup(section, "Behavioural changes", classifiedChanges
@@ -147,6 +205,12 @@ public class CkChangelogGenerator : ICkChangelogGenerator
 
                 section.Append('\n');
             }
+        }
+
+        foreach (var fragmentSection in CkChangelogFragments.Sections.Where(s => s is not ("Added" or "Changed")))
+        {
+            AppendGroup(section, fragmentSection, [],
+                CkChangelogFragments.RenderSectionEntries(fragments, fragmentSection));
         }
 
         // Trim the trailing blank line of the last group, then terminate the section
@@ -168,10 +232,10 @@ public class CkChangelogGenerator : ICkChangelogGenerator
         change.IsBehavioural || change.RequiresAcknowledge;
 
     private static void AppendGroup(StringBuilder section, string heading,
-        IEnumerable<CkClassifiedModelChange> changes)
+        IEnumerable<CkClassifiedModelChange> changes, string? fragmentEntries = null)
     {
         var changeList = changes.ToList();
-        if (changeList.Count == 0)
+        if (changeList.Count == 0 && fragmentEntries == null)
         {
             return;
         }
@@ -182,6 +246,16 @@ public class CkChangelogGenerator : ICkChangelogGenerator
             section.Append(
                 $"- {CkModelChangeFormatter.Format(change.Change)} _({CkModelChangeFormatter.GetLevelLabel(change.Level).ToLowerInvariant()} — {change.Reason}" +
                 (change.RequiresAcknowledge ? " — requires acknowledge" : "") + ")_\n");
+        }
+
+        if (fragmentEntries != null)
+        {
+            if (changeList.Count > 0)
+            {
+                section.Append('\n');
+            }
+
+            section.Append(fragmentEntries).Append('\n');
         }
 
         section.Append('\n');

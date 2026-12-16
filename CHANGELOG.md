@@ -9,6 +9,19 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#10896** - CK model changelogs take changelog fragments. `octo-ckc ValidateVersion` reads `changelog.d/AB<id>-<slug>.md`
+  of the repository (format of the shared changelog collector: `### <section>`, `target: <model>/CHANGELOG.md`, text);
+  with `--changelog` the fragments of the validated model go into the section of the declared version (under the heading
+  of their section, in the collector's order) and are deleted. New findings: `OCTO-CK105` (invalid fragment, target
+  missing or no CK model), `OCTO-CK106` (fragment for an already published version), `OCTO-CK108` (fragments wait uncollected for an
+  unpublished version); both are warnings, errors with `--changelog` (CK106) or the new `--requireCollectedFragments`
+  for the publishing run (consumer change: the CK publish template sets it after this release), `OCTO-CK107` (the section of the
+  declared version exists while fragments wait, or holds lines the generator does not write, which a re-run would lose).
+  Without fragments the changelog output is unchanged. New public API:
+  `CkChangelogFragments`, `CkChangelogFragment`, and on `ICkChangelogGenerator` a `Generate` overload with fragments and
+  `HasSection` and `GetUngeneratedLines` (an own implementation of the interface must add them). Docs: `docs/ck-semver-rules.md` ("Changelog
+  fragments").
+
 - **AB#10955** (security) - two optional caller keys on the `authorization` block of a CK v2 method, both `bool`, default
   `false`: `allowParentTenantAdministration` (an administrator of a parent tenant - user token of the parent, one of the
   declared roles - may call the method on a registered child tenant; the services enforce the hierarchy rule) and

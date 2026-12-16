@@ -22,7 +22,7 @@ namespace Meshmakers.Octo.ConstructionKit.Compiler.Tests;
 ///     OCTO-CK103, the unknown-catalog refresh failure, migration reconciliation
 ///     skip/escalation, the changelog write gating and (AB#5450) the per-major baseline.
 /// </summary>
-public sealed class ValidateVersionCommandTests : IDisposable
+public sealed partial class ValidateVersionCommandTests : IDisposable
 {
     private readonly string _root;
     private readonly string _sourceDir;

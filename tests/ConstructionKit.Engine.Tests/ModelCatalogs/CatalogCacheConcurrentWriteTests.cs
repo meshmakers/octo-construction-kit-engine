@@ -195,12 +195,18 @@ public sealed class CatalogCacheConcurrentWriteTests : IDisposable
             }
         }, ct)).ToArray();
 
+        // AB#11190: the writers do not rely on timing to overlap with the readers. After each write a writer waits
+        // until a reader completed a read that ended after the write began, so reads interleave with the writes (and
+        // with the other writers' writes) however busy the machine is; on a loaded machine the writers used to finish
+        // before any reader ran.
         var writers = Enumerable.Range(0, 3).Select(p => Task.Run(async () =>
         {
             var process = NewProcess();
             for (var i = 0; i < 15; i++)
             {
+                var readsBeforeWrite = Volatile.Read(ref reads);
                 await process.WriteAsync(Catalog($"w{p}", modelsPerCatalog));
+                await WaitForReadAfterAsync(readsBeforeWrite, () => Volatile.Read(ref reads), ct);
             }
         }, ct)).ToArray();
 
@@ -217,6 +223,21 @@ public sealed class CatalogCacheConcurrentWriteTests : IDisposable
         Assert.True(reads > 0, "the readers never read the cache");
         Assert.Empty(readerFailures);
         Assert.Empty(LeftoverTempFiles());
+    }
+
+    /// <summary>
+    ///     Waits until the read counter passed <paramref name="readsBefore" />. It waits for the condition, not for a
+    ///     fixed time; the deadline only turns readers that stopped reading (a failed reader task) into a clear failure
+    ///     instead of a hang.
+    /// </summary>
+    private static async Task WaitForReadAfterAsync(int readsBefore, Func<int> currentReads, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (currentReads() <= readsBefore)
+        {
+            Assert.True(DateTime.UtcNow < deadline, "no reader read the cache within 60 s of a write");
+            await Task.Delay(1, ct);
+        }
     }
 
     [Fact]

@@ -224,6 +224,11 @@ public record RtEntityQueryOptions : FieldFilterCriteria
     ///     Reads only the given attributes (AB#8902, see <see cref="SelectedAttributes" />). Called more than once, the
     ///     selections add up; names are kept in the order of their first appearance, duplicates
     ///     (case-insensitive) once. Without a call every attribute is read.
+    ///     <para>
+    ///         Typed getters of unselected attributes throw (a mandatory attribute that is missing from
+    ///         <c>Attributes</c> raises <c>InvalidAttributeValueException</c>): select every attribute the caller
+    ///         reads.
+    ///     </para>
     /// </summary>
     /// <param name="attributePaths">Attribute names or paths; a path selects its root attribute as a whole.</param>
     public RtEntityQueryOptions SelectAttributes(params IEnumerable<string> attributePaths)

@@ -9,6 +9,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#8902** - opt-in attribute selection for runtime queries: `RtEntityQueryOptions.SelectedAttributes` (an ordered
+  `IList<string>`, `null` = every attribute, as before) and the builder `SelectAttributes(params IEnumerable<string>)`.
+  With a selection the MongoDB runtime repository returns the entities with only the selected attributes plus those the
+  query names itself (field filters, attribute search, sort orders, geospatial filters, aggregations); system fields and
+  associations are always returned; a path selects its root attribute. Entities read with a selection are read models:
+  never write them back. Other repositories (`LocalDirectoryRuntimeRepository`) ignore the selection and read every
+  attribute. Additive, no behaviour change without a selection.
+
 - **AB#10896** - CK model changelogs take changelog fragments. `octo-ckc ValidateVersion` reads `changelog.d/AB<id>-<slug>.md`
   of the repository (format of the shared changelog collector: `### <section>`, `target: <model>/CHANGELOG.md`, text);
   with `--changelog` the fragments of the validated model go into the section of the declared version (under the heading

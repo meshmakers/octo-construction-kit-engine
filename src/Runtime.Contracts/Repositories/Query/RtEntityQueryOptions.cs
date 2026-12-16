@@ -81,7 +81,9 @@ public record RtEntityQueryOptions : FieldFilterCriteria
     ///     The system fields (<c>RtId</c>, <c>CkTypeId</c>, <c>RtWellKnownName</c>, <c>RtState</c>, <c>RtVersion</c>,
     ///     the dates, <c>RtCreatedBy</c>, <c>RtDisplayName</c>, <c>RtDisplayDescription</c>) and the associations are
     ///     always returned. Each entry is an attribute name or path; a path (<c>TimeRange.From</c>) selects its root
-    ///     attribute as a whole. Entities read with a selection are read models: never write them back.
+    ///     attribute as a whole. Entities read with a selection are read models: a replace or insert of one that holds
+    ///     only part of its attributes is refused with a <see cref="RuntimeRepositoryException" /> before anything is
+    ///     written; a partial update writes only the attributes it holds.
     /// </summary>
     /// <remarks>
     ///     A list (ordered, without duplicates) so that the reflective DataLoader batch key of the asset repository

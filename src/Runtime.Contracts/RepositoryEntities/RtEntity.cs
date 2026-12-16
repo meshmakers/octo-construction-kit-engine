@@ -105,6 +105,18 @@ public class RtEntity : RtTypeWithAttributes
     /// </summary>
     public RtState? RtState { get; set; }
 
+    /// <summary>
+    ///     True when the entity was materialised from a read with an attribute selection
+    ///     (<see cref="Meshmakers.Octo.Runtime.Contracts.Repositories.Query.RtEntityQueryOptions.SelectedAttributes" />, AB#8902) that left attributes out:
+    ///     it is a read model that holds only part of the stored attributes. A full write of such an entity would
+    ///     silently drop the attributes it does not hold, so <see cref="EntityUpdateInfo{TEntity}.CreateReplace(RtEntityId, TEntity)" />
+    ///     and <see cref="EntityUpdateInfo{TEntity}.CreateInsert(TEntity)" /> refuse it; a partial update
+    ///     (<see cref="EntityUpdateInfo{TEntity}.CreateUpdate(RtEntityId, TEntity)" />) writes only the attributes it
+    ///     holds and stays allowed. Set by the repository that applied the projection; internal, so it is neither
+    ///     serialised nor stored.
+    /// </summary>
+    internal bool IsAttributeProjection { get; set; }
+
     /// <inheritdoc />
     protected override string GetLocation()
     {

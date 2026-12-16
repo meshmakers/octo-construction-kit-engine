@@ -14,7 +14,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   With a selection the MongoDB runtime repository returns the entities with only the selected attributes plus those the
   query names itself (field filters, attribute search, sort orders, geospatial filters, aggregations); system fields and
   associations are always returned; a path selects its root attribute. Entities read with a selection are read models:
-  never write them back. Other repositories (`LocalDirectoryRuntimeRepository`) ignore the selection and read every
+  a repository that left attributes out marks them, and `EntityUpdateInfo.CreateReplace`/`CreateInsert` (every replace
+  and insert of the engine) refuse such an entity with a `RuntimeRepositoryException` before anything is written; a
+  partial update (`CreateUpdate`) writes only the attributes it holds and stays allowed. Other repositories (`LocalDirectoryRuntimeRepository`) ignore the selection and read every
   attribute. Additive, no behaviour change without a selection.
 
 - **AB#10896** - CK model changelogs take changelog fragments. `octo-ckc ValidateVersion` reads `changelog.d/AB<id>-<slug>.md`

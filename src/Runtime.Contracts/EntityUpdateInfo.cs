@@ -1,4 +1,5 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 namespace Meshmakers.Octo.Runtime.Contracts;
@@ -24,12 +25,14 @@ public class EntityUpdateInfo<TEntity> : IEntityUpdateInfo<TEntity>
         RtEntity = rtEntity;
         ClearSecretAttributes = NormaliseClearList(clearSecretAttributes);
         RecordArrayItemUpdates = NormaliseItemUpdates(recordArrayItemUpdates);
+        RefuseFullWriteOfAttributeProjection();
     }
 
     private EntityUpdateInfo(RtEntityId rtEntityId, TEntity rtEntity, EntityModOptions modOption)
         : this(rtEntityId, modOption)
     {
         RtEntity = rtEntity;
+        RefuseFullWriteOfAttributeProjection();
     }
 
     private EntityUpdateInfo(RtEntityId rtEntityId, TEntity rtEntity, EntityModOptions modOption,
@@ -39,6 +42,7 @@ public class EntityUpdateInfo<TEntity> : IEntityUpdateInfo<TEntity>
         RtEntity = rtEntity;
         UpdateGuard = updateGuard;
         ClearSecretAttributes = NormaliseClearList(clearSecretAttributes);
+        RefuseFullWriteOfAttributeProjection();
     }
 
     private EntityUpdateInfo(RtEntityId rtEntityId, TEntity rtEntity, EntityModOptions modOption,
@@ -47,6 +51,7 @@ public class EntityUpdateInfo<TEntity> : IEntityUpdateInfo<TEntity>
     {
         RtEntity = rtEntity;
         ExpectedRtVersion = expectedRtVersion;
+        RefuseFullWriteOfAttributeProjection();
     }
 
     private EntityUpdateInfo(RtEntityId rtEntityId, TEntity rtEntity,
@@ -62,6 +67,7 @@ public class EntityUpdateInfo<TEntity> : IEntityUpdateInfo<TEntity>
         CkTypeId = ckTypeId;
         RtEntity = rtEntity;
         ModOption = modOption;
+        RefuseFullWriteOfAttributeProjection();
     }
 
     private EntityUpdateInfo(RtEntityId rtEntityId, EntityModOptions modOption)
@@ -69,6 +75,22 @@ public class EntityUpdateInfo<TEntity> : IEntityUpdateInfo<TEntity>
         RtId = rtEntityId.RtId;
         CkTypeId = rtEntityId.CkTypeId;
         ModOption = modOption;
+    }
+
+    /// <summary>
+    ///     AB#8902: an insert or replace writes the whole entity, so an entity read with an attribute selection
+    ///     (<see cref="RepositoryEntities.RtEntity.IsAttributeProjection" />) would silently drop
+    ///     the attributes it does not hold. Refused here, where every insert and replace of the engine is created,
+    ///     before anything is written; a partial update writes only the attributes the entity holds and stays allowed.
+    /// </summary>
+    private void RefuseFullWriteOfAttributeProjection()
+    {
+        if (RtEntity is { IsAttributeProjection: true } &&
+            ModOption is EntityModOptions.Insert or EntityModOptions.Replace)
+        {
+            throw RuntimeRepositoryException.FullWriteOfAttributeProjection(
+                new RtEntityId(CkTypeId, RtId ?? RtEntity.RtId), ModOption);
+        }
     }
 
     /// <inheritdoc />

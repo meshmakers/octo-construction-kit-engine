@@ -336,13 +336,26 @@ internal class BlueprintService : IBlueprintService
                 return BlueprintApplicationResult.Failed(operationResult);
             }
 
-            // 2. Aggregate all CK model dependencies across the install order.
-            var aggregatedCkDeps = resolution.InstallOrder
-                .Where(bp => !keptDependencies.ContainsKey(bp.BlueprintId.Name))
-                .SelectMany(bp => bp.CkModelDependencies ?? [])
-                .GroupBy(d => d.Name, StringComparer.Ordinal)
-                .Select(g => g.First())
-                .ToList();
+            // 2. Aggregate all CK model dependencies across the install order. AB#11123: a model declared by several
+            //    blueprints gets the intersection of their ranges (highest floor, lowest ceiling), independent of the
+            //    install order - the first declaration used to win, so a dependency's lower floor hid the root's
+            //    higher one and the installed model was never lifted. Ranges that do not overlap stop the apply
+            //    before anything is installed.
+            var ckAggregation = CkModelDependencyAggregator.Aggregate(resolution.InstallOrder
+                .Where(bp => !keptDependencies.ContainsKey(bp.BlueprintId.Name)));
+            if (ckAggregation.Conflicts.Count > 0)
+            {
+                foreach (var conflict in ckAggregation.Conflicts)
+                {
+                    operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 76,
+                        $"{conflict} Nothing was installed."));
+                }
+
+                await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
+                return BlueprintApplicationResult.Failed(operationResult);
+            }
+
+            var aggregatedCkDeps = ckAggregation.Dependencies.ToList();
 
             // 2a. AB#7991: System.StreamData is service-managed (installed by EnableStreamData only) and the catalogs do
             //     not offer the floor a blueprint declares. On a tenant without stream data the dependency can be neither

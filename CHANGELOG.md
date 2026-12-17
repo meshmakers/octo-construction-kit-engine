@@ -60,6 +60,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11123** - `ApplyBlueprintAsync` merges the `ckModelDependencies` of the root and its blueprint dependencies
+  into the intersection of their ranges per CK model (highest floor, lowest ceiling), independent of the install order.
+  Before, the first declaration in the install order won (`GroupBy(Name).First()`), so a dependency's lower floor hid
+  the root's higher one: installing EnergyCommunity.EdaIntegration 3.4.x (`Basic.Energy-[2.2,3.0)`) after
+  EnergyCommunity.Base 3.9.0 (`Basic.Energy-[2.0,3.0)`) left Basic.Energy at 2.0.0 and failed in the seed import with
+  `No models satisfying 'Basic.Energy-[2.2,3.0)'`. The model is now lifted to the highest floor. Ranges of one model
+  that do not overlap fail the apply before anything is installed (error 73, naming the model and each range with its
+  blueprint). Docs: `docs/blueprints.md` ("Several blueprints declaring the same model").
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
   associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads
   before the write since 2023 and is now the documented contract (`docs/runtime-semantics.md`, section "Delete is

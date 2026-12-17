@@ -290,6 +290,17 @@ blueprint is installed. Tests: `BlueprintServiceCkDependencyRangeTests` (engine,
 `BlueprintCkDependencyRangeIntegrationTests` (engine-mongodb, real MongoDB; `RrBase` range-retaining and
 `ClassicBase` exact-pinned side by side, first install and update).
 
+**Several blueprints declaring the same model (AB#11123).** An apply installs the root together with the
+blueprints it depends on. When more than one of them declares the same CK model, the apply works with the
+**intersection** of the declared ranges: the highest floor and the lowest ceiling, whatever the install order
+(`CkModelDependencyAggregator`). Example: EnergyCommunity.Base declares `Basic.Energy-[2.0,3.0)`,
+EnergyCommunity.EdaIntegration `Basic.Energy-[2.2,3.0)`; installing EdaIntegration on a tenant that runs
+Basic.Energy 2.0.0 lifts it to 2.2.0 (row "below the floor" above). Ranges of one model that do not overlap
+(e.g. `[1.0,2.0)` and `[2.2,3.0)`) fail the apply **before anything is installed** with error 73, which names
+the model and every declared range with its blueprint. Blueprints the tenant already runs in a newer version
+(kept dependencies, see above) do not take part. Tests: `CkModelDependencyAggregatorTests` and
+`BlueprintServiceCkDependencyAggregationTests` (engine, unit).
+
 ## Application Flow
 
 ```

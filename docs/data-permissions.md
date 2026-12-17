@@ -710,8 +710,12 @@ type the caller may not read, cf. AB#10489).
 - A denied type yields 0 rows and no error, as an enforced data policy does.
 
 The query result cache key carries the decision (`ComputeCacheSegment` adds the default deny), so a role-less caller
-never shares an entry with a reader. The factory caches the reader scope per tenant, policy table and role set for 60
-seconds.
+never shares an entry with a reader. The factory caches the reader scope per tenant, policy table, role set and whether
+a subject is set (an owned-only grant admits only a caller with a subject) for 60 seconds.
+
+**Not covered yet: watch subscriptions.** The entity and association change streams (`WatchRtEntitiesAsync` and the
+association watch) apply no read filter; the asset repository's stream guard judges only the policy table. Closing
+them is part of the service wiring (S2 of AB#11219) and a precondition for `Enforce` on any cluster.
 
 ### Mode and configuration
 
@@ -730,7 +734,9 @@ Environment variable form: `DataPermissions__DefaultReaders__Mode=Enforce`. With
 AuditOnly, never Off. The chart value per cluster is wired by the hosts (S2 of AB#11219).
 
 **AuditOnly** returns every row and publishes the audit event `DataPermissions.DefaultReadViolation` when the queried type
-or one of its derived types would be denied, through the aggregating audit sink: the first occurrence per tenant,
+or one of its derived types would be denied, and also for every type the query reaches beyond its root that would be
+denied (direct association targets, the navigation targets of a graph-by-type query, the nodes of a deep graph; one
+event per type, `CkTypeId` names that type), through the aggregating audit sink: the first occurrence per tenant,
 subject, type and path at once, then one summary per window (`AuditEventAggregation:Window`, 15 minutes by default);
 every occurrence is counted in `octo.datapermissions.audit.violations`. Metadata: `SubjectId`, `ClientId`,
 `PrincipalKind`, `Roles`, `CkTypeId` (the queried type), `Action` and `Path` (`read` for a query, `update`, `replace`,
@@ -742,8 +748,11 @@ readers before a cluster switches to Enforce.
 
 Engine `DefaultReadRuleTests` (role-less client, unrelated roles, every broad role, `UserManagement` only, model roles
 and a derived type in another model, an AuditOnly grant including one on `System.Identity`, an enforced policy deciding
-alone, system session, AuditOnly and Off without a filter, the cache segment, host configuration, defaults, undefined
-mode). engine-mongodb `DefaultReaderRuleTests` against MongoDB (typed, generic, by id, count, association targets and
+alone, system session, AuditOnly and Off without a filter, the cache segment, the scope cache keeping role sets and callers with and without a subject apart, host configuration,
+defaults, undefined mode). engine-mongodb `DefaultReaderRuleTests` against MongoDB (typed, generic, by id, count, association targets and
 deep graph: role-less client 0 rows, unrelated role 0 rows, reader and model role all rows, AuditOnly grant per type,
 enforced policy alone, replacement set with an AuditOnly grant, AuditOnly returns all rows and publishes one aggregated
-event per type without the subject in the log form, Off).
+event per type without the subject in the log form, AuditOnly reports the reached types of association targets,
+graph-by-type navigation and deep graph, a count criterion counts only readable targets, graph-by-type navigation
+returns no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
+report (`NumberRangeGapReportTests`) under the default deny.

@@ -168,13 +168,15 @@ internal class DataSecurityFilterFactory : IDataSecurityFilterFactory
 
     /// <summary>
     ///     What the default reader rule denies the caller, or null when it denies nothing. Cached per tenant, policy
-    ///     table, rule and role set for <see cref="ScopeCacheTtl" /> (the scope does not depend on the subject).
+    ///     table, rule, role set and whether a subject is set for <see cref="ScopeCacheTtl" />: the scope does not
+    ///     depend on which subject it is, but an owned-only grant admits only a caller with a subject.
     /// </summary>
     private RtDefaultReadScope? GetReadScope(string tenantId, RtDataPolicyTable table, RtDefaultReadPolicy policy,
         RtSecurityContext securityContext, IReadOnlySet<string> enforcedConcrete)
     {
         var roles = securityContext.Roles.OrderBy(r => r, StringComparer.Ordinal).ToList();
-        var key = tenantId + "\n" + string.Join("\n", roles);
+        var subjectMarker = securityContext.SubjectId is null ? "s0" : "s1";
+        var key = tenantId + "\n" + subjectMarker + "\n" + string.Join("\n", roles);
         var now = DateTime.UtcNow;
         if (_scopeCache.TryGetValue(key, out var cached) && cached.ExpiresAtUtc > now &&
             ReferenceEquals(cached.Table, table) && ReferenceEquals(cached.Policy, policy))

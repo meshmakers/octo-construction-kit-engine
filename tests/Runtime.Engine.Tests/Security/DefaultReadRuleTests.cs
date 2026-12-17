@@ -255,6 +255,57 @@ public class DefaultReadRuleTests
         Assert.NotEqual(denied.ComputeCacheSegment(), withoutDecision.ComputeCacheSegment());
     }
 
+    private static (DataSecurityFilterFactory Factory, IRuntimeRepository Repository) SharedFactory(
+        RtDataPolicyTable? table = null)
+    {
+        var repository = A.Fake<IRuntimeRepository>();
+        A.CallTo(() => repository.TenantId).Returns(Tenant);
+        return (new DataSecurityFilterFactory(new Resolver(table ?? RtDataPolicyTable.Empty, Enforce), Cache()),
+            repository);
+    }
+
+    // Abuse case: the read scope is cached in the (singleton) factory; a reader's scope must never reach a
+    // role-less caller that comes through the same factory afterwards, and the other way round.
+    [Fact]
+    public async Task ScopeCache_KeepsPrincipalsApart()
+    {
+        var (factory, repository) = SharedFactory();
+
+        var reader = await factory.CreateAsync(repository, Caller("DashboardViewer"));
+        var roleless = await factory.CreateAsync(repository, Caller());
+        var readerAgain = await factory.CreateAsync(repository, Caller("DashboardViewer"));
+
+        Assert.NotNull(reader);
+        Assert.NotNull(roleless);
+        Assert.NotNull(readerAgain);
+        Assert.True(reader.IsFullyReadable(DashboardType));
+        Assert.True(roleless.IsAlwaysDenied(DashboardType));
+        Assert.True(readerAgain.IsFullyReadable(DashboardType));
+        Assert.NotEqual(reader.ComputeCacheSegment(), roleless.ComputeCacheSegment());
+    }
+
+    // Abuse case: an AuditOnly owned-only grant admits a caller with a subject; a caller with the same roles but
+    // without a subject must not reuse that cached scope.
+    [Fact]
+    public async Task ScopeCache_SeparatesCallersWithAndWithoutSubject()
+    {
+        var table = new RtDataPolicyTable(
+        [
+            new RtDataPolicyRule("bot.owned", [BotJobType], [RtDataAction.Read], OwnedOnly: true, AuditOnly: true,
+                GrantedRoleNames: ["JobViewer"])
+        ]);
+        var (factory, repository) = SharedFactory(table);
+
+        var withSubject = await factory.CreateAsync(repository, Caller("JobViewer"));
+        var withoutSubject = await factory.CreateAsync(repository,
+            new RtSecurityContext { SubjectId = null, Roles = ["JobViewer"] });
+
+        Assert.NotNull(withSubject);
+        Assert.NotNull(withoutSubject);
+        Assert.False(withSubject.IsAlwaysDenied(BotJobType));
+        Assert.True(withoutSubject.IsAlwaysDenied(BotJobType));
+    }
+
     [Fact]
     public async Task ConfiguredMode_AppliesWhenTheResolverSetsNone()
     {

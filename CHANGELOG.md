@@ -82,7 +82,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `IDataPermissionResolver` gains `DefaultReadPolicy` (default `null` = the host's configured rule);
   `DataPermissionAudit.PublishDefaultReadViolationAsync`. **Ships with octo-construction-kit-engine-mongodb** (the
   renderer and the read paths use the new filter members); release both together. Details: `docs/data-permissions.md`,
-  "Default reader rule".
+  "Default reader rule". The read scope is cached per tenant, role set and whether a subject is set (an owned-only
+  grant admits only a caller with a subject). **Not covered yet:** watch subscriptions (entity and association change
+  streams) apply no read filter; closing them is part of the service wiring (AB#11219 S2) and a precondition for
+  `Enforce` on any cluster.
 
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
   associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads

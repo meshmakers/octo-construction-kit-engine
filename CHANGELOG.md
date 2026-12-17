@@ -60,6 +60,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11227: write checks read the stored entity raw.** `IRuntimeRepository.GetRtEntityByRtIdAsync` applies the caller's
+  read filter in the MongoDB repository (engine-mongodb), so the write guard's stored-entity cache
+  (`DataPermissionWriteGuard`) and the archive definition guard of the generic entity API now read with
+  `GetRawRtEntitiesByRtIdAsync`; a write the caller may make is still judged against the stored entity. The contract of
+  `GetRtEntityByRtIdAsync` documents the filter. No change for system sessions.
 - **Breaking (in Enforce): reading a type without an enforced data policy needs a reader role (AB#10501, AB#11221).**
   Such types were readable by every authenticated principal, a client without any tenant role included. The new
   default reader rule (`RtDefaultReadPolicy`, same shape as the default writer rule of AB#10093) admits a non-system

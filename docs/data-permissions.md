@@ -697,7 +697,8 @@ Sources: `RtDefaultReadPolicy`, `RtDefaultReadOptions`, `RtDefaultReadScope`, `R
 ### How reads are filtered
 
 The rule is part of the read filter every non-system query gets, so it covers every path the filter serves: typed and
-generic queries, reads by id, counts, association targets and the association count criteria, indirect targets, deep
+generic queries, reads by id (`GetRtEntitiesByIdAsync` and, since AB#11227, the point read `GetRtEntityByRtIdAsync`, see
+below), counts, association targets and the association count criteria, indirect targets, deep
 graphs, interface queries, number-range reports and the read filter of updates, replaces and deletes. Each row is judged
 by its **stored** type id, never by the type the query named (a query of a readable base type returns no row of a derived
 type the caller may not read, cf. AB#10489).
@@ -712,6 +713,20 @@ type the caller may not read, cf. AB#10489).
 The query result cache key carries the decision (`ComputeCacheSegment` adds the default deny), so a role-less caller
 never shares an entry with a reader. The factory caches the reader scope per tenant, policy table, role set and whether
 a subject is set (an owned-only grant admits only a caller with a subject) for 60 seconds.
+
+### Point reads by id (AB#11227)
+
+Until AB#11227 `IRuntimeRepository.GetRtEntityByRtIdAsync` (both overloads) read the document by its id alone, so any
+caller who knew an id read the entity past enforced data policies and the default reader rule. engine-mongodb's
+`TenantRepository` now applies the caller's read filter to both overloads, like every query: an entity the caller may
+not read is returned as `null`, exactly as a missing id (no hint that it exists). In AuditOnly the entity is returned and
+the would-deny read is published. System sessions, and callers without an enforced restriction, keep the plain id read
+(archived entities included, as before). Callers that turn `null` into an error answer `NotFound` for a hidden entity.
+
+Write checks must see the stored entity whatever the caller may read, so they never use the point read: the write
+guard's stored-entity cache (`DataPermissionWriteGuard`) and the archive definition guard of the generic entity API
+(`RuntimeRepositoryBase.EnsureArchiveDefinitionsUnchangedAsync`) read with `GetRawRtEntitiesByRtIdAsync`, the raw read
+meant for write checks. Code that reads an entity on behalf of the platform, not of a caller, uses a system session.
 
 ### Paths outside the query filter (AB#11227)
 
@@ -784,4 +799,8 @@ graph-by-type and graph-by-id navigation and deep graph (also pruned by an enfor
 only readable targets, graph-by-type and graph-by-id navigation return no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
 report (`NumberRangeGapReportTests`) under the default deny. engine-mongodb `DefaultReaderRuleSubscriptionTests`
 (entity and association subscriptions and autocomplete: role-less client and unrelated role refused or no value, reader
-role and system session subscribe and get every value, AuditOnly subscribes and reports).
+role and system session subscribe and get every value, AuditOnly subscribes and reports). engine-mongodb
+`DataPermissionByIdReadTests` (both point-read overloads: role-less client and unrelated role `null` in Enforce, also for a
+missing id, reader role and system session read, AuditOnly reads and reports, an enforced policy decides with the default
+rule Off and Enforce, the write guard still judges the stored entity). Engine `DataPermissionWriteGuardVisibilityTests`
+(the guard reads the stored entity raw, never through the caller's filtered point read).

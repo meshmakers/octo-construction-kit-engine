@@ -358,7 +358,10 @@ internal static class DataPermissionWriteGuard
             var key = new RtEntityId(ckTypeId, rtId);
             if (!_entities.TryGetValue(key, out var entity))
             {
-                var storedEntity = await runtimeRepository.GetRtEntityByRtIdAsync(session, key).ConfigureAwait(false);
+                // AB#11227: the raw read, not GetRtEntityByRtIdAsync - that one applies the caller's read filter.
+                var rawReads = await runtimeRepository.GetRawRtEntitiesByRtIdAsync(session, ckTypeId, [rtId])
+                    .ConfigureAwait(false);
+                var storedEntity = rawReads.Count > 0 ? rawReads[0] : null;
                 var storedAsAddressedType = storedEntity != null && StoredTypeMatch.IsStoredAs(storedEntity,
                     ckCacheService, runtimeRepository.TenantId, ckTypeId);
                 _rawReads[key] = storedEntity;

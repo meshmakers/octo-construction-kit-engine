@@ -142,6 +142,8 @@ public class BlueprintServiceCkDependencyAggregationTests
 
         Assert.False(result.IsSuccess);
         var error = Assert.Single(result.OperationResult.Messages, m => m.MessageLevel == MessageLevel.Error);
+        // 76, not 73: 73-75 are the deferred seed association messages (AB#9651).
+        Assert.Equal(76, error.MessageNumber);
         Assert.Contains("Basic.Energy", error.MessageText);
         Assert.Contains("[1.0,2.0)", error.MessageText);
         Assert.Contains("[2.2,3.0)", error.MessageText);

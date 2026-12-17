@@ -66,7 +66,7 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   the root's higher one: installing EnergyCommunity.EdaIntegration 3.4.x (`Basic.Energy-[2.2,3.0)`) after
   EnergyCommunity.Base 3.9.0 (`Basic.Energy-[2.0,3.0)`) left Basic.Energy at 2.0.0 and failed in the seed import with
   `No models satisfying 'Basic.Energy-[2.2,3.0)'`. The model is now lifted to the highest floor. Ranges of one model
-  that do not overlap fail the apply before anything is installed (error 73, naming the model and each range with its
+  that do not overlap fail the apply before anything is installed (error 76, naming the model and each range with its
   blueprint). Docs: `docs/blueprints.md` ("Several blueprints declaring the same model").
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
   associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads

@@ -347,7 +347,7 @@ internal class BlueprintService : IBlueprintService
             {
                 foreach (var conflict in ckAggregation.Conflicts)
                 {
-                    operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 73,
+                    operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, 76,
                         $"{conflict} Nothing was installed."));
                 }
 

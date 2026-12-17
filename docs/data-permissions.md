@@ -735,8 +735,9 @@ AuditOnly, never Off. The chart value per cluster is wired by the hosts (S2 of A
 
 **AuditOnly** returns every row and publishes the audit event `DataPermissions.DefaultReadViolation` when the queried type
 or one of its derived types would be denied, and also for every type the query reaches beyond its root that would be
-denied (direct association targets, the navigation targets of a graph-by-type query, the nodes of a deep graph; one
-event per type, `CkTypeId` names that type), through the aggregating audit sink: the first occurrence per tenant,
+denied (direct association targets, the navigation targets of graph-by-type queries and counts and of graph-by-id
+queries, every node of a deep graph, also when an enforced data policy prunes it; one event per type, `CkTypeId` names
+that type; the exact list and the known gaps of the survey are in the engine-mongodb CHANGELOG), through the aggregating audit sink: the first occurrence per tenant,
 subject, type and path at once, then one summary per window (`AuditEventAggregation:Window`, 15 minutes by default);
 every occurrence is counted in `octo.datapermissions.audit.violations`. Metadata: `SubjectId`, `ClientId`,
 `PrincipalKind`, `Roles`, `CkTypeId` (the queried type), `Action` and `Path` (`read` for a query, `update`, `replace`,
@@ -753,6 +754,6 @@ defaults, undefined mode). engine-mongodb `DefaultReaderRuleTests` against Mongo
 deep graph: role-less client 0 rows, unrelated role 0 rows, reader and model role all rows, AuditOnly grant per type,
 enforced policy alone, replacement set with an AuditOnly grant, AuditOnly returns all rows and publishes one aggregated
 event per type without the subject in the log form, AuditOnly reports the reached types of association targets,
-graph-by-type navigation and deep graph, a count criterion counts only readable targets, graph-by-type navigation
-returns no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
+graph-by-type and graph-by-id navigation and deep graph (also pruned by an enforced policy), a count criterion counts
+only readable targets, graph-by-type and graph-by-id navigation return no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
 report (`NumberRangeGapReportTests`) under the default deny.

@@ -60,6 +60,30 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **Breaking (in Enforce): reading a type without an enforced data policy needs a reader role (AB#10501, AB#11221).**
+  Such types were readable by every authenticated principal, a client without any tenant role included. The new
+  default reader rule (`RtDefaultReadPolicy`, same shape as the default writer rule of AB#10093) admits a non-system
+  caller only with a role of the type's reader set: `TenantManagement`, `Development`, `DataModelManagement`,
+  `CommunicationManagement`, `TenantReader` for every type, plus `DashboardManagement`, `DashboardViewer`
+  (`System.UI`), `BotManagement` (`System.Bot`) and `ReportingManagement`, `ReportingViewer` (`System.Reporting`),
+  inherited along the base types; a role an AuditOnly data policy grants Read on the type admits too. The types of
+  `System.Identity` (and types derived from them) have the replacement set `UserManagement`, `TenantManagement`: no
+  other role and no AuditOnly grant reads them. Types with an enforced data policy (decided by the policy alone) and
+  system sessions are unchanged. The rule is part of the read filter (`IDataSecurityFilterFactory`), so it covers every
+  read path the filter serves (typed and generic queries, by id, counts, association targets, deep graph, interface
+  queries, number-range reports, the read filter of updates and deletes); each row is judged by its stored type id, a
+  row of a type unknown to the CK cache is denied to a caller outside the broad set. Mode per host in
+  `DataPermissions:DefaultReaders:Mode`: `Off`, `AuditOnly` (default of this release: every row is returned, audit
+  event `DataPermissions.DefaultReadViolation` with subject, principal kind, roles, type and path, aggregated per
+  tenant, subject, type and path per window, 15 minutes by default; its log form names the client id, never the
+  subject or a token) or `Enforce` (0 rows, no error). New public API: `RtDefaultReadPolicy`, `RtDefaultReadMode`,
+  `RtDefaultReadOptions`, `RtDefaultReadScope`; `RtDataSecurityQueryFilter` gains `DefaultDeny`, `DefaultReadAudit`,
+  `IsProtected`, `IsFullyReadable` and `IsAlwaysDenied` (the cache segment carries the default deny);
+  `IDataPermissionResolver` gains `DefaultReadPolicy` (default `null` = the host's configured rule);
+  `DataPermissionAudit.PublishDefaultReadViolationAsync`. **Ships with octo-construction-kit-engine-mongodb** (the
+  renderer and the read paths use the new filter members); release both together. Details: `docs/data-permissions.md`,
+  "Default reader rule".
+
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
   associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads
   before the write since 2023 and is now the documented contract (`docs/runtime-semantics.md`, section "Delete is

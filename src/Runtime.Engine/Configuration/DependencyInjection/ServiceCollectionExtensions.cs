@@ -63,6 +63,12 @@ public static class ServiceCollectionExtensions
             .Configure<IServiceProvider>((options, serviceProvider) =>
                 serviceProvider.GetService<IConfiguration>()?.GetSection(RtDefaultWriteOptions.SectionName)
                     .Bind(options));
+        // AB#10501: the default reader rule (DataPermissions:DefaultReaders, AuditOnly unless the host configures it),
+        // read by the read-filter factory.
+        services.AddOptions<RtDefaultReadOptions>()
+            .Configure<IServiceProvider>((options, serviceProvider) =>
+                serviceProvider.GetService<IConfiguration>()?.GetSection(RtDefaultReadOptions.SectionName)
+                    .Bind(options));
         services.TryAddSingleton<IDataPermissionResolver, DataPermissionResolver>();
         services.TryAddSingleton<IDataSecurityFilterFactory, DataSecurityFilterFactory>();
         services.TryAddSingleton<IRtDataPermissionEvaluator>(sp => new RtDataPermissionEvaluator(

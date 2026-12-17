@@ -151,9 +151,14 @@ public class HiddenOrMissingAddressingTests : HiddenOrMissingWriteFixture
 
         await ApplyAsync(Repository(PolicyTable()), UserSession(OwnedWriter), [Change("update", ownRecord.RtId, true)]);
 
-        A.CallTo(() => Collection.DocumentAsync(A<IOctoSession>._, ownRecord.RtId)).MustHaveHappenedOnceExactly();
+        // AB#11227: the guard reads its record raw (GetRawRtEntitiesByRtIdAsync), never through the caller's filtered
+        // by-id read; the stored-type step reuses that one read.
+        A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._,
+                A<IEnumerable<OctoObjectId>>.That.IsSameSequenceAs(new[] { ownRecord.RtId })))
+            .MustHaveHappenedOnceExactly();
         A.CallTo(() => Collection.DocumentsAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
-            .MustNotHaveHappened();
+            .MustHaveHappenedOnceExactly();
+        A.CallTo(() => Collection.DocumentAsync(A<IOctoSession>._, A<OctoObjectId>._)).MustNotHaveHappened();
         A.CallTo(() => Collection.UpdateOneAsync(A<IOctoSession>._, A<IEnumerable<RtEntity>>._))
             .MustHaveHappenedOnceExactly();
     }

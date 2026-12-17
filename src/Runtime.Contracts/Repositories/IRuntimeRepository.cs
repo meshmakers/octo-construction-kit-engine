@@ -36,16 +36,28 @@ public interface IRuntimeRepository
     #region Data query (simple)
 
     /// <summary>
-    ///     Gets an entity by its runtime id.
+    ///     Gets an entity by its runtime id, whatever its state (also an archived one).
     /// </summary>
+    /// <remarks>
+    ///     AB#11227: applies the caller's data-permission read filter like every query (enforced data policies and the
+    ///     default reader rule in Enforce): an entity the caller may not read is returned as <c>null</c>, exactly as a
+    ///     missing one. System sessions read unfiltered. Write checks that must see the stored document whatever the
+    ///     caller may read use <see cref="GetRawRtEntitiesByRtIdAsync" />.
+    /// </remarks>
     /// <param name="session">The session object</param>
     /// <param name="rtEntityId">The runtime id</param>
     /// <returns></returns>
     Task<RtEntity?> GetRtEntityByRtIdAsync(IOctoSession session, RtEntityId rtEntityId);
 
     /// <summary>
-    ///     Gets an entity by its runtime id.
+    ///     Gets an entity by its runtime id, whatever its state (also an archived one).
     /// </summary>
+    /// <remarks>
+    ///     AB#11227: applies the caller's data-permission read filter like every query (enforced data policies and the
+    ///     default reader rule in Enforce): an entity the caller may not read is returned as <c>null</c>, exactly as a
+    ///     missing one. System sessions read unfiltered. Write checks that must see the stored document whatever the
+    ///     caller may read use <see cref="GetRawRtEntitiesByRtIdAsync" />.
+    /// </remarks>
     /// <param name="session">The session object</param>
     /// <param name="rtId">The object id</param>
     /// <typeparam name="TEntity">The type of entity derived from <see cref="RtEntity" /></typeparam>

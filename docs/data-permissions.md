@@ -713,9 +713,34 @@ The query result cache key carries the decision (`ComputeCacheSegment` adds the 
 never shares an entry with a reader. The factory caches the reader scope per tenant, policy table, role set and whether
 a subject is set (an owned-only grant admits only a caller with a subject) for 60 seconds.
 
-**Not covered yet: watch subscriptions.** The entity and association change streams (`WatchRtEntitiesAsync` and the
-association watch) apply no read filter; the asset repository's stream guard judges only the policy table. Closing
-them is part of the service wiring (S2 of AB#11219) and a precondition for `Enforce` on any cluster.
+### Paths outside the query filter (AB#11227)
+
+Two read paths do not run through the per-row filter and judge the caller separately:
+
+- **Watch subscriptions.** Change events bypass the read filter, so the caller is judged once, at subscribe time, by
+  the session overloads `ITenantRepository.WatchRtEntitiesAsync(IOctoSession, …)` and
+  `WatchToRtAssociationsAsync(IOctoSession, …)` (engine-mongodb). The caller must fully read the watched type and every
+  type derived from it (an association: its origin and its target type); a type a policy grants only owned-only counts
+  as not fully readable. Otherwise the subscription is refused with `ReadAccessDeniedException` (`DeniedCkTypeId`
+  names the type); in AuditOnly it starts and the would-deny read is published as `DataPermissions.DefaultReadViolation`.
+  A role removed later does not end a running subscription. The asset repository's `DataPermissionStreamGuard` applies
+  the same judgement to the GraphQL `…Events` subscriptions and the stream-data reads (`FORBIDDEN`) before it opens the
+  stream with the caller's session.
+- **Autocomplete.** `ExtractAutoCompleteValuesAsync` applies the caller's read filter before it groups the attribute
+  values, each row judged by its stored type: a caller without a reader role gets no value in Enforce.
+
+Every subscription a caller requests uses the session overload. The overloads **without** a session stay for
+system-owned watches.
+
+**Known limitation: the mesh adapter's watch trigger.** `FromWatchRtEntity` (mesh adapter) subscribes through the
+sessionless overload as a system-owned trigger: the read rule does not judge it. A pipeline is configured only by
+principals with privileged roles (communication management), who read every open type anyway, so the trigger gives no
+reader more than its configuring role already reads. Decided by the CPO for AB#11219 and tracked on S6; revisit when
+pipelines can be configured by less privileged principals.
+
+The services that open caller sessions (asset repository GraphQL, MCP read and aggregation tools, bot exports) pass the
+caller's own roles unchanged and never a system session; their tests cover a role-less caller, an unrelated role and a
+reader role for each path.
 
 ### Mode and configuration
 
@@ -731,7 +756,8 @@ it through keeps the configured rule.
 | `ReplacementRolesByModel:<model>` | `System.Identity`: `UserManagement`, `TenantManagement` | replacement reader set of a model's types and their derived types; merged onto the default (an entry for a default model replaces it, other entries are added, a default entry is never dropped by omission); an entry with an empty list admits no non-system reader |
 
 Environment variable form: `DataPermissions__DefaultReaders__Mode=Enforce`. Without configuration the rule runs in
-AuditOnly, never Off. The chart value per cluster is wired by the hosts (S2 of AB#11219).
+AuditOnly, never Off. The octo-helm-core chart sets it per cluster with `dataPermissions.defaultReadMode` on the engine
+hosts (AuditOnly by default, validated, with a per-service override; AB#11227).
 
 **AuditOnly** returns every row and publishes the audit event `DataPermissions.DefaultReadViolation` when the queried type
 or one of its derived types would be denied, and also for every type the query reaches beyond its root that would be
@@ -756,4 +782,6 @@ enforced policy alone, replacement set with an AuditOnly grant, AuditOnly return
 event per type without the subject in the log form, AuditOnly reports the reached types of association targets,
 graph-by-type and graph-by-id navigation and deep graph (also pruned by an enforced policy), a count criterion counts
 only readable targets, graph-by-type and graph-by-id navigation return no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
-report (`NumberRangeGapReportTests`) under the default deny.
+report (`NumberRangeGapReportTests`) under the default deny. engine-mongodb `DefaultReaderRuleSubscriptionTests`
+(entity and association subscriptions and autocomplete: role-less client and unrelated role refused or no value, reader
+role and system session subscribe and get every value, AuditOnly subscribes and reports).

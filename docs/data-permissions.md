@@ -665,3 +665,95 @@ writes reaching a derived guarded type, association ends, a type of another mode
 data-policy grants, staging modes, defaults, host configuration in both key forms) and
 `DefaultWriteTypeWriterSetRepositoryTests` (write funnel, mesh-adapter pipeline identity, delete, association, filter
 write, bulk import, AuditOnly, system session).
+
+## Default reader rule (types without an enforced data policy)
+
+A type that no **enforced** data policy targets used to be readable by every authenticated principal, also by a client
+without any tenant role (AB#10501). The default reader rule closes that gap with the shape of the default writer rule:
+a **non-system** caller reads entities of such a type only when it holds a role of the type's **reader set**:
+
+| Roles | Types |
+|-------|-------|
+| `TenantManagement`, `Development`, `DataModelManagement`, `CommunicationManagement`, `TenantReader` | every type except `System.Identity` |
+| `DashboardManagement`, `DashboardViewer` | in addition, types of `System.UI` |
+| `BotManagement` | in addition, types of `System.Bot` |
+| `ReportingManagement`, `ReportingViewer` | in addition, types of `System.Reporting` |
+| `UserManagement`, `TenantManagement` | the types of `System.Identity` (replacement set) |
+
+A type admits the model roles of its own CK model **and of the models of its base types**. A role that an **AuditOnly**
+data policy grants Read on the type admits the caller as well. A **replacement set** (by default `System.Identity`)
+replaces the reader set of the model's types and of every type derived from them: only its roles read them, whatever the
+broad set, the model roles or an AuditOnly grant (so `System.Identity` stays closed while its policy is still AuditOnly).
+Why an explicit set and not "any role": the agent host client holds `AgentSessionReporter`; "any role" would let it read
+every open type.
+
+What stays as it was: types an enforced data policy targets are decided by the policy alone (its grants and owned-only
+rules, also for roles outside the reader set); system sessions are never judged.
+
+Sources: `RtDefaultReadPolicy`, `RtDefaultReadOptions`, `RtDefaultReadScope`, `RtDataSecurityQueryFilter`
+(Runtime.Contracts/DataPermissions), `DataSecurityFilterFactory` (Runtime.Engine/Security); in engine-mongodb
+`DataSecurityFilterRenderer`, `TenantRepository.CreateSecurityFilterAsync` and the deep-graph pruning.
+
+### How reads are filtered
+
+The rule is part of the read filter every non-system query gets, so it covers every path the filter serves: typed and
+generic queries, reads by id, counts, association targets and the association count criteria, indirect targets, deep
+graphs, interface queries, number-range reports and the read filter of updates, replaces and deletes. Each row is judged
+by its **stored** type id, never by the type the query named (a query of a readable base type returns no row of a derived
+type the caller may not read, cf. AB#10489).
+
+- A caller **outside** the broad reader set gets a default deny (`RtDataSecurityQueryFilter.DefaultDeny`): a row passes
+  only when its type is one the caller may read (the open types its model roles or AuditOnly grants admit, plus what the
+  enforced policies allow), or owned-only and owned by the caller. A row of a type unknown to the CK cache is denied.
+- A caller **in** the broad reader set reads every open type except those of a replacement set it lacks a role of; those
+  types join `ProtectedCkTypeIds`.
+- A denied type yields 0 rows and no error, as an enforced data policy does.
+
+The query result cache key carries the decision (`ComputeCacheSegment` adds the default deny), so a role-less caller
+never shares an entry with a reader. The factory caches the reader scope per tenant, policy table, role set and whether
+a subject is set (an owned-only grant admits only a caller with a subject) for 60 seconds.
+
+**Not covered yet: watch subscriptions.** The entity and association change streams (`WatchRtEntitiesAsync` and the
+association watch) apply no read filter; the asset repository's stream guard judges only the policy table. Closing
+them is part of the service wiring (S2 of AB#11219) and a precondition for `Enforce` on any cluster.
+
+### Mode and configuration
+
+Section `DataPermissions:DefaultReaders` of every host that embeds the engine. The read filter factory reads it once at
+start; `IDataPermissionResolver.DefaultReadPolicy` overrides it when set (tests), and a wrapping resolver that does not pass
+it through keeps the configured rule.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: every row is returned and the would-deny read is published. `Enforce`: 0 rows. An undefined value is taken as `Enforce` (fail closed, one warning at start) |
+| `Roles` | the five roles above | roles every type admits; a set list replaces the default |
+| `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
+| `ReplacementRolesByModel:<model>` | `System.Identity`: `UserManagement`, `TenantManagement` | replacement reader set of a model's types and their derived types; merged onto the default (an entry for a default model replaces it, other entries are added, a default entry is never dropped by omission); an entry with an empty list admits no non-system reader |
+
+Environment variable form: `DataPermissions__DefaultReaders__Mode=Enforce`. Without configuration the rule runs in
+AuditOnly, never Off. The chart value per cluster is wired by the hosts (S2 of AB#11219).
+
+**AuditOnly** returns every row and publishes the audit event `DataPermissions.DefaultReadViolation` when the queried type
+or one of its derived types would be denied, and also for every type the query reaches beyond its root that would be
+denied (direct association targets, the navigation targets of graph-by-type queries and counts and of graph-by-id
+queries, every node of a deep graph, also when an enforced data policy prunes it; one event per type, `CkTypeId` names
+that type; the exact list and the known gaps of the survey are in the engine-mongodb CHANGELOG), through the aggregating audit sink: the first occurrence per tenant,
+subject, type and path at once, then one summary per window (`AuditEventAggregation:Window`, 15 minutes by default);
+every occurrence is counted in `octo.datapermissions.audit.violations`. Metadata: `SubjectId`, `ClientId`,
+`PrincipalKind`, `Roles`, `CkTypeId` (the queried type), `Action` and `Path` (`read` for a query, `update`, `replace`,
+`delete` for the read filter of a write); never a token. Its log form (`AuditEvent.LogMessage`, what the
+`LoggingAuditEventSink` writes) names the client id instead of the subject (AB#10636). This is the survey of role-less
+readers before a cluster switches to Enforce.
+
+### Tests
+
+Engine `DefaultReadRuleTests` (role-less client, unrelated roles, every broad role, `UserManagement` only, model roles
+and a derived type in another model, an AuditOnly grant including one on `System.Identity`, an enforced policy deciding
+alone, system session, AuditOnly and Off without a filter, the cache segment, the scope cache keeping role sets and callers with and without a subject apart, host configuration,
+defaults, undefined mode). engine-mongodb `DefaultReaderRuleTests` against MongoDB (typed, generic, by id, count, association targets and
+deep graph: role-less client 0 rows, unrelated role 0 rows, reader and model role all rows, AuditOnly grant per type,
+enforced policy alone, replacement set with an AuditOnly grant, AuditOnly returns all rows and publishes one aggregated
+event per type without the subject in the log form, AuditOnly reports the reached types of association targets,
+graph-by-type and graph-by-id navigation and deep graph (also pruned by an enforced policy), a count criterion counts
+only readable targets, graph-by-type and graph-by-id navigation return no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
+report (`NumberRangeGapReportTests`) under the default deny.

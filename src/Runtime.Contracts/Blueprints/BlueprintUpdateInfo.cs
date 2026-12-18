@@ -466,12 +466,10 @@ public class BlueprintUpdateOptions
     public BlueprintCkUpgradeGuardMode CkUpgradeGuard { get; set; } = BlueprintCkUpgradeGuardMode.Off;
 
     /// <summary>
-    /// AB#11302: whether the overwritten values are saved first. By default the backup is always tried, and an update
-    /// without one runs and says that there is no way back.
+    /// Whether the overwritten values are saved first. Off by default: a host switches it on once every service of the
+    /// installation that reads runtime entities withholds the content of a backup, i.e. runs an engine that knows it.
     /// </summary>
-    // Interim default: REST, SDK, CLI and MCP do not offer this option yet, so with Required an operator could not get past
-    // a refusal. The asset repository sets Required together with that option, in the same release.
-    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.AllowWithout;
+    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.Off;
 }
 
 /// <summary>

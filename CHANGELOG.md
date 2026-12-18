@@ -9,15 +9,17 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
-- **AB#11302** - a blueprint update saves the values it overwrites before its first change (`System/BlueprintBackup`, no CK
-  model change) and says in preview, dry run and result whether it can be undone (`Reversibility`, one reason per cause).
-  An update whose backup cannot be saved or is larger than 150 MB runs and says "No backup, no way back"
-  (`BlueprintUpdateOptions.Snapshot = AllowWithout`, the default until hosts offer the option to the operator); with
-  `Required` it is refused (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`). **Behaviour change:** a second
-  update of the same blueprint and tenant while one runs is refused (`BLUEPRINT_UPDATE_RUNNING`).
-  `ApplyBlueprintAsync` saves a backup only with `BlueprintApplyOptions.Snapshot = Required`. New public API:
-  `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`. `BlueprintBackup.SnapshotJson` is withheld from
-  every generic read path. Settings: section `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".
+- **AB#11302** - a blueprint update can save the values it overwrites before its first change (`System/BlueprintBackup`, no CK
+  model change) and say whether it can be undone (`Reversibility`, one reason per cause). **Off by default**
+  (`BlueprintUpdateOptions.Snapshot`): no backup is written and updates run as before; preview, dry run and result say "No
+  backup, no way back" (`NoSnapshot`). Switch it on only when every service of the installation runs this engine, because an
+  older one hands out the content of a backup. With `AllowWithout` an update whose backup cannot be saved or is larger than
+  150 MB runs and says so; with `Required` it is refused (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`). Switched
+  on, a second update of the same blueprint and tenant while one runs is refused (`BLUEPRINT_UPDATE_RUNNING`).
+  `ApplyBlueprintAsync` saves a backup only when `BlueprintApplyOptions.Snapshot` is set. New public API:
+  `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`, `IBlueprintService.PreviewUpdateAsync` with
+  `BlueprintUpdateOptions`. `BlueprintBackup.SnapshotJson` is withheld from every generic read path. Settings: section
+  `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".
 
 - **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
   (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further

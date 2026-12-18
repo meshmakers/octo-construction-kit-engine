@@ -1283,16 +1283,25 @@ internal partial class BlueprintService : IBlueprintService
     }
 
     /// <inheritdoc />
-    public async Task<BlueprintUpdatePreview> PreviewUpdateAsync(
+    public Task<BlueprintUpdatePreview> PreviewUpdateAsync(
         string tenantId,
         BlueprintId targetVersion,
         BlueprintUpdateMode updateMode = BlueprintUpdateMode.Merge,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PreviewUpdateAsync(tenantId, targetVersion, updateMode, new BlueprintUpdateOptions(), cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<BlueprintUpdatePreview> PreviewUpdateAsync(
+        string tenantId,
+        BlueprintId targetVersion,
+        BlueprintUpdateMode updateMode,
+        BlueprintUpdateOptions options,
+        CancellationToken cancellationToken)
     {
         var plan = new UpdatePlan();
         var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
             .ConfigureAwait(false);
-        await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, new BlueprintUpdateOptions(), plan, preview,
+        await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, options, plan, preview,
             cancellationToken).ConfigureAwait(false);
         return preview;
     }
@@ -2834,17 +2843,6 @@ internal partial class BlueprintService : IBlueprintService
                 }
 
                 result.SnapshotId = plan.Snapshot.Snapshot.Id.Length == 0 ? null : plan.Snapshot.Snapshot.Id;
-            }
-            else if (_snapshotStore != null)
-            {
-                result.Reversibility = new BlueprintReversibility
-                {
-                    Reasons =
-                    [
-                        BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot, targetVersion.Name,
-                            "The update ran without a backup, as requested.")
-                    ]
-                };
             }
 
             // 4b. Install missing CK model schemas. A blueprint update may introduce

@@ -81,6 +81,15 @@ internal partial class BlueprintService
     {
         if (options.Snapshot == BlueprintSnapshotMode.Off)
         {
+            preview.Reversibility = new BlueprintReversibility
+            {
+                Reasons =
+                [
+                    BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot, targetVersion.Name,
+                        "Backups are switched off for this update, so the values it overwrites are not saved.")
+                ]
+            };
+            preview.Warnings.AddRange(DescribeReversibility(preview.Reversibility, []));
             return;
         }
 

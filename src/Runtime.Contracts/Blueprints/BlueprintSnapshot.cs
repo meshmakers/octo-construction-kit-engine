@@ -220,7 +220,7 @@ public enum BlueprintIrreversibleCause
 /// <summary>Whether a blueprint operation saves the values it overwrites.</summary>
 public enum BlueprintSnapshotMode
 {
-    /// <summary>No snapshot is taken and nothing is judged (service-managed blueprints at service start).</summary>
+    /// <summary>No snapshot is taken and nothing is judged; an update and its preview say that there is no way back.</summary>
     Off = 0,
 
     /// <summary>Without a snapshot the operation stops before its first change.</summary>

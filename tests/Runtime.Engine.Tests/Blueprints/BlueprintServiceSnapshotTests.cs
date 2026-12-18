@@ -233,6 +233,10 @@ public class BlueprintServiceSnapshotTests
         BlueprintSnapshotMode snapshot = BlueprintSnapshotMode.Required) =>
         CreateService().ApplyUpdateAsync(TenantId, V2, mode, new BlueprintUpdateOptions { Snapshot = snapshot }, Ct);
 
+    private Task<BlueprintUpdatePreview> Preview(BlueprintUpdateMode mode,
+        BlueprintSnapshotMode snapshot = BlueprintSnapshotMode.AllowWithout) =>
+        CreateService().PreviewUpdateAsync(TenantId, V2, mode, new BlueprintUpdateOptions { Snapshot = snapshot }, Ct);
+
     private async Task<BlueprintSnapshot> SingleSnapshot()
     {
         var header = Assert.Single(await Store.ListAsync(TenantId, "Shop", Ct));
@@ -524,7 +528,7 @@ public class BlueprintServiceSnapshotTests
         _seeds[V2.FullName] = [("changed", 5)];
         var entity = GivenTenantEntity("changed", 1);
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
         Assert.Contains(preview.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.SnapshotTooLarge);
         Assert.NotNull(preview.SnapshotError);
 
@@ -555,17 +559,62 @@ public class BlueprintServiceSnapshotTests
         Assert.Empty(_order);
     }
 
-    [Fact]
-    public async Task Update_WithSnapshotOff_SaysThatThereIsNoWayBack()
+    /// <summary>The default: nothing is saved, reserved or logged, the preview says it, and the update does what it did before.</summary>
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Safe)]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task ByDefault_NoBackupIsTaken_AndThePreviewSaysSo(BlueprintUpdateMode mode)
+    {
+        Assert.Equal(BlueprintSnapshotMode.Off, new BlueprintUpdateOptions().Snapshot);
+        _seeds[V2.FullName] = [("changed", 5), ("new", 1)];
+        var entity = GivenTenantEntity("changed", 1);
+        GivenTenantEntity("orphan", 3);
+        BlueprintUpdateResult? second = null;
+        _onImport = async () =>
+        {
+            _onImport = () => Task.CompletedTask;
+            second = await CreateService().ApplyUpdateAsync(TenantId, V2, mode, null, Ct);
+        };
+
+        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, mode, Ct);
+        var dryRun = await CreateService().ApplyUpdateAsync(TenantId, V2, mode, new BlueprintUpdateOptions { DryRun = true }, Ct);
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, mode, null, Ct);
+
+        foreach (var verdict in new[] { preview.Reversibility, dryRun.Reversibility, result.Reversibility })
+        {
+            Assert.False(verdict!.IsReversible);
+            Assert.Equal(BlueprintIrreversibleCause.NoSnapshot, Assert.Single(verdict.Reasons).Cause);
+        }
+
+        Assert.Single(preview.Warnings, w => w.StartsWith("No backup, no way back", StringComparison.Ordinal));
+        Assert.Single(dryRun.Warnings, w => w.StartsWith("No backup, no way back", StringComparison.Ordinal));
+        Assert.Null(preview.SnapshotError);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(second!.Success, "without a backup updates do not exclude each other, as before");
+        Assert.Null(result.SnapshotId);
+        Assert.DoesNotContain(result.Warnings.Concat(_serviceLog.Lines), l => l.Contains("No backup"));
+        Assert.Empty(_backups);
+        Assert.Empty(_storeLog.Lines);
+        Assert.Equal(mode == BlueprintUpdateMode.Safe ? 1 : 5, entity.GetAttributeValueOrDefault<int>("Threshold"));
+    }
+
+    [Theory]
+    [InlineData(BlueprintSnapshotMode.AllowWithout)]
+    [InlineData(BlueprintSnapshotMode.Required)]
+    public async Task SwitchedOn_ABackupIsTaken_AndThePreviewSaysThatTheUpdateCanBeUndone(BlueprintSnapshotMode snapshot)
     {
         _seeds[V2.FullName] = [("changed", 5)];
         GivenTenantEntity("changed", 1);
 
-        var result = await Update(snapshot: BlueprintSnapshotMode.Off);
+        var preview = await Preview(BlueprintUpdateMode.Merge, snapshot);
+        var result = await Update(snapshot: snapshot);
 
+        Assert.True(preview.Reversibility!.IsReversible);
+        Assert.DoesNotContain(preview.Warnings, w => w.Contains("No backup"));
         Assert.True(result.Success, string.Join("; ", result.Errors));
-        Assert.Empty(_backups);
-        Assert.Equal(BlueprintIrreversibleCause.NoSnapshot, Assert.Single(result.Reversibility!.Reasons).Cause);
+        Assert.True(result.Reversibility!.IsReversible);
+        Assert.Equal((await SingleSnapshot()).Id, result.SnapshotId);
     }
 
     // ---- verdict ------------------------------------------------------------------------------------------
@@ -577,7 +626,7 @@ public class BlueprintServiceSnapshotTests
         _seeds[V2.FullName] = [("changed", 5)];
         GivenTenantEntity("changed", 1);
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
 
         var reason = Assert.Single(preview.Reversibility!.Reasons);
         Assert.Equal((BlueprintIrreversibleCause.CkMigration, "Test"), (reason.Cause, reason.Subject));
@@ -596,7 +645,7 @@ public class BlueprintServiceSnapshotTests
         GivenCkModelUpdate(migratesData: false);
         _seeds[V2.FullName] = [("changed", 5)];
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
 
         Assert.True(preview.Reversibility!.IsReversible);
     }
@@ -607,7 +656,7 @@ public class BlueprintServiceSnapshotTests
         GivenCkModelUpdate(migratesData: false, acceptedByV1: "Test-[1.0,1.1)");
         _seeds[V2.FullName] = [("changed", 5)];
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
 
         Assert.Equal(BlueprintIrreversibleCause.PreviousVersionRejectsCkModel, Assert.Single(preview.Reversibility!.Reasons).Cause);
     }
@@ -617,7 +666,7 @@ public class BlueprintServiceSnapshotTests
     {
         _seeds[V2.FullName] = [];
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Migration, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Migration);
 
         Assert.Contains(preview.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.MigrationMode);
     }
@@ -735,7 +784,7 @@ public class BlueprintServiceSnapshotTests
         GivenTenantEntity("orphan", 3).SetAttributeValue("Token", AttributeValueTypesDto.Secret,
             RtSecretValue.LegacyPlaintext("hunter2"));
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Full, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Full);
         var result = await Update(BlueprintUpdateMode.Full);
 
         Assert.True(result.Success, string.Join("; ", result.Errors));
@@ -760,32 +809,32 @@ public class BlueprintServiceSnapshotTests
         Assert.DoesNotContain(_serviceLog.Lines.Concat(_storeLog.Lines), l => l.Contains(Personal));
     }
 
-    // ---- interim default: without a backup the update runs and says so ---------------------------------------------
+    // ---- AllowWithout: without a backup the update runs and says so ------------------------------------------------
 
     [Theory]
-    [InlineData(null)]
+    [InlineData(BlueprintSnapshotMode.AllowWithout)]
     [InlineData(BlueprintSnapshotMode.Required)]
-    public async Task Update_OverwrittenValuesCannotBeRead_RunsByDefaultAndIsRefusedWhenRequired(BlueprintSnapshotMode? mode)
+    public async Task Update_OverwrittenValuesCannotBeRead_OnlyRequiredStopsIt(BlueprintSnapshotMode mode)
     {
         _seeds[V2.FullName] = [("changed", 5)];
         var entity = GivenTenantEntity("changed", 1);
         A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, RuleType, A<IReadOnlyList<OctoObjectId>>._,
             A<RtEntityQueryOptions>._, A<int?>._, A<int?>._)).Throws(new InvalidOperationException($"cannot read {Personal}"));
-        var options = mode == null ? new BlueprintUpdateOptions() : new BlueprintUpdateOptions { Snapshot = mode.Value };
+        var options = new BlueprintUpdateOptions { Snapshot = mode };
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
         Assert.False(preview.Reversibility!.IsReversible);
         Assert.Contains(preview.Warnings, w => w.StartsWith("No backup, no way back", StringComparison.Ordinal));
 
         _serviceLog.Lines.Clear();
         var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, options, Ct);
 
-        Assert.Equal(mode == null, result.Success);
+        Assert.Equal(mode == BlueprintSnapshotMode.AllowWithout, result.Success);
         Assert.Null(result.SnapshotId);
         Assert.Empty(_backups);
         Assert.Contains(result.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
         Assert.DoesNotContain(preview.Warnings.Concat(result.Warnings).Concat(result.Errors), l => l.Contains(Personal));
-        if (mode == null)
+        if (mode == BlueprintSnapshotMode.AllowWithout)
         {
             Assert.Equal(5, entity.GetAttributeValueOrDefault<int>("Threshold"));
             Assert.Contains(result.Warnings, w => w.StartsWith("No backup, no way back", StringComparison.Ordinal));
@@ -1326,7 +1375,7 @@ public class BlueprintServiceSnapshotTests
         ]);
         _seeds[V2.FullName] = [("changed", 5)];
 
-        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, Ct);
+        var preview = await Preview(BlueprintUpdateMode.Merge);
 
         var reason = Assert.Single(preview.Reversibility!.Reasons);
         Assert.Equal(BlueprintIrreversibleCause.CkMigration, reason.Cause);

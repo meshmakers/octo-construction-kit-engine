@@ -517,11 +517,13 @@ every type derived from it (also in another model):
 **Token-deciding configurations (AB#11194).** `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration`
 decide which account a pipeline uses and where its tokens go (`RtDefaultWritePolicy.TokenDecidingTypes`). Their entries
 are always enforced: `Mode`, `TypeRolesMode` and `TypeRolesModeByType` cannot stage them in `AuditOnly` or switch them
-off, and a configured `RolesByType` entry for one of them only narrows `CommunicationManagement`, `TenantManagement`.
-This holds for every write path, also a `Uses` association from a pipeline, which is judged on the configuration end.
-What changes for tenants: a user, client or pipeline that holds `Development` or `DataModelManagement` but neither
-`CommunicationManagement` nor `TenantManagement` can no longer create, change, delete or link these three types
-(message 179). Grant one of the two roles to whoever maintains AI, MCP and service-account configurations. System
+off, every rule carries them (also one built without replacement writer sets, such as `RtDefaultWritePolicy.Off`), and
+a configured `RolesByType` entry for one of them only narrows `CommunicationManagement`, `TenantManagement`. This holds
+for every write path. Both ends of an association are judged, so every association to one of these types is refused
+for such a caller, whatever its role or origin: a pipeline's `Uses`, an adapter's `PipelineServiceAccount`, an AI
+agent's `UsesAiConfiguration`. What changes for tenants: a user, client or pipeline that holds `Development` or
+`DataModelManagement` but neither `CommunicationManagement` nor `TenantManagement` can no longer create, change or
+delete these three types, nor link anything to them (message 179). Grant one of the two roles to whoever maintains AI, MCP and service-account configurations. System
 sessions and blueprint seeds are not judged, so seeded configurations still install.
 
 Rules:

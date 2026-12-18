@@ -314,8 +314,10 @@ internal class ImportRtModelCommand(
                                                    runtimeRepository.TenantId);
                     // The default writer rule, caller path only (off: nothing to collect).
                     var checkDefaultWriters = caller != null &&
-                                              !DefaultWriteGuard.IsOff(dataPermissionResolver.DefaultWritePolicy ??
-                                                                       RtDefaultWritePolicy.Default);
+                                              !DefaultWriteGuard.IsOffForTenant(
+                                                  dataPermissionResolver.DefaultWritePolicy ??
+                                                  RtDefaultWritePolicy.Default, cacheService,
+                                                  runtimeRepository.TenantId);
                     if (checkGenericCreate || checkBlueprintLock || checkAttributeAccess || checkIdentityOwned ||
                         checkTypeWriteAccess || checkDefaultWriters)
                     {
@@ -601,7 +603,7 @@ internal class ImportRtModelCommand(
         RtImportCallerContext? caller, IEnumerable<TypeWriteTarget> targets)
     {
         var policy = dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
-        if (caller == null || DefaultWriteGuard.IsOff(policy))
+        if (caller == null || DefaultWriteGuard.IsOffForTenant(policy, cacheService, runtimeRepository.TenantId))
         {
             return;
         }

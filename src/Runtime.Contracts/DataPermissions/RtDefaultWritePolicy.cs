@@ -59,8 +59,9 @@ public sealed class RtDefaultWritePolicy
 
     /// <summary>
     ///     The types that decide which account a pipeline uses and where its tokens go. Their writer sets are enforced
-    ///     whatever <see cref="TypeRolesMode" /> and <see cref="TypeRolesModeByType" /> say, and a configured set for one
-    ///     of them can only narrow <see cref="TokenDecidingWriterRoles" />.
+    ///     whatever <see cref="TypeRolesMode" /> and <see cref="TypeRolesModeByType" /> say, every rule carries them (also
+    ///     one built without replacement writer sets), and a configured set for one of them can only narrow
+    ///     <see cref="TokenDecidingWriterRoles" />.
     /// </summary>
     public static readonly IReadOnlyList<string> TokenDecidingTypes =
     [
@@ -80,7 +81,7 @@ public sealed class RtDefaultWritePolicy
         new(RtDefaultWriteMode.AuditOnly, DefaultRoles, DefaultRolesByModel, DefaultRolesByType,
             RtDefaultWriteMode.AuditOnly);
 
-    /// <summary>The rule switched off.</summary>
+    /// <summary>The rule switched off, except the enforced <see cref="TokenDecidingTypes" /> entries.</summary>
     public static readonly RtDefaultWritePolicy Off = new(RtDefaultWriteMode.Off, DefaultRoles, DefaultRolesByModel);
 
     private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _rolesByModel;
@@ -284,12 +285,10 @@ public sealed class RtDefaultWritePolicy
     {
         foreach (var typeKey in TokenDecidingTypes.Select(type => ParseTypeKeyOrThrow(type, "TokenDecidingTypes")))
         {
-            if (!rolesByType.TryGetValue(typeKey, out var configuredRoles))
-            {
-                continue;
-            }
-
-            rolesByType[typeKey] = ToRoleSet(configuredRoles.Where(TokenDecidingWriterRoles.Contains));
+            var boundedRoles = rolesByType.TryGetValue(typeKey, out var configuredRoles)
+                ? configuredRoles.Where(TokenDecidingWriterRoles.Contains)
+                : TokenDecidingWriterRoles;
+            rolesByType[typeKey] = ToRoleSet(boundedRoles);
             modeByType[typeKey] = RtDefaultWriteMode.Enforce;
         }
     }

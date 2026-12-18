@@ -11,9 +11,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 - **AB#11194** - `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration` of `System.Communication` are
   written only by `CommunicationManagement` or `TenantManagement`, always enforced: the default writer rule's mode
-  settings cannot relax these three entries, and a configured writer set for them only narrows that pair. A holder of
-  `Development` or `DataModelManagement` alone can no longer create, change, delete or link (`Uses`) them. Grant one of
-  the two roles where such configurations are maintained. Details: `docs/data-permissions.md`.
+  settings cannot relax these three entries, every rule carries them, and a configured writer set for them only narrows
+  that pair. A holder of `Development` or `DataModelManagement` alone can no longer create, change or delete them, and
+  no association to them is written for such a caller, whatever its role or origin (a pipeline's `Uses`, an adapter's
+  `PipelineServiceAccount`, an AI agent's `UsesAiConfiguration`, ...): both ends of an edge are judged. Grant one of the
+  two roles where such configurations are maintained. Details: `docs/data-permissions.md`.
 
 ### Added
 

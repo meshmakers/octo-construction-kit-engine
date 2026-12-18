@@ -390,6 +390,43 @@ public class DefaultWriteTypeWriterSetTests
     }
 
     [Fact]
+    public void OffPolicy_StillRefusesAPipelineEditorATokenDecidingConfiguration()
+    {
+        foreach (var type in TokenDecidingTypes)
+        {
+            AssertRefusedByTypeSet(Find(RtDefaultWritePolicy.Off, Caller(Development), Update(type)), type);
+            Assert.Empty(Find(RtDefaultWritePolicy.Off, Caller(CommunicationManagement), Update(type)));
+        }
+    }
+
+    [Fact]
+    public void PolicyBuiltWithoutTypeSets_StillRefusesAPipelineEditorATokenDecidingConfiguration()
+    {
+        var policyWithoutTypeSets = new RtDefaultWritePolicy(RtDefaultWriteMode.AuditOnly,
+            RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel);
+
+        foreach (var type in TokenDecidingTypes)
+        {
+            AssertRefusedByTypeSet(Find(policyWithoutTypeSets, Caller(DataModelManagement), Create(type)), type);
+            Assert.Empty(Find(policyWithoutTypeSets, Caller(TenantManagement), Create(type)));
+        }
+    }
+
+    [Fact]
+    public void OffPolicy_JudgesATenantWithTokenDecidingTypes_AndSkipsATenantWithoutThem()
+    {
+        var tenantWithoutCommunicationTypes = A.Fake<ICkCacheService>();
+        A.CallTo(() => tenantWithoutCommunicationTypes.GetCkTypes(Tenant)).Returns([]);
+
+        Assert.False(DefaultWriteGuard.IsOff(RtDefaultWritePolicy.Off));
+        Assert.False(DefaultWriteGuard.IsOffForTenant(RtDefaultWritePolicy.Off, Cache(), Tenant));
+        Assert.True(DefaultWriteGuard.IsOffForTenant(RtDefaultWritePolicy.Off, tenantWithoutCommunicationTypes,
+            Tenant));
+        Assert.False(DefaultWriteGuard.IsOffForTenant(Policy(RtDefaultWriteMode.AuditOnly),
+            tenantWithoutCommunicationTypes, Tenant));
+    }
+
+    [Fact]
     public void HostConfiguration_BindsTypeSetsInBothKeyForms_AndTheirMode()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

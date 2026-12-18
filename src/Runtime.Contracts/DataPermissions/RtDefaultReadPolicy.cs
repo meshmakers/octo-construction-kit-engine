@@ -258,8 +258,8 @@ public sealed class RtDefaultReadPolicy
         var result = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
         foreach (var (key, roles) in map ?? new Dictionary<string, IReadOnlyList<string>>())
         {
-            // Same key grammar as the default writer rule; a key that is not Model/Type is refused at start, so a typo
-            // never looks like a configured admission.
+            // Same key grammar as the default writer rule; a key that is not Model/Type throws when the rule is built
+            // (fail closed: every read fails), so a typo never looks like a configured admission.
             var typeKey = TypeKey(key) ?? throw new ArgumentException(
                 $"Invalid key '{key}' in DataPermissions:DefaultReaders:RolesByType: expected 'Model/Type' (or " +
                 "'Model_Type' in an environment variable).");

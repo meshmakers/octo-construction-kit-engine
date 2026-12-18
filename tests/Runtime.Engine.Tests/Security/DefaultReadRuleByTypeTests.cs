@@ -120,8 +120,10 @@ public class DefaultReadRuleByTypeTests
         Assert.True(filter.IsAlwaysDenied(DerivedKnowledgePageType));
     }
 
-    // Abuse case 2 (engine side): the admission follows the role, not the principal - a principal without the role
-    // (a user or another client with the baseline role only) reads neither type.
+    // Engine-side scope of abuse case 2: the admission follows the role, not the principal - a principal without the
+    // role (a user or another client with the baseline role only) reads neither type. A user or client that holds the
+    // role is admitted by design; that the role is assigned only to knowledge-linter is tested in octo-ai-services
+    // (System.Ai.Knowledge seed).
     [Theory]
     [InlineData("StreamDataReader")]
     [InlineData("AgentSessionReporter")]
@@ -134,8 +136,10 @@ public class DefaultReadRuleByTypeTests
         Assert.True(filter.IsAlwaysDenied(KnowledgePageVersionType));
     }
 
-    // Abuse case 3: the linter of tenant A gets the same per-type scope in tenant B (the rule never widens across a
-    // tenant; tenant isolation itself stays with the repository of the caller's tenant) and nothing more there.
+    // Engine-side scope only, not abuse case 3: the read filter does not depend on the tenant, so this test cannot show
+    // a cross-tenant read. It shows that the per-type scope is the same two types in any tenant and nothing more.
+    // Tenant isolation (tenant A's linter cannot reach tenant B) is the token's tenant binding in identity and the
+    // repository of the caller's tenant, not this rule.
     [Fact]
     public async Task Enforce_Linter_InAnotherTenant_GetsOnlyTheSameTwoTypes()
     {

@@ -312,12 +312,10 @@ internal class ImportRtModelCommand(
                     var checkTypeWriteAccess = caller != null &&
                                                TypeWriteAccessGuard.TenantHasRestrictedType(cacheService,
                                                    runtimeRepository.TenantId);
-                    // The default writer rule, caller path only (off: nothing to collect).
+                    // The default writer rule, caller path only; never off, its token-deciding entries are always enforced.
                     var checkDefaultWriters = caller != null &&
-                                              !DefaultWriteGuard.IsOffForTenant(
-                                                  dataPermissionResolver.DefaultWritePolicy ??
-                                                  RtDefaultWritePolicy.Default, cacheService,
-                                                  runtimeRepository.TenantId);
+                                              !DefaultWriteGuard.IsOff(dataPermissionResolver.DefaultWritePolicy ??
+                                                                       RtDefaultWritePolicy.Default);
                     if (checkGenericCreate || checkBlueprintLock || checkAttributeAccess || checkIdentityOwned ||
                         checkTypeWriteAccess || checkDefaultWriters)
                     {
@@ -603,7 +601,7 @@ internal class ImportRtModelCommand(
         RtImportCallerContext? caller, IEnumerable<TypeWriteTarget> targets)
     {
         var policy = dataPermissionResolver.DefaultWritePolicy ?? RtDefaultWritePolicy.Default;
-        if (caller == null || DefaultWriteGuard.IsOffForTenant(policy, cacheService, runtimeRepository.TenantId))
+        if (caller == null || DefaultWriteGuard.IsOff(policy))
         {
             return;
         }

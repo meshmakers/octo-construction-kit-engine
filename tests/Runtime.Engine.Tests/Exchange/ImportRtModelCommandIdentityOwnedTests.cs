@@ -200,7 +200,7 @@ public class ImportRtModelCommandIdentityOwnedTests : IDisposable
     }
 
     [Fact]
-    public async Task TenantWithoutSystemIdentity_IsNotChecked_AndReadsTheJsonFileOnlyOnce()
+    public async Task TenantWithoutSystemIdentity_IsNotChecked_AndReadsTheJsonFileOnlyForTheDefaultWriterPass()
     {
         var h = new Harness(withIdentity: false);
         h.JsonReturnsBulks([Dto(OtherType, ("Name", "a"))]);
@@ -210,8 +210,10 @@ public class ImportRtModelCommandIdentityOwnedTests : IDisposable
 
         // AB#8325: the entities are written when the call returns, no polling.
         Assert.Single(h.Written.ToArray());
+        // The default writer rule is never off on the caller path (its token-deciding entries are always
+        // enforced), so its first pass reads the file once before the import does.
         A.CallTo(() => h.Json.DeserializeStreamAsync(A<Stream>._, A<CancellationToken?>._))
-            .MustHaveHappenedOnceExactly();
+            .MustHaveHappenedTwiceExactly();
     }
 
     [Theory]

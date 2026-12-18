@@ -413,20 +413,6 @@ public class DefaultWriteTypeWriterSetTests
     }
 
     [Fact]
-    public void OffPolicy_JudgesATenantWithTokenDecidingTypes_AndSkipsATenantWithoutThem()
-    {
-        var tenantWithoutCommunicationTypes = A.Fake<ICkCacheService>();
-        A.CallTo(() => tenantWithoutCommunicationTypes.GetCkTypes(Tenant)).Returns([]);
-
-        Assert.False(DefaultWriteGuard.IsOff(RtDefaultWritePolicy.Off));
-        Assert.False(DefaultWriteGuard.IsOffForTenant(RtDefaultWritePolicy.Off, Cache(), Tenant));
-        Assert.True(DefaultWriteGuard.IsOffForTenant(RtDefaultWritePolicy.Off, tenantWithoutCommunicationTypes,
-            Tenant));
-        Assert.False(DefaultWriteGuard.IsOffForTenant(Policy(RtDefaultWriteMode.AuditOnly),
-            tenantWithoutCommunicationTypes, Tenant));
-    }
-
-    [Fact]
     public void HostConfiguration_BindsTypeSetsInBothKeyForms_AndTheirMode()
     {
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

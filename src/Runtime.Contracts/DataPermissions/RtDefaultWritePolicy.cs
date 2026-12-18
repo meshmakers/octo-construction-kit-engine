@@ -94,12 +94,15 @@ public sealed class RtDefaultWritePolicy
     /// <param name="rolesByModel">The roles the types of a CK model (key: model id without version) admit in addition</param>
     /// <param name="rolesByType">
     ///     Replacement writer sets of single types (key: <c>Model/Type</c>; a model version <c>@2</c> and an element
-    ///     version <c>-1</c> are ignored); none by default
+    ///     version <c>-1</c> are ignored); none by default. The <see cref="TokenDecidingTypes" /> entries are always added
+    ///     and an entry given for one of them only narrows <see cref="TokenDecidingWriterRoles" />
     /// </param>
     /// <param name="typeRolesMode">The mode of the replacement writer sets; <see cref="RtDefaultWriteMode.Off" /> by default</param>
     /// <param name="typeRolesModeByType">
     ///     The mode of single replacement entries (same keys as <paramref name="rolesByType" />), replacing
-    ///     <paramref name="typeRolesMode" /> for that entry only; none by default
+    ///     <paramref name="typeRolesMode" /> for that entry only; none by default. The <see cref="TokenDecidingTypes" />
+    ///     entries are always <see cref="RtDefaultWriteMode.Enforce" />, whatever <paramref name="mode" />,
+    ///     <paramref name="typeRolesMode" /> or this map say
     /// </param>
     public RtDefaultWritePolicy(RtDefaultWriteMode mode, IEnumerable<string> roles,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByModel = null,
@@ -169,7 +172,9 @@ public sealed class RtDefaultWritePolicy
     /// <summary>
     ///     The modes of single replacement entries that differ from <see cref="TypeRolesMode" />, by (model id, type
     ///     name). A host raises one entry to Enforce without arming the others (asset repository:
-    ///     <c>CommunicationWriteAuthorization:Mode</c> for the communication entries).
+    ///     <c>CommunicationWriteAuthorization:Mode</c> for the communication entries). The
+    ///     <see cref="TokenDecidingTypes" /> entries are always <see cref="RtDefaultWriteMode.Enforce" /> and cannot be
+    ///     staged or switched off.
     /// </summary>
     public IReadOnlyDictionary<(string ModelId, string TypeName), RtDefaultWriteMode> TypeRolesModeByType =>
         _typeRolesModeByType;
@@ -360,7 +365,10 @@ public sealed class RtDefaultWriteOptions
     /// <summary>The configuration section.</summary>
     public const string SectionName = "DataPermissions:DefaultWriters";
 
-    /// <summary>Off, AuditOnly (default) or Enforce.</summary>
+    /// <summary>
+    ///     Off, AuditOnly (default) or Enforce. Off does not switch off the
+    ///     <see cref="RtDefaultWritePolicy.TokenDecidingTypes" /> entries, which are always Enforce.
+    /// </summary>
     public RtDefaultWriteMode Mode { get; set; } = RtDefaultWriteMode.AuditOnly;
 
     /// <summary>The roles every type admits; unset keeps <see cref="RtDefaultWritePolicy.DefaultRoles" />.</summary>
@@ -379,16 +387,22 @@ public sealed class RtDefaultWriteOptions
     ///     type's base chain. A set map is merged onto <see cref="RtDefaultWritePolicy.DefaultRolesByType" />: an entry
     ///     for a default type (in any key spelling) replaces that default entry, every other entry is added, and a default
     ///     entry is never removed by leaving it out or by a misspelt key (fail closed). A default entry is staged or
-    ///     switched off with <see cref="TypeRolesModeByType" />. An entry with an empty list admits no non-system writer.
+    ///     switched off with <see cref="TypeRolesModeByType" />, except the <see cref="RtDefaultWritePolicy.TokenDecidingTypes" />
+    ///     entries, which are always Enforce and only narrowed by an entry given here. An entry with an empty list admits
+    ///     no non-system writer.
     /// </summary>
     public Dictionary<string, string[]>? RolesByType { get; set; }
 
-    /// <summary>Mode of <see cref="RolesByType" />: Off, AuditOnly (default) or Enforce.</summary>
+    /// <summary>
+    ///     Mode of <see cref="RolesByType" />: Off, AuditOnly (default) or Enforce. The
+    ///     <see cref="RtDefaultWritePolicy.TokenDecidingTypes" /> entries are always Enforce, whatever this mode.
+    /// </summary>
     public RtDefaultWriteMode TypeRolesMode { get; set; } = RtDefaultWriteMode.AuditOnly;
 
     /// <summary>
     ///     Modes of single <see cref="RolesByType" /> entries (same keys), replacing <see cref="TypeRolesMode" /> for that
-    ///     entry only; unset: every entry follows <see cref="TypeRolesMode" />.
+    ///     entry only; unset: every entry follows <see cref="TypeRolesMode" />. Ignored for the
+    ///     <see cref="RtDefaultWritePolicy.TokenDecidingTypes" /> entries, which are always Enforce.
     /// </summary>
     public Dictionary<string, RtDefaultWriteMode>? TypeRolesModeByType { get; set; }
 

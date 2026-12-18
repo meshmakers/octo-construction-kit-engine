@@ -340,7 +340,7 @@ public class ImportRtModelCommandGenericCreateTests : IDisposable
     }
 
     [Fact]
-    public async Task TenantWithoutFlaggedType_ImportsAsBefore_AndReadsTheJsonFileOnlyOnce()
+    public async Task TenantWithoutFlaggedType_ImportsAsBefore_AndReadsTheJsonFileOnlyForTheDefaultWriterPass()
     {
         var h = new Harness(tenantHasFlaggedType: false);
         h.JsonReturnsBulks([Dto(AccountType)], [Dto(PlainType)]);
@@ -349,9 +349,10 @@ public class ImportRtModelCommandGenericCreateTests : IDisposable
             ImportStrategy.Insert, User);
 
         AssertWritten(h, _ => true);
-        // no first pass over the file and no read of the stored state
+        // no read of the stored state. The default writer rule is never off on the caller path (its token-deciding entries are always
+        // enforced), so its first pass reads the file once before the import does.
         A.CallTo(() => h.Json.DeserializeStreamAsync(A<Stream>._, A<CancellationToken?>._))
-            .MustHaveHappenedOnceExactly();
+            .MustHaveHappenedTwiceExactly();
         A.CallTo(() => h.Repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
             A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._)).MustNotHaveHappened();
     }

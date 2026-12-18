@@ -59,30 +59,6 @@ internal static class DefaultWriteGuard
         policy.Mode == RtDefaultWriteMode.Off && !policy.HasActiveTypeRoles;
 
     /// <summary>
-    ///     True when the rule judges no write in the tenant: it is off, or only its replacement writer sets are active and
-    ///     the tenant knows none of their types (an entry covers derived types only through its own type, which a
-    ///     tenant with a derived type knows as well).
-    /// </summary>
-    internal static bool IsOffForTenant(RtDefaultWritePolicy policy, ICkCacheService ckCacheService, string tenantId)
-    {
-        if (IsOff(policy))
-        {
-            return true;
-        }
-
-        if (policy.Mode != RtDefaultWriteMode.Off)
-        {
-            return false;
-        }
-
-        return !ckCacheService.GetCkTypes(tenantId)
-            .Select(typeGraph => typeGraph.CkTypeId.ToRtCkId())
-            .Select(rtCkTypeId => (rtCkTypeId.ModelId, rtCkTypeId.ElementId.Name))
-            .Any(typeKey => policy.RolesByType.ContainsKey(typeKey) &&
-                            policy.TypeRolesModeOf(typeKey) != RtDefaultWriteMode.Off);
-    }
-
-    /// <summary>
     ///     Returns the writes the caller may not make under the default writer rule, in the order of the input; empty
     ///     when the rule is off, the caller is a system session or every write is allowed. Each violation carries the mode
     ///     it is treated with.

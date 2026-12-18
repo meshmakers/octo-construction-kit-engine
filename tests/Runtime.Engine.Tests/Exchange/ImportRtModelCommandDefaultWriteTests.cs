@@ -215,6 +215,92 @@ public class ImportRtModelCommandDefaultWriteTests : IDisposable
         RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel,
         RtDefaultWritePolicy.DefaultRolesByType, RtDefaultWriteMode.Enforce);
 
+    private static RtEntityTcDto PipelineUsing(string configurationType)
+    {
+        var pipeline = Dto(PipelineType);
+        pipeline.Associations =
+        [
+            new RtAssociationTcDto
+            {
+                RoleId = "System.Communication/Uses", TargetRtId = OctoObjectId.GenerateNewId(),
+                TargetCkTypeId = Rt(configurationType)
+            }
+        ];
+        return pipeline;
+    }
+
+    public static TheoryData<string, bool> TokenDecidingTypesAndFormats()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var type in new[] { CommunicationAiConfigurationType, McpConfigurationType, ServiceAccountType })
+        {
+            data.Add(type, true);
+            data.Add(type, false);
+        }
+
+        return data;
+    }
+
+    private static async Task<ExchangeException> ImportAsPipelineEditorAsync(Harness harness, bool asYaml,
+        RtEntityTcDto entity, string filePath)
+    {
+        if (asYaml)
+        {
+            harness.YamlReturns(entity);
+        }
+        else
+        {
+            harness.JsonReturnsBulks([entity]);
+        }
+
+        var mimeType = asYaml ? ExchangeMimeTypes.MimeTypeYaml : "application/json";
+        return await Assert.ThrowsAsync<ExchangeException>(() => harness.CreateCommand().ImportAsCallerAsync(
+            harness.Repository, filePath, mimeType, ImportStrategy.Upsert, Caller("Development")));
+    }
+
+    private static void AssertRefusedOn(ExchangeException refusal, string type, Harness harness)
+    {
+        Assert.Equal(179, refusal.MessageNumber);
+        Assert.Equal(type, Assert.Single(refusal.Messages).Parameters["ckTypeId"]);
+        Assert.Empty(harness.Written);
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenDecidingTypesAndFormats))]
+    public async Task OffPolicy_PipelineEditorImportOfATokenDecidingConfiguration_IsRefused(string type, bool asYaml)
+    {
+        var h = new Harness(RtDefaultWritePolicy.Off);
+
+        var refusal = await ImportAsPipelineEditorAsync(h, asYaml, Dto(type), TempFile());
+
+        AssertRefusedOn(refusal, type, h);
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenDecidingTypesAndFormats))]
+    public async Task OffPolicy_PipelineEditorImportOfAnEdgeToATokenDecidingConfiguration_IsRefused(string type,
+        bool asYaml)
+    {
+        var h = new Harness(RtDefaultWritePolicy.Off);
+
+        var refusal = await ImportAsPipelineEditorAsync(h, asYaml, PipelineUsing(type), TempFile());
+
+        AssertRefusedOn(refusal, type, h);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OffPolicy_TenantTypeListWithoutTheConfigurationType_StillRefusesThePipelineEditor(bool asYaml)
+    {
+        var h = new Harness(RtDefaultWritePolicy.Off);
+        A.CallTo(() => h.CkCache.GetCkTypes(Tenant)).Returns([]);
+
+        var refusal = await ImportAsPipelineEditorAsync(h, asYaml, Dto(CommunicationAiConfigurationType), TempFile());
+
+        AssertRefusedOn(refusal, CommunicationAiConfigurationType, h);
+    }
+
     // Replacement writer sets, abuse case 2: a DataModelManagement caller imports a workload through ImportRt.
     [Fact]
     public async Task TypeSetEnforce_DataModelManagementImportOfAnApplication_IsRefusedWith179_AndWritesNothing()

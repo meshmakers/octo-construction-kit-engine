@@ -567,11 +567,11 @@ adapter, bot services). The data-permission resolver reads it once at start; a r
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused |
+| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused. None of the three settings switches off or stages the three token-deciding entries: they are always `Enforce` |
 | `Roles` | the four roles above | roles every type admits; a set list replaces the default |
 | `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
 | `RolesByType:<Model/Type>` | the six communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map is merged onto the defaults: an entry for a default type (any key spelling) replaces it, other entries are added, a default entry is never dropped by omission or by a misspelt type name (fail closed; stage or switch it off with `TypeRolesModeByType`, except the three token-deciding entries); an entry with an empty list admits no non-system writer |
-| `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce` |
+| `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce`; the three token-deciding entries stay `Enforce` |
 | `TypeRolesModeByType:<Model/Type>` | none | mode of a single replacement entry, replacing `TypeRolesMode` for that entry only (a host arms one entry without the others; the asset repository uses it for its lower bound); ignored for the three token-deciding entries, which stay `Enforce` |
 
 Environment variable form: `DataPermissions__DefaultWriters__Mode=Enforce`. Without configuration, and without a resolver,

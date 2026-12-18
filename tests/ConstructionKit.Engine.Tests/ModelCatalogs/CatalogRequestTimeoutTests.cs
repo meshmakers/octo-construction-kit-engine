@@ -55,7 +55,7 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
         var timeout = Assert.IsType<TimeoutException>(exception.InnerException);
         Assert.Contains($"{_server.BaseUri}/ck-models/v2/catalog.json", timeout.Message);
         Assert.Contains("3 attempt(s)", timeout.Message);
-        Assert.Equal(3, _server.AcceptedConnections);
+        Assert.Equal(3, await _server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -76,7 +76,7 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
             wrapper.GetStringAsync("ck-models/v2/catalog.json", cancellation.Token));
 
         Assert.True(stopwatch.Elapsed < Bounded, $"took {stopwatch.Elapsed}");
-        Assert.Equal(1, _server.AcceptedConnections);
+        Assert.Equal(1, await _server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
         Assert.Contains("'PrivateGitHubCatalog'", exception.Message);
         Assert.Contains($"{_server.BaseUri}/ck-models/v2/catalog.json", exception.Message);
         // The refresh stopped at the first timed-out request instead of walking on to the next one.
-        Assert.Equal(3, _server.AcceptedConnections);
+        Assert.Equal(3, await _server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
         await catalog.RefreshCatalogAsync(null, true, TestContext.Current.CancellationToken);
 
         Assert.True(stopwatch.Elapsed < Bounded, $"took {stopwatch.Elapsed}");
-        Assert.Equal(3, _server.AcceptedConnections);
+        Assert.Equal(3, await _server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken));
         Assert.True(ReadSourceUnreachable());
     }
 
@@ -121,7 +121,7 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
             catalog.RefreshCatalogAsync(null, true, canceled.Token));
 
-        Assert.Equal(0, _server.AcceptedConnections);
+        Assert.Equal(0, await _server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken));
         Assert.Empty(Directory.GetFiles(_cacheDirectory, "*", SearchOption.AllDirectories));
     }
 
@@ -171,7 +171,8 @@ public sealed class CatalogRequestTimeoutTests : IDisposable
 
         Assert.True(stopwatch.Elapsed < Bounded, $"took {stopwatch.Elapsed}");
         // root v2 (answered) + v3 root (silent, 3 attempts) or not, then 3 attempts for model A - never model B.
-        Assert.True(server.AcceptedConnections <= 7, $"connections: {server.AcceptedConnections}");
+        var connections = await server.CountAcceptedConnectionsAsync(TestContext.Current.CancellationToken);
+        Assert.True(connections <= 7, $"connections: {connections}");
         Assert.True(ReadSourceUnreachable());
     }
 

@@ -46,6 +46,7 @@ public class RtStatisticFunctions<TEntity> where TEntity : RtEntity
         }
 
         var entityGroupings = resultList as TEntity[] ?? resultList.ToArray();
+        // The nullable selectors answer null for the minimum, maximum and average of an empty set instead of throwing.
         var aggregationResult = new AggregationResult(
             entityGroupings.Count(),
             RunStatistics(_resultResultAggregation.CountAttributePathList,
@@ -53,13 +54,13 @@ public class RtStatisticFunctions<TEntity> where TEntity : RtEntity
                     x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath) != null)),
             RunStatistics(_resultResultAggregation.MinValueAttributePathList,
                 attributePath => entityGroupings.Min(x =>
-                    ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
+                    (decimal?)ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
             RunStatistics(_resultResultAggregation.MaxValueAttributePathList,
                 attributePath => entityGroupings.Max(x =>
-                    ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
+                    (decimal?)ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
             RunStatistics(_resultResultAggregation.AvgAttributePathList,
                 attributePath => entityGroupings.Average(x =>
-                    ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
+                    (decimal?)ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath)))),
             RunStatistics(_resultResultAggregation.SumAttributePathList,
                 attributePath => entityGroupings.Sum(x =>
                     ConvertValue(x.GetAttributeValueByAccessPath(_ckCacheService, _tenantId, attributePath))))

@@ -2716,7 +2716,7 @@ internal partial class BlueprintService : IBlueprintService
 
                 result.SnapshotId = plan.Snapshot.Snapshot.Id.Length == 0 ? null : plan.Snapshot.Snapshot.Id;
             }
-            else if (_snapshotStore != null && options.Snapshot == BlueprintSnapshotMode.Off)
+            else if (_snapshotStore != null)
             {
                 result.Reversibility = new BlueprintReversibility
                 {

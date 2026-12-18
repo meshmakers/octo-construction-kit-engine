@@ -50,6 +50,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
     private const string LockedAttribute = "RtBlueprintLocked";
     private const string AppliedAtAttribute = "RtBlueprintAppliedAt";
 
+    private const string SecretEnvelopeProperty = "secretEnvelope";
+    private const string RecordIdProperty = "ckRecordId";
+    private const string RecordAttributesProperty = "attributes";
+
     private static readonly string[] StampAttributes = [SourceAttribute, LockedAttribute, AppliedAtAttribute];
 
     public async Task<BlueprintSnapshotCapture> CaptureAsync(IRuntimeRepository repository, BlueprintSnapshotInput input,
@@ -63,7 +67,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
         foreach (var seed in input.Imports)
         {
-            stored.TryGetValue(KeyOf(seed.RtId), out var existing);
+            stored.TryGetValue(KeyOf(seed.CkTypeId, seed.RtId), out var existing);
             ckCacheService.TryGetRtCkType(tenantId, seed.CkTypeId, out var ckType);
             var entity = new BlueprintSnapshotEntity
             {
@@ -90,7 +94,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                         ?.Value as bool? ?? true);
             }
 
-            entities[entity.RtId] = entity;
+            entities[KeyOf(entity)] = entity;
         }
 
         await AddSeedAssociationsAsync(repository, session, input.Imports, stored, entities, cancellationToken)
@@ -98,7 +102,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
         foreach (var (ckTypeId, rtId) in input.Stamps)
         {
-            if (stored.TryGetValue(KeyOf(rtId), out var existing))
+            if (stored.TryGetValue(KeyOf(ckTypeId, rtId), out var existing))
             {
                 var entity = new BlueprintSnapshotEntity
                 {
@@ -108,16 +112,16 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                     Action = BlueprintSnapshotAction.Changed
                 };
                 AddStamps(entity, existing, input.TargetSource, false);
-                entities[entity.RtId] = entity;
+                entities[KeyOf(entity)] = entity;
             }
         }
 
         foreach (var (ckTypeId, rtId) in input.Deletions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (stored.TryGetValue(KeyOf(rtId), out var existing))
+            if (stored.TryGetValue(KeyOf(ckTypeId, rtId), out var existing))
             {
-                entities[KeyOf(rtId)] = await CaptureDeletedAsync(repository, session, ckTypeId, existing)
+                entities[KeyOf(ckTypeId, rtId)] = await CaptureDeletedAsync(repository, session, ckTypeId, existing)
                     .ConfigureAwait(false);
             }
         }
@@ -125,6 +129,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         if (pending != null)
         {
             TakeOverPending(tenantId, pending, entities, stored);
+            DropUnprotectedSecrets(tenantId, entities.Values);
         }
 
         return new BlueprintSnapshotCapture(entities.Values.ToList(), archiveReasons);
@@ -143,10 +148,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
     public static bool Merge(List<BlueprintSnapshotEntity> first, List<BlueprintSnapshotEntity> second, bool preferSecond)
     {
         var changed = false;
-        var byId = first.ToDictionary(e => e.RtId, StringComparer.Ordinal);
+        var byId = first.ToDictionary(KeyOf, StringComparer.Ordinal);
         foreach (var entity in second)
         {
-            if (!byId.TryGetValue(entity.RtId, out var known))
+            if (!byId.TryGetValue(KeyOf(entity), out var known))
             {
                 first.Add(entity);
                 changed = true;
@@ -185,7 +190,74 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
     private static string KeyOf(OctoObjectId rtId) => rtId.ToString() ?? string.Empty;
 
-    private static string EdgeKey(BlueprintSnapshotAssociation a) => $"{a.RoleId}|{a.OriginRtId}|{a.TargetRtId}";
+    /// <summary>An rtId is unique within its CK type only; blueprints ship the same one under two types.</summary>
+    private static string KeyOf(RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId) => $"{ckTypeId}@{KeyOf(rtId)}";
+
+    private static string KeyOf(BlueprintSnapshotEntity entity) => $"{entity.CkTypeId}@{entity.RtId}";
+
+    private static string EdgeKey(BlueprintSnapshotAssociation a) =>
+        $"{a.RoleId}|{a.OriginCkTypeId}@{a.OriginRtId}|{a.TargetCkTypeId}@{a.TargetRtId}";
+
+    /// <summary>
+    /// The CK models of the update may turn an attribute into a Secret. What was saved of it before holds plain text: it is
+    /// dropped and named as not restorable. Returns true when something was dropped.
+    /// </summary>
+    public bool DropUnprotectedSecrets(string tenantId, IEnumerable<BlueprintSnapshotEntity> entities)
+    {
+        var dropped = false;
+        foreach (var entity in entities)
+        {
+            ckCacheService.TryGetRtCkType(tenantId, new RtCkId<CkTypeId>(entity.CkTypeId), out var ckType);
+            foreach (var attribute in entity.Attributes)
+            {
+                var graph = ckType?.AllAttributes.Values.FirstOrDefault(a => a.AttributeName == attribute.Name);
+                var isSecret = graph?.ValueType == AttributeValueTypesDto.Secret;
+                if (HoldsPlainSecret(tenantId, attribute.Before, isSecret))
+                {
+                    attribute.Before = null;
+                    attribute.IsOmitted = attribute.IsProtected = dropped = true;
+                }
+
+                if (HoldsPlainSecret(tenantId, attribute.Written, isSecret))
+                {
+                    attribute.Written = null;
+                    attribute.IsProtected = dropped = true;
+                }
+            }
+        }
+
+        return dropped;
+    }
+
+    private bool HoldsPlainSecret(string tenantId, JsonElement? value, bool isSecret)
+    {
+        if (value is not { } element || element.ValueKind == JsonValueKind.Null)
+        {
+            return false;
+        }
+
+        if (isSecret)
+        {
+            return element.ValueKind != JsonValueKind.Object || !element.TryGetProperty(SecretEnvelopeProperty, out _);
+        }
+
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element.EnumerateArray().Any(item => HoldsPlainSecret(tenantId, item, false));
+        }
+
+        if (element.ValueKind != JsonValueKind.Object
+            || !element.TryGetProperty(RecordIdProperty, out var recordId) || recordId.ValueKind != JsonValueKind.String
+            || !element.TryGetProperty(RecordAttributesProperty, out var members) || members.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        var graph = ResolveRecord(tenantId, new RtCkId<CkRecordId>(recordId.GetString()!));
+        return members.EnumerateObject().Any(member => HoldsPlainSecret(tenantId, member.Value,
+            graph?.AllAttributes.Values.FirstOrDefault(a => a.CkAttributeId.ToRtCkId().ToString() == member.Name)
+                ?.ValueType == AttributeValueTypesDto.Secret));
+    }
 
     private async Task<Dictionary<string, RtEntity>> ReadStoredAsync(IRuntimeRepository repository,
         IOctoSession session, BlueprintSnapshotInput input, BlueprintSnapshot? pending, CancellationToken cancellationToken)
@@ -211,7 +283,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 RtEntityQueryOptions.Create()).ConfigureAwait(false);
             foreach (var entity in resultSet.Items)
             {
-                stored[KeyOf(entity.RtId)] = entity;
+                stored[KeyOf(group.Key, entity.RtId)] = entity;
             }
         }
 
@@ -351,7 +423,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         foreach (var role in edges.GroupBy(e => e.Association.RoleId))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var origins = role.Where(e => stored.ContainsKey(KeyOf(e.Origin.RtId)))
+            var origins = role.Where(e => stored.ContainsKey(KeyOf(e.Origin.CkTypeId, e.Origin.RtId)))
                 .Select(e => new RtEntityId(e.Origin.CkTypeId, e.Origin.RtId)).Distinct().ToList();
             var existing = new List<RtAssociation>();
             if (origins.Count > 0)
@@ -363,13 +435,15 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
             foreach (var (origin, association) in role)
             {
-                var current = existing.Where(e => e.OriginRtId.Equals(origin.RtId)).ToList();
-                if (current.Any(e => e.TargetRtId.Equals(association.TargetRtId)))
+                var current = existing.Where(e => e.OriginRtId.Equals(origin.RtId) && e.OriginCkTypeId.Equals(origin.CkTypeId))
+                    .ToList();
+                if (current.Any(e => e.TargetRtId.Equals(association.TargetRtId)
+                                     && e.TargetCkTypeId.Equals(association.TargetCkTypeId)))
                 {
                     continue;
                 }
 
-                var target = entities[KeyOf(origin.RtId)].Associations;
+                var target = entities[KeyOf(origin.CkTypeId, origin.RtId)].Associations;
                 target.Add(new BlueprintSnapshotAssociation
                 {
                     RoleId = role.Key.ToString(),
@@ -419,7 +493,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         foreach (var (name, value) in existing.Attributes)
         {
             var attribute = ckType?.AllAttributes.Values.FirstOrDefault(a => a.AttributeName == name);
-            entity.Attributes.Add(CreateAttribute(tenantId, attribute, true, value, false, null, name));
+            var saved = CreateAttribute(tenantId, attribute, true, value, false, null, name);
+            // The file is erased with the entity and only its reference is saved.
+            saved.IsOmitted |= value != null && attribute?.ValueType == AttributeValueTypesDto.BinaryLinked;
+            entity.Attributes.Add(saved);
         }
 
         var associations = await repository.GetRtAssociationsAsync(session, new RtEntityId(ckTypeId, existing.RtId),
@@ -437,12 +514,12 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
     {
         foreach (var old in pending.Entities)
         {
-            stored.TryGetValue(old.RtId, out var current);
+            stored.TryGetValue(KeyOf(old), out var current);
             if (old.Action == BlueprintSnapshotAction.Deleted)
             {
                 if (current == null)
                 {
-                    entities[old.RtId] = old;
+                    entities[KeyOf(old)] = old;
                 }
 
                 continue;
@@ -453,13 +530,13 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 continue;
             }
 
-            if (!entities.TryGetValue(old.RtId, out var entity))
+            if (!entities.TryGetValue(KeyOf(old), out var entity))
             {
                 entity = new BlueprintSnapshotEntity
                 {
                     CkTypeId = old.CkTypeId, RtId = old.RtId, WellKnownName = old.WellKnownName, Action = old.Action
                 };
-                entities[old.RtId] = entity;
+                entities[KeyOf(old)] = entity;
             }
 
             if (old.Action == BlueprintSnapshotAction.Added && entity.Action == BlueprintSnapshotAction.Changed)
@@ -592,8 +669,8 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         {
             var graph = resolveRecord(record.CkRecordId);
             writer.WriteStartObject();
-            writer.WriteString("ckRecordId", record.CkRecordId.ToString());
-            writer.WriteStartObject("attributes");
+            writer.WriteString(RecordIdProperty, record.CkRecordId.ToString());
+            writer.WriteStartObject(RecordAttributesProperty);
             foreach (var member in record.Attributes.Where(a => a.Value != null))
             {
                 var memberGraph = graph?.AllAttributes.Values.FirstOrDefault(a => a.CkAttributeId.ToRtCkId().Equals(member.Id));
@@ -623,7 +700,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             if (!withoutSecrets && value is RtSecretValue { IsProtected: true } secret)
             {
                 writer.WriteStartObject();
-                writer.WriteString("secretEnvelope", secret.Envelope);
+                writer.WriteString(SecretEnvelopeProperty, secret.Envelope);
                 if (secret.SetAt is { } setAt)
                 {
                     writer.WriteString("setAt", setAt);

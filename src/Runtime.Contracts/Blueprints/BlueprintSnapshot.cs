@@ -137,7 +137,10 @@ public sealed class BlueprintSnapshotAttribute
     /// </summary>
     public bool IsProtected { get; set; }
 
-    /// <summary>True when the stored value could not be saved (a secret still stored as plain text).</summary>
+    /// <summary>
+    /// True when the stored value could not be saved whole: a secret still stored as plain text, or the file of a deleted
+    /// entity.
+    /// </summary>
     public bool IsOmitted { get; set; }
 }
 

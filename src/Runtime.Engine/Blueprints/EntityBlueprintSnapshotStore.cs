@@ -30,6 +30,8 @@ public sealed class EntityBlueprintSnapshotStore : IBlueprintSnapshotStore
 
     private const char NameSeparator = '#';
 
+    private const int LockAttempts = 5;
+
     private const string AttrBlueprintName = "BlueprintName";
     private const string AttrBlueprintVersion = "BlueprintVersion";
     private const string AttrCreatedAt = "CreatedAt";
@@ -118,45 +120,46 @@ public sealed class EntityBlueprintSnapshotStore : IBlueprintSnapshotStore
     public async Task<string?> TryLockAsync(string tenantId, string blueprintName, CancellationToken cancellationToken = default)
     {
         var repository = await GetRepositoryAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        if (await IsLockedAsync(repository, blueprintName).ConfigureAwait(false))
+        for (var attempt = 1;; attempt++)
         {
-            return null;
-        }
-
-        var token = Guid.NewGuid().ToString("N");
-        try
-        {
-            await InTransactionAsync(repository, async session =>
-            {
-                // Replaces the lock of a crashed update. Of two that do so at once, the database refuses one.
-                foreach (var document in await ReadDocumentsAsync(repository, session, LockName(blueprintName))
-                             .ConfigureAwait(false))
-                {
-                    if (IsRunning(document.Content))
-                    {
-                        throw new InvalidOperationException($"Blueprint '{blueprintName}' is locked.");
-                    }
-
-                    await DeleteAsync(repository, session, document.Entity).ConfigureAwait(false);
-                }
-
-                await InsertAsync(repository, session, LockId(blueprintName), LockName(blueprintName), string.Empty,
-                    DateTime.UtcNow, NewLock(token)).ConfigureAwait(false);
-                return true;
-            }).ConfigureAwait(false);
-            return token;
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            // Lost against another update, or the store does not work: the lock that is there now tells them apart.
             if (await IsLockedAsync(repository, blueprintName).ConfigureAwait(false))
             {
                 return null;
             }
 
-            throw;
+            try
+            {
+                var token = Guid.NewGuid().ToString("N");
+                await InsertLockAsync(repository, blueprintName, token).ConfigureAwait(false);
+                return token;
+            }
+            catch (Exception e) when (e is not OperationCanceledException && attempt < LockAttempts)
+            {
+                // The database may refuse the second of two at once before the lock of the first is visible: look again.
+                await Task.Delay(TimeSpan.FromMilliseconds(100 * attempt), cancellationToken).ConfigureAwait(false);
+            }
         }
     }
+
+    private Task InsertLockAsync(IRuntimeRepository repository, string blueprintName, string token) =>
+        InTransactionAsync(repository, async session =>
+        {
+            // Replaces the lock of a crashed update. Of two that do so at once, the database refuses one.
+            foreach (var document in await ReadDocumentsAsync(repository, session, LockName(blueprintName))
+                         .ConfigureAwait(false))
+            {
+                if (IsRunning(document.Content))
+                {
+                    throw new InvalidOperationException($"Blueprint '{blueprintName}' is locked.");
+                }
+
+                await DeleteAsync(repository, session, document.Entity).ConfigureAwait(false);
+            }
+
+            await InsertAsync(repository, session, LockId(blueprintName), LockName(blueprintName), string.Empty,
+                DateTime.UtcNow, NewLock(token)).ConfigureAwait(false);
+            return true;
+        });
 
     /// <inheritdoc />
     public async Task<bool> RenewLockAsync(string tenantId, string blueprintName, string token,

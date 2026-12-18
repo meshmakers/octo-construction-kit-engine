@@ -160,7 +160,7 @@ public class BlueprintUpdatePreview
     /// </summary>
     public string? SnapshotError { get; set; }
 
-    /// <summary>Attributes whose value is neither saved nor restorable (secrets still stored as plain text).</summary>
+    /// <summary>Attributes whose value is not restorable: secrets stored as plain text, files of deleted entities.</summary>
     public List<BlueprintNotRestorableAttribute> NotRestorable { get; set; } = [];
 }
 
@@ -601,7 +601,7 @@ public class BlueprintUpdateResult
     /// <summary>Whether the update can be undone, with one reason per cause; null when it was not judged.</summary>
     public BlueprintReversibility? Reversibility { get; set; }
 
-    /// <summary>Attributes whose value is neither saved nor restorable (secrets still stored as plain text).</summary>
+    /// <summary>Attributes whose value is not restorable: secrets stored as plain text, files of deleted entities.</summary>
     public List<BlueprintNotRestorableAttribute> NotRestorable { get; set; } = [];
 
     /// <summary>

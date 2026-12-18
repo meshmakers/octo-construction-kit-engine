@@ -34,6 +34,7 @@ public class BlueprintServiceSnapshotTests
     private static readonly BlueprintId V1 = new("Shop-1.0.0");
     private static readonly BlueprintId V2 = new("Shop-2.0.0");
     private static readonly RtCkId<CkTypeId> RuleType = new("Test-1.0.0/Rule");
+    private static readonly RtCkId<CkTypeId> OtherType = new("Test-1.0.0/Other");
     private static readonly RtCkId<CkTypeId> BackupType = new("System", "BlueprintBackup");
     private static readonly CkId<CkAttributeId> Threshold = new("Test-1.0.0/Threshold");
     private static readonly CkId<CkAttributeId> Note = new("Test-1.0.0/Note");
@@ -71,6 +72,7 @@ public class BlueprintServiceSnapshotTests
     private Action<RtModelRootTcDto> _editSeed = _ => { };
     private Action _onCkInstall = () => { };
     private Func<Task> _onImport = () => Task.CompletedTask;
+    private Action? _onNextInsert;
     private bool _failInsert;
     private bool _failImport;
 
@@ -102,11 +104,15 @@ public class BlueprintServiceSnapshotTests
         A.CallTo(() => _repository.GetRtEntitiesByTypeAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
                 A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, RtEntityQueryOptions options, int? _, int? _) =>
-                Task.FromResult(Set(type.Equals(BackupType) ? _backups.Where(b => HasName(b, options)) : _tenant)));
+                Task.FromResult(Set(type.Equals(BackupType)
+                    ? _backups.Where(b => HasName(b, options))
+                    : _tenant.Where(t => t.CkTypeId!.Equals(type)))));
         A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
                 A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, IReadOnlyList<OctoObjectId> ids, RtEntityQueryOptions _,
-                int? _, int? _) => Task.FromResult(Set((type.Equals(BackupType) ? _backups : _tenant).Where(t => ids.Contains(t.RtId)))));
+                int? _, int? _) => Task.FromResult(Set((type.Equals(BackupType)
+                    ? _backups
+                    : _tenant.Where(t => t.CkTypeId!.Equals(type))).Where(t => ids.Contains(t.RtId)))));
         A.CallTo(() => _repository.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
                 A<RtAssociationExtendedQueryOptions>._))
             .ReturnsLazily((IOctoSession _, IEnumerable<RtEntityId> origins, RtAssociationExtendedQueryOptions options) =>
@@ -131,6 +137,11 @@ public class BlueprintServiceSnapshotTests
             A.CallTo(() => _repository.InsertOneRtEntityAsync(session, A<RtCkId<CkTypeId>>._, A<RtEntity>._))
                 .Invokes((IOctoSession _, RtCkId<CkTypeId> _, RtEntity entity) =>
                 {
+                    if (Interlocked.Exchange(ref _onNextInsert, null) is { } onInsert)
+                    {
+                        onInsert();
+                    }
+
                     if (_failInsert)
                     {
                         throw new InvalidOperationException("store down");
@@ -260,10 +271,10 @@ public class BlueprintServiceSnapshotTests
         _order.Add("import");
         foreach (var dto in root.Entities)
         {
-            var stored = _tenant.FirstOrDefault(t => t.RtId.Equals(dto.RtId));
+            var stored = _tenant.FirstOrDefault(t => t.RtId.Equals(dto.RtId) && t.CkTypeId!.Equals(dto.CkTypeId));
             if (stored == null)
             {
-                stored = new RtEntity(RuleType, dto.RtId, new Dictionary<string, object?>()) { RtWellKnownName = dto.RtWellKnownName };
+                stored = new RtEntity(dto.CkTypeId, dto.RtId, new Dictionary<string, object?>()) { RtWellKnownName = dto.RtWellKnownName };
                 _tenant.Add(stored);
             }
 
@@ -356,6 +367,8 @@ public class BlueprintServiceSnapshotTests
             derivedTypes: [], definedAttributes: [], allAttributes: attributes, indexes: [],
             associations: new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(), outbound), description: "test", enableChangeStreamPreAndPostImages: false);
         CkTypeGraph? ignored;
+        A.CallTo(() => _cache.TryGetRtCkType(A<string>._, OtherType, out ignored)).Returns(true)
+            .AssignsOutAndRefParameters(graph);
         A.CallTo(() => _cache.TryGetRtCkType(A<string>._, RuleType, out ignored)).Returns(true)
             .AssignsOutAndRefParameters(graph);
     }
@@ -1119,5 +1132,181 @@ public class BlueprintServiceSnapshotTests
         var reason = Assert.Single(preview.Reversibility!.Reasons);
         Assert.Equal(BlueprintIrreversibleCause.CkMigration, reason.Cause);
         Assert.Contains(providerKnowsTheScript ? "1.0.0 -> 1.1.0" : "could not be read", reason.Message);
+    }
+
+    // ---- findings of the review ----------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task OneRtIdUnderTwoTypes_BothEntitiesAreSaved()
+    {
+        _seeds[V2.FullName] = [("same", 5), ("same", 6)];
+        _editSeed = root => root.Entities[1].CkTypeId = OtherType;
+        GivenTenantEntity("same", 1);
+        _tenant.Add(new RtEntity(OtherType, IdOf("same"), new Dictionary<string, object?>
+        {
+            ["RtBlueprintSource"] = V1.FullName, ["RtBlueprintLocked"] = true, ["Threshold"] = 2, ["Note"] = "same"
+        }) { RtWellKnownName = "same" });
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal([(OtherType.ToString(), 2, 6), (RuleType.ToString(), 1, 5)], (await SingleSnapshot()).Entities.Select(e =>
+        {
+            var threshold = e.Attributes.Single(a => a.Name == "Threshold");
+            return (e.CkTypeId, threshold.Before!.Value.GetInt32(), threshold.Written!.Value.GetInt32());
+        }).Order());
+    }
+
+    [Theory]
+    [InlineData(BlueprintSnapshotMode.AllowWithout)]
+    [InlineData(BlueprintSnapshotMode.Required)]
+    public async Task MigrationModeWithoutAHistoryEntry_NeverOverwritesSilentlyWithoutABackup(BlueprintSnapshotMode mode)
+    {
+        _seeds[V2.FullName] = [("changed", 5)];
+        var entity = GivenTenantEntity("changed", 1);
+        A.CallTo(() => _history.GetCurrentByBlueprintNameAsync(TenantId, "Shop", A<CancellationToken>._))
+            .Returns(Task.FromResult<TenantBlueprintInfo?>(null));
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Migration,
+            new BlueprintUpdateOptions { Snapshot = mode, ContinueOnError = true }, Ct);
+
+        Assert.Contains(result.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+        if (mode == BlueprintSnapshotMode.Required)
+        {
+            Assert.False(result.Success);
+            Assert.Equal(BlueprintSnapshotErrorCodes.Failed, result.SnapshotErrorCode);
+            Assert.Equal(1, entity.GetAttributeValueOrDefault<int>("Threshold"));
+            return;
+        }
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Contains(result.Warnings, w => w.StartsWith("No backup, no way back", StringComparison.Ordinal));
+        Assert.Contains(_serviceLog.Lines, l => l.StartsWith("No backup, no way back", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task BlueprintInstalledAsADependency_IsSavedWithItsInstalledVersion()
+    {
+        _seeds[V2.FullName] = [("changed", 5)];
+        GivenTenantEntity("changed", 1);
+        A.CallTo(() => _history.GetCurrentByBlueprintNameAsync(TenantId, "Shop", A<CancellationToken>._))
+            .Returns(Task.FromResult<TenantBlueprintInfo?>(null));
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Reversibility!.IsReversible, string.Join("; ", result.Reversibility.Reasons.Select(r => r.Message)));
+        Assert.Equal("1.0.0", (await SingleSnapshot()).FromVersion);
+    }
+
+    [Fact]
+    public async Task LockRefusedByTheDatabase_IsLookedAtAgain()
+    {
+        _seeds[V2.FullName] = [("changed", 5)];
+        GivenTenantEntity("changed", 1);
+
+        // The winner becomes visible only after the write of the loser was refused.
+        _onNextInsert = () => throw new InvalidOperationException("write conflict");
+        var token = await Store.TryLockAsync(TenantId, "Shop", Ct);
+        Assert.NotNull(token);
+        await Store.ReleaseLockAsync(TenantId, "Shop", token, Ct);
+
+        _onNextInsert = () =>
+        {
+            _onNextInsert = () =>
+            {
+                var winner = new RtEntity(BackupType, OctoObjectId.GenerateNewId(), new Dictionary<string, object?>
+                {
+                    ["BlueprintName"] = "Shop#lock", ["SnapshotJson"] = string.Empty
+                });
+                _backups.Add(winner);
+                SetLock("winner", DateTime.UtcNow.AddMinutes(5));
+                throw new InvalidOperationException("write conflict");
+            };
+            throw new InvalidOperationException("write conflict");
+        };
+        var result = await Update(snapshot: BlueprintSnapshotMode.AllowWithout);
+
+        Assert.False(result.Success);
+        Assert.Equal(BlueprintSnapshotErrorCodes.Running, result.SnapshotErrorCode);
+        Assert.Empty(_order);
+    }
+
+    [Fact]
+    public async Task AttributeThatBecomesASecret_LeavesNoPlainTextInTheBackup()
+    {
+        GivenCkModelUpdate(migratesData: true);
+        _seeds[V2.FullName] = [("changed", 5)];
+        GivenTenantEntity("changed", 1, Personal);
+        GivenTenantEntity("orphan", 3, Personal);
+        _onCkInstall = () => GivenRuleTypeKnown(Attribute(Note, AttributeValueTypesDto.Secret));
+
+        var result = await Update(BlueprintUpdateMode.Full);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.DoesNotContain(_backups, b => b.GetAttributeStringValueOrDefault("SnapshotJson")!.Contains(Personal));
+        Assert.Equal(["changed", "orphan"], result.NotRestorable.Select(n => n.EntityWellKnownName).Order());
+        Assert.All((await SingleSnapshot()).Entities, e => Assert.True(e.Attributes.Single(a => a.Name == "Note").IsProtected));
+    }
+
+    [Fact]
+    public async Task RecordMemberThatBecomesASecret_LeavesNoPlainTextInTheBackup()
+    {
+        GivenCredentialRecord();
+        GivenCkModelUpdate(migratesData: true);
+        _seeds[V2.FullName] = [("changed", 5)];
+        SetLogin(GivenTenantEntity("changed", 1), StoredLogin(Personal, RtSecretValue.Protected(Envelope)));
+        _onCkInstall = () =>
+        {
+            var record = new CkRecordGraph(Credential, false, false, [], null, [], [],
+                new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>
+                {
+                    [User] = Attribute(User, AttributeValueTypesDto.Secret), [Password] = Attribute(Password, AttributeValueTypesDto.Secret)
+                }, "test");
+            CkRecordGraph? ignored;
+            A.CallTo(() => _cache.TryGetRtCkRecord(A<string>._, Credential.ToRtCkId(), out ignored)).Returns(true)
+                .AssignsOutAndRefParameters(record);
+        };
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.DoesNotContain(_backups, b => b.GetAttributeStringValueOrDefault("SnapshotJson")!.Contains(Personal));
+        Assert.Equal("Login", Assert.Single(result.NotRestorable).AttributeName);
+    }
+
+    [Fact]
+    public async Task FileOfADeletedEntity_IsNamedAsNotRestorable()
+    {
+        var file = new CkId<CkAttributeId>("Test-1.0.0/File");
+        GivenRuleTypeKnown(Attribute(file, AttributeValueTypesDto.BinaryLinked));
+        _seeds[V2.FullName] = [("kept", 1)];
+        GivenTenantEntity("kept", 1);
+        GivenTenantEntity("orphan", 3).SetAttributeRawValue("File", "file-reference");
+
+        var result = await Update(BlueprintUpdateMode.Full);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var named = Assert.Single(result.NotRestorable);
+        Assert.Equal(("orphan", "File"), (named.EntityWellKnownName, named.AttributeName));
+    }
+
+    [Fact]
+    public async Task IncompleteBackupThatCannotBeReplaced_DoesNotStopTheUpdate_AndIsNamed()
+    {
+        GivenCkModelUpdate(migratesData: false);
+        _seeds[V2.FullName] = [("changed", 5)];
+        var entity = GivenTenantEntity("changed", 1);
+        _onCkInstall = () =>
+        {
+            entity.SetAttributeValue("Threshold", AttributeValueTypesDto.Integer, 3);
+            _failInsert = true;
+        };
+
+        var result = await Update(snapshot: BlueprintSnapshotMode.AllowWithout);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Contains(result.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+        Assert.Contains(result.Warnings, w => w.Contains("do not use it"));
     }
 }

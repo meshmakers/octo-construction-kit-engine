@@ -1207,7 +1207,8 @@ tenant. There is no rollback command yet (AB#11303); the only way back today is 
 
 **Saved** are the versions (blueprint and CK models), the mode and, per entity the update writes or deletes: each changed
 attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
-deleted entity is saved whole. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
+deleted entity is saved with all its attributes and associations, but not with its files: they are erased with it, and
+`NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
 
 **When no backup can be saved**, `BlueprintUpdateOptions.Snapshot` decides:
 
@@ -1245,7 +1246,8 @@ Uninstalling the blueprint deletes its backups.
 **Protection.** A backup can hold personal data and secrets. `SnapshotJson` is on the list `WithheldAttributeValues`: GraphQL,
 queries, filters and exports do not return it, and its content is never logged. An encrypted Secret is kept in its encrypted
 form; after its key was removed from the key ring it cannot be read any more. A Secret still stored as plain text is not
-saved and is listed in `NotRestorable`. A **tenant dump contains the backups** like the entities themselves.
+saved and is listed in `NotRestorable`. If the update itself turns an attribute into a Secret, the completed backup drops its
+old plain text. A backup of an earlier update, or of one that stopped in between, still holds it until it is deleted. A **tenant dump contains the backups** like the entities themselves.
 
 ## Blueprint History
 

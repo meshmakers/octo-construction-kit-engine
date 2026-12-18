@@ -64,6 +64,9 @@ internal partial class BlueprintService
         /// <summary>The mode the operation runs in, for the second save.</summary>
         public BlueprintSnapshotMode Mode { get; set; } = BlueprintSnapshotMode.Required;
 
+        /// <summary>The stored snapshot is incomplete and still has to be replaced by its metadata.</summary>
+        public bool SaveAtEnd { get; set; }
+
         public bool MigratesData => Snapshot.Reversibility.Reasons.Any(r => r.Cause == BlueprintIrreversibleCause.CkMigration);
     }
 
@@ -73,13 +76,23 @@ internal partial class BlueprintService
     private async Task PlanUpdateSnapshotAsync(string tenantId, BlueprintId targetVersion, BlueprintUpdateMode mode,
         BlueprintUpdateOptions options, UpdatePlan plan, BlueprintUpdatePreview preview, CancellationToken cancellationToken)
     {
-        if (_snapshotStore == null || plan.TargetBlueprint == null || options.Snapshot == BlueprintSnapshotMode.Off)
+        if (options.Snapshot == BlueprintSnapshotMode.Off)
         {
             return;
         }
 
         try
         {
+            // The installation record is the live view; the history misses blueprints installed as a dependency.
+            plan.PreviousVersion = (await _installations.GetByBlueprintNameAsync(tenantId, targetVersion.Name, cancellationToken)
+                .ConfigureAwait(false))?.BlueprintId ?? plan.PreviousVersion;
+            if (_snapshotStore == null || plan.TargetBlueprint == null)
+            {
+                throw new InvalidOperationException(_snapshotStore == null
+                    ? "No store for blueprint backups is registered."
+                    : "The preview ended before it read the target version.");
+            }
+
             var repository = await _runtimeRepositoryProvider.GetRepositoryAsync(tenantId, cancellationToken)
                                  .ConfigureAwait(false)
                              ?? throw new InvalidOperationException($"No runtime repository available for tenant {tenantId}");
@@ -108,7 +121,7 @@ internal partial class BlueprintService
             {
                 Snapshot = NewSnapshot(plan.PreviousVersion, targetVersion, mode.ToString()),
                 ErrorCode = BlueprintSnapshotErrorCodes.Failed,
-                Error = $"The values the update overwrites could not be read ({e.GetType().Name}, see the service log)."
+                Error = $"The values the update overwrites were not readable ({e.GetType().Name}, see the service log)."
             };
         }
 
@@ -368,7 +381,16 @@ internal partial class BlueprintService
             // An incomplete backup must not look like a way back: only its metadata and the verdict stay.
             LogNoWayBack(repository.TenantId, plan);
             plan.Snapshot.Entities = [];
-            await _snapshotStore!.SaveAsync(repository.TenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await _snapshotStore!.SaveAsync(repository.TenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception again) when (again is not OperationCanceledException)
+            {
+                _logger.LogError(again, "Could not replace the incomplete snapshot {SnapshotId} of tenant {TenantId}; it is tried again at the end",
+                    plan.Snapshot.Id, repository.TenantId);
+                plan.SaveAtEnd = true;
+            }
         }
     }
 
@@ -378,6 +400,7 @@ internal partial class BlueprintService
         var capture = await SnapshotBuilder.CaptureAsync(repository, input, plan.Pending, cancellationToken)
             .ConfigureAwait(false);
         var changed = BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
+        changed |= SnapshotBuilder.DropUnprotectedSecrets(repository.TenantId, plan.Snapshot.Entities);
         foreach (var reason in capture.ArchiveReasons.Where(n => plan.Snapshot.Reversibility.Reasons
                      .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList())
         {
@@ -402,6 +425,11 @@ internal partial class BlueprintService
 
         try
         {
+            if (plan.SaveAtEnd)
+            {
+                await _snapshotStore!.SaveAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+            }
+
             await _snapshotStore!.MarkCompletedAsync(tenantId, plan.Snapshot.Id, cancellationToken).ConfigureAwait(false);
             await _snapshotStore.PruneAsync(tenantId, plan.Snapshot.BlueprintName,
                 Math.Max(1, _snapshotOptions.KeepPerBlueprint), cancellationToken).ConfigureAwait(false);
@@ -409,8 +437,10 @@ internal partial class BlueprintService
         catch (Exception e) when (e is not OperationCanceledException)
         {
             _logger.LogWarning(e, "Could not finish snapshot {SnapshotId} of tenant {TenantId}", plan.Snapshot.Id, tenantId);
-            warn($"The backup '{plan.Snapshot.Id}' is saved, but it could not be marked as completed or old backups could " +
-                 $"not be deleted: {e.Message}");
+            warn(plan.SaveAtEnd
+                ? $"The stored backup '{plan.Snapshot.Id}' is incomplete and could not be replaced; do not use it."
+                : $"The backup '{plan.Snapshot.Id}' is saved, but it could not be marked as completed or old backups could " +
+                  $"not be deleted: {e.Message}");
         }
     }
 
@@ -515,7 +545,7 @@ internal partial class BlueprintService
                 {
                     Snapshot = NewSnapshot(installed.BlueprintId, blueprint.BlueprintId, InstallMode),
                     ErrorCode = BlueprintSnapshotErrorCodes.Failed,
-                    Error = $"The values the install overwrites could not be read ({e.GetType().Name}, see the service log)."
+                    Error = $"The values the install overwrites were not readable ({e.GetType().Name}, see the service log)."
                 };
             }
 
@@ -608,7 +638,7 @@ internal partial class BlueprintService
 
         if (notRestorable.Count > 0)
         {
-            yield return $"{notRestorable.Count} secret value(s) still stored as plain text are not saved and not restorable: " +
+            yield return $"{notRestorable.Count} value(s) cannot be restored (secrets stored as plain text, files of deleted entities): " +
                          string.Join(", ", notRestorable.Select(a =>
                              $"{a.CkTypeId}@{a.EntityWellKnownName ?? a.EntityId}/{a.AttributeName}"));
         }

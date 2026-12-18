@@ -511,6 +511,23 @@ every type derived from it (also in another model):
 | `System.Communication/DeploymentSite` | `CommunicationManagement`, `TenantManagement` |
 | `System.Communication/HelmRepositoryConfiguration` | `CommunicationManagement`, `TenantManagement` |
 | `System.Communication/ServiceAccountConfiguration` | `CommunicationManagement`, `TenantManagement` |
+| `System.Communication/AiConfiguration` | `CommunicationManagement`, `TenantManagement` |
+| `System.Communication/McpConfiguration` | `CommunicationManagement`, `TenantManagement` |
+
+**Token-deciding configurations (AB#11194).** `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration`
+decide which account a pipeline uses and where its tokens go (`RtDefaultWritePolicy.TokenDecidingTypes`). Their entries
+are always enforced: `Mode`, `TypeRolesMode` and `TypeRolesModeByType` cannot stage them in `AuditOnly` or switch them
+off, every rule carries them (also one built without replacement writer sets, such as `RtDefaultWritePolicy.Off`), and
+a configured `RolesByType` entry for one of them only narrows `CommunicationManagement`, `TenantManagement`. This holds
+for every write path. Both ends of an association are judged, so every association to one of these types is refused
+for such a caller, whatever its role or origin: a pipeline's `Uses`, an adapter's `PipelineServiceAccount`, an AI
+agent's `UsesAiConfiguration`. Unlinking is judged like linking: when an RT import points a to-one role at another
+target, the old target of a replaced edge to one of these types (or a type derived from them) is judged like a link,
+and the import is refused before the stored edge is deleted when the caller may not write it. Replaced edges to other
+types are not judged, as before. What changes for tenants: a user, client or pipeline that holds `Development` or
+`DataModelManagement` but neither `CommunicationManagement` nor `TenantManagement` can no longer create, change or
+delete these three types, nor link anything to them (message 179). Grant one of the two roles to whoever maintains AI, MCP and service-account configurations. System
+sessions and blueprint seeds are not judged, so seeded configurations still install.
 
 Rules:
 
@@ -526,7 +543,8 @@ Rules:
 - System sessions and channel writes listed by every `writeAccess` block stay unjudged, as for the broad set.
 - **Own staging mode** `TypeRolesMode` (default **AuditOnly**): a caller that holds a broad role but no role of the
   replacement set is judged in `TypeRolesMode`; a caller that holds no broad role either is judged by the stricter of
-  `Mode` and `TypeRolesMode`. With the defaults (both AuditOnly) no write changes on an existing cluster; the survey
+  `Mode` and `TypeRolesMode`. With the defaults (both AuditOnly) no write of the other entries changes on an existing
+  cluster (the token-deciding configurations above are always enforced); the survey
   line and the counter below name every would-be refusal (`... ({type} writer set)`).
 - A write that names a base type is judged on the base type **and every derived type**, and the strictest judgement
   counts (Enforce before AuditOnly): an AuditOnly violation of the named base type never hides an Enforce violation of
@@ -552,12 +570,12 @@ adapter, bot services). The data-permission resolver reads it once at start; a r
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused |
+| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: the write passes and the would-be refusal is published. `Enforce`: refused. None of the three settings switches off or stages the three token-deciding entries: they are always `Enforce` |
 | `Roles` | the four roles above | roles every type admits; a set list replaces the default |
 | `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
-| `RolesByType:<Model/Type>` | the four communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map is merged onto the defaults: an entry for a default type (any key spelling) replaces it, other entries are added, a default entry is never dropped by omission or by a misspelt type name (fail closed; stage or switch it off with `TypeRolesModeByType`); an entry with an empty list admits no non-system writer |
-| `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce` |
-| `TypeRolesModeByType:<Model/Type>` | none | mode of a single replacement entry, replacing `TypeRolesMode` for that entry only (a host arms one entry without the others; the asset repository uses it for its lower bound) |
+| `RolesByType:<Model/Type>` | the six communication entries above | replacement writer set of a type and its derived types (key without versions; in an environment variable `Model_Type`, e.g. `DataPermissions__DefaultWriters__RolesByType__System.Communication_DeploymentSite__0=TenantManagement`); a set map is merged onto the defaults: an entry for a default type (any key spelling) replaces it, other entries are added, a default entry is never dropped by omission or by a misspelt type name (fail closed; stage or switch it off with `TypeRolesModeByType`, except the three token-deciding entries); an entry with an empty list admits no non-system writer |
+| `TypeRolesMode` | `AuditOnly` | mode of the replacement writer sets: `Off` (the listed types fall back to the broad set), `AuditOnly`, `Enforce`; the three token-deciding entries stay `Enforce` |
+| `TypeRolesModeByType:<Model/Type>` | none | mode of a single replacement entry, replacing `TypeRolesMode` for that entry only (a host arms one entry without the others; the asset repository uses it for its lower bound); ignored for the three token-deciding entries, which stay `Enforce` |
 
 Environment variable form: `DataPermissions__DefaultWriters__Mode=Enforce`. Without configuration, and without a resolver,
 the rule runs in AuditOnly, never Off.

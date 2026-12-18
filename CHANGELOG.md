@@ -7,6 +7,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Security
+
+- **AB#11194** - `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration` of `System.Communication` are
+  written only by `CommunicationManagement` or `TenantManagement`, always enforced: the default writer rule's mode
+  settings cannot relax these three entries, every rule carries them, and a configured writer set for them only narrows
+  that pair. A holder of `Development` or `DataModelManagement` alone can no longer create, change or delete them, and
+  no association to them is written for such a caller, whatever its role or origin (a pipeline's `Uses`, an adapter's
+  `PipelineServiceAccount`, an AI agent's `UsesAiConfiguration`, ...): both ends of an edge are judged. Unlinking is
+  judged like linking: the old target of a replaced to-one edge to one of these types is judged like a link, so an RT
+  import that re-points such a role away from one of them is refused before the stored edge is deleted. Grant one of the
+  two roles where such configurations are maintained. Details: `docs/data-permissions.md`.
+
 ### Added
 
 - **AB#11302** - a blueprint update can save the values it overwrites before its first change (`System/BlueprintBackup`, no CK

@@ -59,6 +59,17 @@ internal static class DefaultWriteGuard
         policy.Mode == RtDefaultWriteMode.Off && !policy.HasActiveTypeRoles;
 
     /// <summary>
+    ///     True when the type is one of <see cref="RtDefaultWritePolicy.TokenDecidingTypes" /> or derives from one.
+    /// </summary>
+    internal static bool IsTokenDeciding(ICkCacheService ckCacheService, string tenantId, RtCkId<CkTypeId> ckTypeId)
+    {
+        var tokenDecidingKeys = RtDefaultWritePolicy.TokenDecidingTypes
+            .Select(type => RtDefaultWritePolicy.TryParseTypeKey(type, out var typeKey) ? typeKey : default)
+            .ToHashSet();
+        return SelfAndBaseKeys(ckCacheService, tenantId, ckTypeId).Any(tokenDecidingKeys.Contains);
+    }
+
+    /// <summary>
     ///     Returns the writes the caller may not make under the default writer rule, in the order of the input; empty
     ///     when the rule is off, the caller is a system session or every write is allowed. Each violation carries the mode
     ///     it is treated with.

@@ -25,6 +25,8 @@ internal static class DefaultWriteTestModel
     internal const string DeploymentSiteType = "System.Communication/DeploymentSite";
     internal const string HelmRepositoryType = "System.Communication/HelmRepositoryConfiguration";
     internal const string ServiceAccountType = "System.Communication/ServiceAccountConfiguration";
+    internal const string CommunicationAiConfigurationType = "System.Communication/AiConfiguration";
+    internal const string McpConfigurationType = "System.Communication/McpConfiguration";
     internal const string MqttConfigurationType = "System.Communication/MqttConfiguration";
     internal const string EdgeWorkloadType = "Custom/EdgeWorkload";
     internal const string AgentEvalResultType = "System.Ai/AgentEvalResult";
@@ -42,6 +44,9 @@ internal static class DefaultWriteTestModel
     internal const string NoteType = "Basic/Note";
 
     internal const string AgentHostChannel = "System.Ai/AgentHostTools";
+    internal const string PipelineServiceAccountRole = "System.Communication/PipelineServiceAccount";
+    internal const string UsesAiConfigurationRole = "System.Ai/UsesAiConfiguration";
+    internal const string DerivedAiConfigurationType = "Custom/TenantAiConfiguration";
     internal const string HrRole = "HrManagement";
     internal const string NoteRole = "NoteTaking";
 
@@ -65,7 +70,11 @@ internal static class DefaultWriteTestModel
     }
 
     internal static CkTypeGraph Graph(string rtId, CkTypeWriteAccessDto? writeAccess = null, string? baseRtId = null,
-        params string[] derivedRtIds)
+        params string[] derivedRtIds) =>
+        GraphWithAssociations(rtId, writeAccess, baseRtId, derivedRtIds, new CkGraphDirectedAssociations([]));
+
+    private static CkTypeGraph GraphWithAssociations(string rtId, CkTypeWriteAccessDto? writeAccess,
+        string? baseRtId, string[] derivedRtIds, CkGraphDirectedAssociations associations)
     {
         var attrId = new CkId<CkAttributeId>($"{rtId.Split('/')[0]}-1.0.0/Name");
         var name = new CkTypeAttributeGraph(attrId,
@@ -81,8 +90,52 @@ internal static class DefaultWriteTestModel
             derivedTypes: derivedRtIds.Select(d => new CkGraphTypeInheritance(Ck(d), Ck(rtId), 0)).ToList(),
             definedAttributes: [],
             allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [name.CkAttributeId] = name },
-            indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
+            indexes: [], associations: associations, description: "test",
             enableChangeStreamPreAndPostImages: false, writeAccess: writeAccess);
+    }
+
+    private static CkGraphDirectedAssociations ToOneOut(string originRtId, string roleRtId, string targetRtId)
+    {
+        var roleParts = roleRtId.Split('/');
+        var roleId = new CkId<CkAssociationRoleId>($"{roleParts[0]}-1.0.0/{roleParts[1]}");
+        var outbound = new CkTypeAssociationGraph(roleParts[1], MultiplicitiesDto.ZeroOrOne, roleId, Ck(originRtId),
+            Ck(targetRtId), null);
+        return new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(),
+            new CkGraphAssociationInheritance([outbound], []));
+    }
+
+    /// <summary>
+    ///     Gives <see cref="AdapterType" /> the to-one role <see cref="PipelineServiceAccountRole" /> to
+    ///     <see cref="ServiceAccountType" /> and <see cref="AiAgentConfigType" /> the to-one role
+    ///     <see cref="UsesAiConfigurationRole" /> to <see cref="CommunicationAiConfigurationType" />.
+    /// </summary>
+    internal static void RegisterToOneConfigurationRoles(ICkCacheService ckCache, string tenantId)
+    {
+        var adapter = GraphWithAssociations(AdapterType, null, DeployableWorkloadType, [],
+            ToOneOut(AdapterType, PipelineServiceAccountRole, ServiceAccountType));
+        var aiAgent = GraphWithAssociations(AiAgentConfigType,
+            new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive] }, null, [],
+            ToOneOut(AiAgentConfigType, UsesAiConfigurationRole, CommunicationAiConfigurationType));
+        var derivedAiConfiguration = Graph(DerivedAiConfigurationType, null, CommunicationAiConfigurationType);
+        foreach (var graph in new[] { adapter, aiAgent, derivedAiConfiguration })
+        {
+            var rtId = graph.CkTypeId.ToRtCkId();
+            var graphOut = (CkTypeGraph?)graph;
+            A.CallTo(() => ckCache.GetRtCkType(tenantId, rtId)).Returns(graph);
+            A.CallTo(() => ckCache.TryGetRtCkType(tenantId, rtId, out graphOut)).Returns(true)
+                .AssignsOutAndRefParameters(graph);
+            A.CallTo(() => ckCache.TryGetCkType(tenantId, graph.CkTypeId, out graphOut)).Returns(true)
+                .AssignsOutAndRefParameters(graph);
+        }
+
+        foreach (var roleRtId in new[] { PipelineServiceAccountRole, UsesAiConfigurationRole })
+        {
+            var roleParts = roleRtId.Split('/');
+            A.CallTo(() => ckCache.GetRtCkAssociationRole(tenantId, new RtCkId<CkAssociationRoleId>(roleRtId)))
+                .Returns(new CkAssociationRoleGraph(new CkId<CkAssociationRoleId>($"{roleParts[0]}-1.0.0/{roleParts[1]}"),
+                    "usedBy", roleParts[1], MultiplicitiesDto.N, MultiplicitiesDto.ZeroOrOne, [],
+                    new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(), "test"));
+        }
     }
 
     /// <summary>Registers the types in <paramref name="ckCache" /> (a FakeItEasy fake) for <paramref name="tenantId" />.</summary>
@@ -101,6 +154,8 @@ internal static class DefaultWriteTestModel
             Graph(HelmRepositoryType,
                 new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive, CkWritePrincipals.Client] }),
             Graph(ServiceAccountType),
+            Graph(CommunicationAiConfigurationType),
+            Graph(McpConfigurationType),
             Graph(MqttConfigurationType),
             Graph(AdapterType, null, DeployableWorkloadType),
             Graph(ApplicationType, null, DeployableWorkloadType),

@@ -13,7 +13,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 /// <summary>
 ///     The replacement writer sets of the default writer rule (<see cref="RtDefaultWritePolicy.RolesByType" />): the
 ///     deploy-deciding System.Communication types (DeployableWorkload and every derived type, DeploymentSite,
-///     HelmRepositoryConfiguration, ServiceAccountConfiguration) are written only by CommunicationManagement or
+///     HelmRepositoryConfiguration, ServiceAccountConfiguration) and the configurations that decide where a pipeline's
+///     tokens go (AiConfiguration, McpConfiguration) are written only by CommunicationManagement or
 ///     TenantManagement, although the broad writer set admits Development and DataModelManagement. One test per abuse
 ///     case of the invariant; the regressions: other System.Communication types keep the broad set, the sets are staged
 ///     with their own mode, and an entry of a derived type can only narrow, never widen, its base type's set.
@@ -76,7 +77,8 @@ public class DefaultWriteTypeWriterSetTests
         foreach (var type in new[]
                  {
                      DeployableWorkloadType, AdapterType, ApplicationType, AdapterPoolType, EdgeWorkloadType,
-                     DeploymentSiteType, HelmRepositoryType, ServiceAccountType
+                     DeploymentSiteType, HelmRepositoryType, ServiceAccountType, CommunicationAiConfigurationType,
+                     McpConfigurationType
                  })
         {
             foreach (var operation in new[]
@@ -280,10 +282,134 @@ public class DefaultWriteTypeWriterSetTests
 
         Assert.Equal(RtDefaultWriteMode.AuditOnly, policy.TypeRolesMode);
         Assert.Equal(RtDefaultWriteMode.AuditOnly, RtDefaultWritePolicy.Default.TypeRolesMode);
-        Assert.Equal(4, policy.RolesByType.Count);
+        Assert.Equal(6, policy.RolesByType.Count);
         var withBroadEnforce = new RtDefaultWriteOptions { Mode = RtDefaultWriteMode.Enforce }.ToPolicy();
         var violation = Assert.Single(Find(withBroadEnforce, Caller(DataModelManagement), Update(ApplicationType)));
         Assert.Equal(RtDefaultWriteMode.AuditOnly, violation.Mode);
+    }
+
+    public static TheoryData<string, string> TokenDecidingTypesAndOperations()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var type in TokenDecidingTypes)
+        {
+            foreach (var operation in new[]
+                     {
+                         TypeWriteAccessGuard.OperationCreate, TypeWriteAccessGuard.OperationUpdate,
+                         TypeWriteAccessGuard.OperationDelete, TypeWriteAccessGuard.OperationAssociation
+                     })
+            {
+                data.Add(type, operation);
+            }
+        }
+
+        return data;
+    }
+
+    private static readonly string[] TokenDecidingTypes =
+        [CommunicationAiConfigurationType, McpConfigurationType, ServiceAccountType];
+
+    private static readonly RtDefaultWriteOptions[] RelaxedClusters =
+    [
+        new(),
+        new() { Mode = RtDefaultWriteMode.Off, TypeRolesMode = RtDefaultWriteMode.Off },
+        new()
+        {
+            TypeRolesModeByType = new Dictionary<string, RtDefaultWriteMode>
+            {
+                ["System.Communication/AiConfiguration"] = RtDefaultWriteMode.AuditOnly,
+                ["System.Communication_McpConfiguration"] = RtDefaultWriteMode.Off,
+                ["System.Communication/ServiceAccountConfiguration"] = RtDefaultWriteMode.AuditOnly
+            }
+        }
+    ];
+
+    [Theory]
+    [MemberData(nameof(TokenDecidingTypesAndOperations))]
+    public void PipelineEditor_IsRefusedATokenDecidingConfiguration_WhateverTheClusterMode(string type,
+        string operation)
+    {
+        var target = new TypeWriteTarget(Rt(type), OctoObjectId.GenerateNewId(), operation,
+            ExactType: operation == TypeWriteAccessGuard.OperationCreate);
+
+        foreach (var cluster in RelaxedClusters)
+        {
+            var policy = cluster.ToPolicy();
+            AssertRefusedByTypeSet(Find(policy, Caller(Development), target), type);
+            AssertRefusedByTypeSet(Find(policy, Caller(DataModelManagement), target), type);
+        }
+    }
+
+    [Theory]
+    [InlineData(CommunicationManagement)]
+    [InlineData(TenantManagement)]
+    public void CommunicationOrTenantManagement_WritesATokenDecidingConfiguration_WhateverTheClusterMode(string role)
+    {
+        foreach (var cluster in RelaxedClusters)
+        {
+            var policy = cluster.ToPolicy();
+            foreach (var type in TokenDecidingTypes)
+            {
+                Assert.Empty(Find(policy, Caller(role), Create(type), Update(type), Delete(type), Associate(type)));
+            }
+        }
+    }
+
+    [Fact]
+    public void ConfiguredWriterSetOfATokenDecidingConfiguration_CanOnlyNarrow()
+    {
+        var policy = new RtDefaultWriteOptions
+        {
+            RolesByType = new Dictionary<string, string[]>
+            {
+                ["System.Communication/AiConfiguration"] = [Development, TenantManagement],
+                ["System.Communication/McpConfiguration"] = [Development],
+                ["System.Communication_ServiceAccountConfiguration"] = [CommunicationManagement]
+            }
+        }.ToPolicy();
+
+        var aiViolation = Assert.Single(Find(policy, Caller(Development), Update(CommunicationAiConfigurationType)));
+        Assert.Equal(RtDefaultWriteMode.Enforce, aiViolation.Mode);
+        Assert.Empty(Find(policy, Caller(TenantManagement), Update(CommunicationAiConfigurationType)));
+        var mcpViolation = Assert.Single(Find(policy, Caller(Development), Update(McpConfigurationType)));
+        Assert.Equal(RtDefaultWriteMode.Enforce, mcpViolation.Mode);
+        Assert.Single(Find(policy, Caller(TenantManagement), Update(ServiceAccountType)));
+        Assert.Empty(Find(policy, Caller(CommunicationManagement), Update(ServiceAccountType)));
+    }
+
+    [Fact]
+    public void UsesLinkFromAPipeline_ToATokenDecidingConfiguration_IsRefusedOnTheConfigurationEnd()
+    {
+        foreach (var type in TokenDecidingTypes)
+        {
+            var violations = Find(new RtDefaultWriteOptions().ToPolicy(), Caller(Development),
+                Associate(PipelineType), Associate(type));
+
+            AssertRefusedByTypeSet(violations, type);
+        }
+    }
+
+    [Fact]
+    public void OffPolicy_StillRefusesAPipelineEditorATokenDecidingConfiguration()
+    {
+        foreach (var type in TokenDecidingTypes)
+        {
+            AssertRefusedByTypeSet(Find(RtDefaultWritePolicy.Off, Caller(Development), Update(type)), type);
+            Assert.Empty(Find(RtDefaultWritePolicy.Off, Caller(CommunicationManagement), Update(type)));
+        }
+    }
+
+    [Fact]
+    public void PolicyBuiltWithoutTypeSets_StillRefusesAPipelineEditorATokenDecidingConfiguration()
+    {
+        var policyWithoutTypeSets = new RtDefaultWritePolicy(RtDefaultWriteMode.AuditOnly,
+            RtDefaultWritePolicy.DefaultRoles, RtDefaultWritePolicy.DefaultRolesByModel);
+
+        foreach (var type in TokenDecidingTypes)
+        {
+            AssertRefusedByTypeSet(Find(policyWithoutTypeSets, Caller(DataModelManagement), Create(type)), type);
+            Assert.Empty(Find(policyWithoutTypeSets, Caller(TenantManagement), Create(type)));
+        }
     }
 
     [Fact]
@@ -302,7 +428,7 @@ public class DefaultWriteTypeWriterSetTests
         var policy = options.ToPolicy();
 
         Assert.Equal(RtDefaultWriteMode.Enforce, policy.TypeRolesMode);
-        Assert.Equal(4, policy.RolesByType.Count); // merged onto the defaults: two replaced, two kept
+        Assert.Equal(6, policy.RolesByType.Count); // merged onto the defaults: two replaced, four kept
         Assert.Contains(("System.Communication", "DeploymentSite"), policy.RolesByType.Keys);
         Assert.Single(Find(policy, Caller(CommunicationManagement), Update(AdapterType)));
         Assert.Empty(Find(policy, Caller(CommunicationManagement), Update(HelmRepositoryType)));
@@ -331,7 +457,7 @@ public class DefaultWriteTypeWriterSetTests
             RolesByType = new Dictionary<string, string[]> { [key] = ["DataModelManagement"] }
         }.ToPolicy();
 
-        Assert.Equal(5, policy.RolesByType.Count);
+        Assert.Equal(7, policy.RolesByType.Count);
         Assert.Contains(("System.Communication", "DeployableWorkload"), policy.RolesByType.Keys);
         var violation = Assert.Single(Find(policy, Caller(DataModelManagement), Update(AdapterType)));
         Assert.True(violation.ByTypeWriterSet);

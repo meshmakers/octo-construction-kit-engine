@@ -1,5 +1,6 @@
 using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
@@ -25,6 +26,9 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Security;
 public class DefaultWriteTypeWriterSetRepositoryTests
 {
     private const string DataModelManagement = "DataModelManagement";
+    private const string Development = "Development";
+    private const string CommunicationManagement = "CommunicationManagement";
+    private const string TenantManagement = "TenantManagement";
 
     private readonly ICkCacheService _cache = A.Fake<ICkCacheService>();
     private readonly IBulkRtMutation _mutation = A.Fake<IBulkRtMutation>();
@@ -146,6 +150,91 @@ public class DefaultWriteTypeWriterSetRepositoryTests
 
         Assert179(ex, HelmRepositoryType);
         AssertPersisted(false);
+    }
+
+    private RuntimeRepositoryBase AuditOnlyClusterRepository()
+    {
+        var resolver = A.Fake<IDataPermissionResolver>();
+        A.CallTo(() => resolver.GetPolicyTableAsync(A<IRuntimeRepository>._)).Returns(PolicyTable());
+        A.CallTo(() => resolver.DefaultWritePolicy).Returns(new RtDefaultWriteOptions().ToPolicy());
+        return new SecretBypassWritePathTests.StubRepository(_cache, _dataSource, _mutation, resolver, _sink);
+    }
+
+    public static TheoryData<string, string> TokenDecidingTypesAndPipelineEditorRoles()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var type in new[] { CommunicationAiConfigurationType, McpConfigurationType, ServiceAccountType })
+        {
+            data.Add(type, Development);
+            data.Add(type, DataModelManagement);
+        }
+
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenDecidingTypesAndPipelineEditorRoles))]
+    public async Task AuditOnlyCluster_UsesLinkOfAPipelineToATokenDecidingConfiguration_IsRefused(string type,
+        string pipelineEditorRole)
+    {
+        var usesLink = AssociationUpdateInfo.CreateInsert(
+            new RtEntityId(Rt(PipelineType), OctoObjectId.GenerateNewId()),
+            new RtEntityId(Rt(type), OctoObjectId.GenerateNewId()),
+            new RtCkId<CkAssociationRoleId>("System.Communication/Uses"));
+
+        var refusal = await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            ApplyAsync(AuditOnlyClusterRepository(), Session(Caller(pipelineEditorRole)), [], [usesLink]));
+
+        Assert179(refusal, type);
+        AssertPersisted(false);
+    }
+
+    [Theory]
+    [MemberData(nameof(TokenDecidingTypesAndPipelineEditorRoles))]
+    public async Task AuditOnlyCluster_CreateOfATokenDecidingConfiguration_ByAPipelineEditor_IsRefused(string type,
+        string pipelineEditorRole)
+    {
+        var refusal = await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            ApplyAsync(AuditOnlyClusterRepository(), Session(Caller(pipelineEditorRole)), Insert(type)));
+
+        Assert179(refusal, type);
+        AssertPersisted(false);
+    }
+
+    [Theory]
+    [InlineData(Development)]
+    [InlineData(DataModelManagement)]
+    public async Task AuditOnlyCluster_WriteOfAssignedRoleNames_ByAPipelineEditor_IsRefused(string pipelineEditorRole)
+    {
+        var serviceAccountRtId = OctoObjectId.GenerateNewId();
+        var serviceAccount = new RtEntity(Rt(ServiceAccountType), serviceAccountRtId);
+        serviceAccount.SetAttributeValue("AssignedRoleNames", AttributeValueTypesDto.StringArray,
+            new List<string> { "EnergyCommunityManagement" });
+        List<IEntityUpdateInfo<RtEntity>> roleUpdate =
+            [EntityUpdateInfo<RtEntity>.CreateUpdate(new RtEntityId(Rt(ServiceAccountType), serviceAccountRtId),
+                serviceAccount)];
+
+        var refusal = await Assert.ThrowsAsync<RuntimeRepositoryException>(() =>
+            ApplyAsync(AuditOnlyClusterRepository(), Session(Caller(pipelineEditorRole)), roleUpdate));
+
+        Assert179(refusal, ServiceAccountType);
+        AssertPersisted(false);
+    }
+
+    [Theory]
+    [InlineData(CommunicationManagement)]
+    [InlineData(TenantManagement)]
+    public async Task AuditOnlyCluster_UsesLinkToAServiceAccount_ByCommunicationOrTenantManagement_IsWritten(
+        string role)
+    {
+        var usesLink = AssociationUpdateInfo.CreateInsert(
+            new RtEntityId(Rt(PipelineType), OctoObjectId.GenerateNewId()),
+            new RtEntityId(Rt(ServiceAccountType), OctoObjectId.GenerateNewId()),
+            new RtCkId<CkAssociationRoleId>("System.Communication/Uses"));
+
+        await ApplyAsync(AuditOnlyClusterRepository(), Session(Caller(role)), [], [usesLink]);
+
+        AssertPersisted(true);
     }
 
     [Fact]

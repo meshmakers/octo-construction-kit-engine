@@ -36,6 +36,12 @@ public static class DataPermissionAudit
     /// </summary>
     public const string DefaultWriteViolationCategory = "DataPermissions.DefaultWriteViolation";
 
+    /// <summary>
+    /// Audit category of a default reader violation (AB#10501): no enforced data policy governs the type, and the caller
+    /// holds no role of its reader set; AuditOnly mode of the default reader rule.
+    /// </summary>
+    public const string DefaultReadViolationCategory = "DataPermissions.DefaultReadViolation";
+
     /// <summary>Meter name.</summary>
     public const string MeterName = "Meshmakers.Octo.DataPermissions";
 
@@ -204,6 +210,61 @@ public static class DataPermissionAudit
                 ["WriteChannel"] = writeChannel ?? "none",
             },
             AggregationKey = $"{DefaultWriteViolationCategory}|{subject}|{ckTypeId}|{operation}|{path}",
+        };
+        return auditEventSink.PublishAsync(auditEvent);
+    }
+
+    /// <summary>
+    /// Publishes (and counts) a violation of the default reader rule in AuditOnly (AB#10501): the caller read (or
+    /// addressed with the read filter of an update, replace or delete) a type that no enforced data policy governs
+    /// without a role of the type's reader set; Enforce would return 0 rows. The event names subject, principal kind,
+    /// roles, type and path, never a token; its log form (<see cref="AuditEvent.LogMessage" />) names the client id
+    /// instead of the subject. Aggregated per (tenant, subject, type, path) and window by the
+    /// <see cref="AggregatingAuditEventSink" /> (15 minutes by default).
+    /// </summary>
+    /// <param name="auditEventSink">Sink; the event is only counted when <c>null</c>.</param>
+    /// <param name="tenantId">Tenant.</param>
+    /// <param name="subjectId">Caller; named only in the audit trail (<see cref="AuditEvent.Message" />).</param>
+    /// <param name="principalKind">Interactive, Client or Unknown.</param>
+    /// <param name="roles">The caller's role names.</param>
+    /// <param name="ckTypeId">Semantic-versioned full name of the queried CK type.</param>
+    /// <param name="path">One of <see cref="Actions" />: read (a query), update, replace or delete (their read filter).</param>
+    /// <param name="clientId">
+    /// The caller's client id; names the caller in the log form of the event and in the counter's <c>client_id</c> tag.
+    /// </param>
+    public static Task PublishDefaultReadViolationAsync(IAuditEventSink? auditEventSink, string tenantId,
+        string? subjectId, string principalKind, IReadOnlyCollection<string> roles, string ckTypeId, string path,
+        string? clientId = null)
+    {
+        var subject = subjectId ?? "<unknown>";
+        var client = RtLoggableCaller.ClientName(clientId);
+        Violations.Add(1, ViolationTags(tenantId, client, ckTypeId, path));
+
+        if (auditEventSink is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        var roleList = roles.Count == 0 ? "none" : string.Join(", ", roles.OrderBy(r => r, StringComparer.Ordinal));
+        var details = path == Actions.Read
+            ? $"read '{ckTypeId}' without a role that may read it (default reader rule AuditOnly - not blocked)."
+            : $"performed '{path}' on '{ckTypeId}' without a role that may read it (default reader rule AuditOnly - " +
+              "not blocked).";
+        var auditEvent = new AuditEvent(tenantId, AuditEventLevel.Warning, DefaultReadViolationCategory,
+            $"{SubjectCaller(subject)} ({principalKind}, roles: {roleList}) {details}")
+        {
+            LogMessage = $"{ClientCaller(client)} ({principalKind}, roles: {RtLoggableCaller.Roles(roles)}) {details}",
+            Metadata = new Dictionary<string, object?>
+            {
+                ["SubjectId"] = subject,
+                ["ClientId"] = client,
+                ["PrincipalKind"] = principalKind,
+                ["Roles"] = roleList,
+                ["CkTypeId"] = ckTypeId,
+                ["Action"] = path,
+                ["Path"] = path,
+            },
+            AggregationKey = $"{DefaultReadViolationCategory}|{subject}|{ckTypeId}|{path}",
         };
         return auditEventSink.PublishAsync(auditEvent);
     }

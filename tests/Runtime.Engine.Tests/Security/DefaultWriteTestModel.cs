@@ -69,7 +69,7 @@ internal static class DefaultWriteTestModel
         return new CkId<CkTypeId>($"{parts[0]}-1.0.0/{parts[1]}");
     }
 
-    private static CkTypeGraph Graph(string rtId, CkTypeWriteAccessDto? writeAccess = null, string? baseRtId = null,
+    internal static CkTypeGraph Graph(string rtId, CkTypeWriteAccessDto? writeAccess = null, string? baseRtId = null,
         params string[] derivedRtIds) =>
         GraphWithAssociations(rtId, writeAccess, baseRtId, derivedRtIds, new CkGraphDirectedAssociations([]));
 

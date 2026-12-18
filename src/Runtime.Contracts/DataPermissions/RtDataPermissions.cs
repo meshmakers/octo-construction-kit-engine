@@ -160,6 +160,14 @@ public interface IDataPermissionResolver
     ///     must return the inner resolver's rule, or a configured Enforce falls back to AuditOnly.
     /// </summary>
     RtDefaultWritePolicy? DefaultWritePolicy => null;
+
+    /// <summary>
+    ///     The default reader rule of the host (<see cref="RtDefaultReadPolicy" />). <c>null</c> means "not set here": the
+    ///     read filter factory then applies the rule it reads from <see cref="RtDefaultReadOptions.SectionName" /> itself
+    ///     (AuditOnly by default), so a resolver that wraps another one and does not forward this member keeps the host's
+    ///     configured mode. Tests set it to switch the rule per case.
+    /// </summary>
+    RtDefaultReadPolicy? DefaultReadPolicy => null;
 }
 
 /// <summary>

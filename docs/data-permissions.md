@@ -683,3 +683,155 @@ writes reaching a derived guarded type, association ends, a type of another mode
 data-policy grants, staging modes, defaults, host configuration in both key forms) and
 `DefaultWriteTypeWriterSetRepositoryTests` (write funnel, mesh-adapter pipeline identity, delete, association, filter
 write, bulk import, AuditOnly, system session).
+
+## Default reader rule (types without an enforced data policy)
+
+A type that no **enforced** data policy targets used to be readable by every authenticated principal, also by a client
+without any tenant role (AB#10501). The default reader rule closes that gap with the shape of the default writer rule:
+a **non-system** caller reads entities of such a type only when it holds a role of the type's **reader set**:
+
+| Roles | Types |
+|-------|-------|
+| `TenantManagement`, `Development`, `DataModelManagement`, `CommunicationManagement`, `TenantReader` | every type except `System.Identity` |
+| `DashboardManagement`, `DashboardViewer` | in addition, types of `System.UI` |
+| `BotManagement` | in addition, types of `System.Bot` |
+| `ReportingManagement`, `ReportingViewer` | in addition, types of `System.Reporting` |
+| `UserManagement`, `TenantManagement` | the types of `System.Identity` (replacement set) |
+| `KnowledgeLinter` | exactly `System.Ai/KnowledgePage` and `System.Ai/KnowledgePageVersion` (per-type entries) |
+
+A type admits the model roles of its own CK model **and of the models of its base types**. A role that an **AuditOnly**
+data policy grants Read on the type admits the caller as well. A **replacement set** (by default `System.Identity`)
+replaces the reader set of the model's types and of every type derived from them: only its roles read them, whatever the
+broad set, the model roles or an AuditOnly grant (so `System.Identity` stays closed while its policy is still AuditOnly).
+Why an explicit set and not "any role": the agent host client holds `AgentSessionReporter`; "any role" would let it read
+every open type.
+
+A **per-type entry** (`RolesByType`, AB#11295) admits further roles for exactly one type: not for the types derived from
+it, and not where a replacement set applies (an entry on a `System.Identity` type admits nothing). It exists for service
+accounts whose whole job is one or two types, where a model role would open every type of the model. The default has
+one: the knowledge lint service account `knowledge-linter` of System.Ai.Knowledge holds the role `KnowledgeLinter`
+(seeded and assigned by that blueprint) and reads the knowledge pages it checks (`knowledge_list_platform_updates`,
+`knowledge_adopt_platform_updates`), and no other type; a System.Ai model role would also have opened the agent hosts and
+session commands. The readers of the two types before (the broad set) are unchanged.
+
+What stays as it was: types an enforced data policy targets are decided by the policy alone (its grants and owned-only
+rules, also for roles outside the reader set); system sessions are never judged.
+
+Sources: `RtDefaultReadPolicy`, `RtDefaultReadOptions`, `RtDefaultReadScope`, `RtDataSecurityQueryFilter`
+(Runtime.Contracts/DataPermissions), `DataSecurityFilterFactory` (Runtime.Engine/Security); in engine-mongodb
+`DataSecurityFilterRenderer`, `TenantRepository.CreateSecurityFilterAsync` and the deep-graph pruning.
+
+### How reads are filtered
+
+The rule is part of the read filter every non-system query gets, so it covers every path the filter serves: typed and
+generic queries, reads by id (`GetRtEntitiesByIdAsync` and, since AB#11227, the point read `GetRtEntityByRtIdAsync`, see
+below), counts, association targets and the association count criteria, indirect targets, deep
+graphs, interface queries, number-range reports and the read filter of updates, replaces and deletes. Each row is judged
+by its **stored** type id, never by the type the query named (a query of a readable base type returns no row of a derived
+type the caller may not read, cf. AB#10489).
+
+- A caller **outside** the broad reader set gets a default deny (`RtDataSecurityQueryFilter.DefaultDeny`): a row passes
+  only when its type is one the caller may read (the open types its model roles or AuditOnly grants admit, plus what the
+  enforced policies allow), or owned-only and owned by the caller. A row of a type unknown to the CK cache is denied.
+- A caller **in** the broad reader set reads every open type except those of a replacement set it lacks a role of; those
+  types join `ProtectedCkTypeIds`.
+- A denied type yields 0 rows and no error, as an enforced data policy does.
+
+The query result cache key carries the decision (`ComputeCacheSegment` adds the default deny), so a role-less caller
+never shares an entry with a reader. The factory caches the reader scope per tenant, policy table, role set and whether
+a subject is set (an owned-only grant admits only a caller with a subject) for 60 seconds.
+
+### Point reads by id (AB#11227)
+
+Until AB#11227 `IRuntimeRepository.GetRtEntityByRtIdAsync` (both overloads) read the document by its id alone, so any
+caller who knew an id read the entity past enforced data policies and the default reader rule. engine-mongodb's
+`TenantRepository` now applies the caller's read filter to both overloads, like every query: an entity the caller may
+not read is returned as `null`, exactly as a missing id (no hint that it exists). In AuditOnly the entity is returned and
+the would-deny read is published. System sessions, and callers without an enforced restriction, keep the plain id read
+(archived entities included, as before). Callers that turn `null` into an error answer `NotFound` for a hidden entity.
+
+Write checks must see the stored entity whatever the caller may read, so they never use the point read: the write
+guard's stored-entity cache (`DataPermissionWriteGuard`) and the archive definition guard of the generic entity API
+(`RuntimeRepositoryBase.EnsureArchiveDefinitionsUnchangedAsync`) read with `GetRawRtEntitiesByRtIdAsync`, the raw read
+meant for write checks. Code that reads an entity on behalf of the platform, not of a caller, uses a system session.
+
+### Paths outside the query filter (AB#11227)
+
+Two read paths do not run through the per-row filter and judge the caller separately:
+
+- **Watch subscriptions.** Change events bypass the read filter, so the caller is judged once, at subscribe time, by
+  the session overloads `ITenantRepository.WatchRtEntitiesAsync(IOctoSession, …)` and
+  `WatchToRtAssociationsAsync(IOctoSession, …)` (engine-mongodb). The caller must fully read the watched type and every
+  type derived from it (an association: its origin and its target type); a type a policy grants only owned-only counts
+  as not fully readable. Otherwise the subscription is refused with `ReadAccessDeniedException` (`DeniedCkTypeId`
+  names the type); in AuditOnly it starts and the would-deny read is published as `DataPermissions.DefaultReadViolation`.
+  A role removed later does not end a running subscription. The asset repository's `DataPermissionStreamGuard` applies
+  the same judgement to the GraphQL `…Events` subscriptions and the stream-data reads (`FORBIDDEN`) before it opens the
+  stream with the caller's session.
+- **Autocomplete.** `ExtractAutoCompleteValuesAsync` applies the caller's read filter before it groups the attribute
+  values, each row judged by its stored type: a caller without a reader role gets no value in Enforce.
+
+Every subscription a caller requests uses the session overload. The overloads **without** a session stay for
+system-owned watches.
+
+**Known limitation: the mesh adapter's watch trigger.** `FromWatchRtEntity` (mesh adapter) subscribes through the
+sessionless overload as a system-owned trigger: the read rule does not judge it. A pipeline is configured only by
+principals with privileged roles (communication management), who read every open type anyway, so the trigger gives no
+reader more than its configuring role already reads. Decided by the CPO for AB#11219 and tracked on S6; revisit when
+pipelines can be configured by less privileged principals.
+
+The services that open caller sessions (asset repository GraphQL, MCP read and aggregation tools, bot exports) pass the
+caller's own roles unchanged and never a system session; their tests cover a role-less caller, an unrelated role and a
+reader role for each path.
+
+### Mode and configuration
+
+Section `DataPermissions:DefaultReaders` of every host that embeds the engine. The read filter factory reads it once at
+start; `IDataPermissionResolver.DefaultReadPolicy` overrides it when set (tests), and a wrapping resolver that does not pass
+it through keeps the configured rule.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `Mode` | `AuditOnly` | `Off`: not evaluated. `AuditOnly`: every row is returned and the would-deny read is published. `Enforce`: 0 rows. An undefined value is taken as `Enforce` (fail closed, one warning at start) |
+| `Roles` | the five roles above | roles every type admits; a set list replaces the default |
+| `RolesByModel:<model>` | the three model entries above | roles the types of a CK model admit in addition; a set map replaces the default |
+| `ReplacementRolesByModel:<model>` | `System.Identity`: `UserManagement`, `TenantManagement` | replacement reader set of a model's types and their derived types; merged onto the default (an entry for a default model replaces it, other entries are added, a default entry is never dropped by omission); an entry with an empty list admits no non-system reader |
+| `RolesByType:<Model/Type>` | `System.Ai/KnowledgePage`, `System.Ai/KnowledgePageVersion`: `KnowledgeLinter` | roles exactly one type admits in addition (not its derived types, never past a replacement set); key grammar of the writer rule's `RolesByType` (without versions; `Model_Type` in an environment variable); merged onto the default (an entry for a default type in any spelling replaces it, other entries are added); an entry with an empty list admits no further role; a key that is not `Model/Type` is not checked at start: the host starts, and the rule fails closed when it is first built - every read of the engine host then throws, which readiness probes do not show |
+
+Environment variable form: `DataPermissions__DefaultReaders__Mode=Enforce`. Without configuration the rule runs in
+AuditOnly, never Off. The octo-helm-core chart sets it per cluster with `dataPermissions.defaultReadMode` on the engine
+hosts (AuditOnly by default, validated, with a per-service override; AB#11227).
+
+**AuditOnly** returns every row and publishes the audit event `DataPermissions.DefaultReadViolation` when the queried type
+or one of its derived types would be denied, and also for every type the query reaches beyond its root that would be
+denied (direct association targets, the navigation targets of graph-by-type queries and counts and of graph-by-id
+queries, every node of a deep graph, also when an enforced data policy prunes it; one event per type, `CkTypeId` names
+that type; the exact list and the known gaps of the survey are in the engine-mongodb CHANGELOG), through the aggregating audit sink: the first occurrence per tenant,
+subject, type and path at once, then one summary per window (`AuditEventAggregation:Window`, 15 minutes by default);
+every occurrence is counted in `octo.datapermissions.audit.violations`. Metadata: `SubjectId`, `ClientId`,
+`PrincipalKind`, `Roles`, `CkTypeId` (the queried type), `Action` and `Path` (`read` for a query, `update`, `replace`,
+`delete` for the read filter of a write); never a token. Its log form (`AuditEvent.LogMessage`, what the
+`LoggingAuditEventSink` writes) names the client id instead of the subject (AB#10636). This is the survey of role-less
+readers before a cluster switches to Enforce.
+
+### Tests
+
+Engine `DefaultReadRuleByTypeTests` (AB#11295: the linter reads exactly the two knowledge types in Enforce and is no
+would-deny reader of them in AuditOnly, reads no other System.Ai or domain type and no type derived from a listed one,
+the same scope in another tenant, a principal without the role reads neither type, the readers before keep reading them,
+an entry never widens a replacement set, defaults, merge, key grammar and host configuration). Engine `DefaultReadRuleTests` (role-less client, unrelated roles, every broad role, `UserManagement` only, model roles
+and a derived type in another model, an AuditOnly grant including one on `System.Identity`, an enforced policy deciding
+alone, system session, AuditOnly and Off without a filter, the cache segment, the scope cache keeping role sets and callers with and without a subject apart, host configuration,
+defaults, undefined mode). engine-mongodb `DefaultReaderRuleTests` against MongoDB (typed, generic, by id, count, association targets and
+deep graph: role-less client 0 rows, unrelated role 0 rows, reader and model role all rows, AuditOnly grant per type,
+enforced policy alone, replacement set with an AuditOnly grant, AuditOnly returns all rows and publishes one aggregated
+event per type without the subject in the log form, AuditOnly reports the reached types of association targets,
+graph-by-type and graph-by-id navigation and deep graph (also pruned by an enforced policy), a count criterion counts
+only readable targets, graph-by-type and graph-by-id navigation return no denied target, Off); the interface query (`GetRtEntitiesByInterfaceAsyncTests`) and the number-range gap
+report (`NumberRangeGapReportTests`) under the default deny. engine-mongodb `DefaultReaderRuleSubscriptionTests`
+(entity and association subscriptions and autocomplete: role-less client and unrelated role refused or no value, reader
+role and system session subscribe and get every value, AuditOnly subscribes and reports). engine-mongodb
+`DataPermissionByIdReadTests` (both point-read overloads: role-less client and unrelated role `null` in Enforce, also for a
+missing id, reader role and system session read, AuditOnly reads and reports, an enforced policy decides with the default
+rule Off and Enforce, the write guard still judges the stored entity). Engine `DataPermissionWriteGuardVisibilityTests`
+(the guard reads the stored entity raw, never through the caller's filtered point read).

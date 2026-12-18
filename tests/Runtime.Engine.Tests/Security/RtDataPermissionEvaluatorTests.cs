@@ -77,6 +77,15 @@ public class RtDataPermissionEvaluatorTests
                     var id = call.GetArgument<RtEntityId>(1);
                     return Task.FromResult(Stored.TryGetValue(id.RtId, out var e) ? e : null);
                 });
+            // AB#11227: the write guard reads the stored entities raw.
+            A.CallTo(() => Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                    A<IReadOnlyCollection<OctoObjectId>>._))
+                .ReturnsLazily(call =>
+                {
+                    var ids = call.GetArgument<IReadOnlyCollection<OctoObjectId>>(2)!;
+                    IReadOnlyList<RtEntity> found = ids.Where(Stored.ContainsKey).Select(id => Stored[id]).ToList();
+                    return Task.FromResult(found);
+                });
 
             var derived = BuildGraph(DerivedDocType, DocType);
             var derivedOut = (CkTypeGraph?)derived;
@@ -126,7 +135,8 @@ public class RtDataPermissionEvaluatorTests
         }
 
         public int EntityReads => Fake.GetCalls(Repository)
-            .Count(c => c.Method.Name == nameof(IRuntimeRepository.GetRtEntityByRtIdAsync));
+            .Count(c => c.Method.Name is nameof(IRuntimeRepository.GetRtEntityByRtIdAsync)
+                or nameof(IRuntimeRepository.GetRawRtEntitiesByRtIdAsync));
     }
 
     private static CkTypeGraph BuildGraph(string rtId, string? baseRtId)

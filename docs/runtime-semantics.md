@@ -18,7 +18,8 @@ table: see "`RtPathEvaluator.SetValue`: values, explicit null and missing" below
 
 The default delete archives an entity (`rtState = Archived`, the document stays). List queries filter archived entities,
 but `IRuntimeRepository.GetRtEntityByRtIdAsync` returns the document whatever its state, and some callers rely on that
-(restore, history, import) - its semantics stay unchanged. A caller that loads an entity by rtId in order to **use** it
+(restore, history, import) - its state semantics stay unchanged (it applies the caller's data-permission read filter
+since AB#11227, see `data-permissions.md`). A caller that loads an entity by rtId in order to **use** it
 (execute a persisted query, run a configuration) calls `RuntimeRepositoryExtensions.GetActiveRtEntityByRtIdAsync`
 (`Runtime.Contracts/Repositories`, generic by `OctoObjectId` and by `RtEntityId`) instead: `null` for a missing or an archived
 entity; an entity without `rtState` (written before it existed) counts as active. It is an extension method, not an interface

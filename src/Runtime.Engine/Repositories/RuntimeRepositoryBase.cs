@@ -743,7 +743,10 @@ public abstract class RuntimeRepositoryBase : IRuntimeRepository
                 continue;
             }
 
-            var stored = await GetRtEntityByRtIdAsync(session, new RtEntityId(update.CkTypeId, rtId)).ConfigureAwait(false);
+            // AB#11227: the raw read, not GetRtEntityByRtIdAsync - that one applies the caller's read filter, and a
+            // write the caller may make must still be checked against the stored definition.
+            var rawReads = await GetRawRtEntitiesByRtIdAsync(session, update.CkTypeId, [rtId]).ConfigureAwait(false);
+            var stored = rawReads.Count > 0 ? rawReads[0] : null;
             if (stored != null)
             {
                 ArchiveDefinitionGuard.EnsureUnchanged(cacheService, TenantId, ckType!, stored, update);

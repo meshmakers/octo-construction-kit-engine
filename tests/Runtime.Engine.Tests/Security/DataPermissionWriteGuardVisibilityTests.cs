@@ -74,11 +74,17 @@ public class DataPermissionWriteGuardVisibilityTests
         public Harness()
         {
             A.CallTo(() => Repository.TenantId).Returns(Tenant);
+            // AB#11227: the by-id read applies the caller's read filter, so it hides what the guard must judge. The
+            // fake hides everything there: the guard has to read the stored entities raw.
             A.CallTo(() => Repository.GetRtEntityByRtIdAsync(A<IOctoSession>._, A<RtEntityId>._))
+                .Returns(Task.FromResult<RtEntity?>(null));
+            A.CallTo(() => Repository.GetRawRtEntitiesByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                    A<IReadOnlyCollection<OctoObjectId>>._))
                 .ReturnsLazily(call =>
                 {
-                    var id = call.GetArgument<RtEntityId>(1);
-                    return Task.FromResult(Stored.TryGetValue(id.RtId, out var e) ? e : null);
+                    var ids = call.GetArgument<IReadOnlyCollection<OctoObjectId>>(2)!;
+                    IReadOnlyList<RtEntity> found = ids.Where(Stored.ContainsKey).Select(id => Stored[id]).ToList();
+                    return Task.FromResult(found);
                 });
             var baseGraph = BuildGraph(DocType);
             var baseOut = (CkTypeGraph?)baseGraph;
@@ -104,6 +110,9 @@ public class DataPermissionWriteGuardVisibilityTests
         }
 
         public int EntityReads => Fake.GetCalls(Repository)
+            .Count(c => c.Method.Name == nameof(IRuntimeRepository.GetRawRtEntitiesByRtIdAsync));
+
+        public int FilteredReads => Fake.GetCalls(Repository)
             .Count(c => c.Method.Name == nameof(IRuntimeRepository.GetRtEntityByRtIdAsync));
 
         public int AuditEvents => Fake.GetCalls(AuditSink)
@@ -177,6 +186,22 @@ public class DataPermissionWriteGuardVisibilityTests
         var result = await h.RunAsync(WriterOwnedRead, Table(), [Change(action, own)]);
 
         Assert.Empty(result.Messages);
+    }
+
+    [Theory]
+    [MemberData(nameof(Actions))]
+    public async Task OwnRecord_IsReadRaw_NeverThroughTheCallersFilteredByIdRead(string action)
+    {
+        // AB#11227: GetRtEntityByRtIdAsync applies the caller's read filter; the guard must see the stored entity
+        // whatever that filter hides, so it reads raw and exactly once.
+        var h = new Harness();
+        var own = h.Add(DocType, "user-w");
+
+        var result = await h.RunAsync(WriterOwnedRead, Table(), [Change(action, own)]);
+
+        Assert.Empty(result.Messages);
+        Assert.Equal(1, h.EntityReads);
+        Assert.Equal(0, h.FilteredReads);
     }
 
     [Theory]

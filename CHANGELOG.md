@@ -21,6 +21,16 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
+  (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further
+  roles for exactly one type - not its derived types, never past a replacement set such as `System.Identity`. Keys use
+  the writer rule's grammar (`Model/Type`, `Model_Type` in an environment variable, versions dropped); the map is merged
+  onto the default. A key that is not `Model/Type` is not checked at start: the rule fails closed when it is first built
+  (every read throws). Default: `System.Ai/KnowledgePage` and
+  `System.Ai/KnowledgePageVersion` admit `KnowledgeLinter`, the role System.Ai.Knowledge gives its lint service account
+  `knowledge-linter`, so the lint and the nightly platform-update adoption keep reading the knowledge pages in Enforce and
+  read nothing else. No other reader changes.
+
 - **AB#8902** - opt-in attribute selection for runtime queries: `RtEntityQueryOptions.SelectedAttributes` (an ordered
   `IList<string>`, `null` = every attribute, as before) and the builder `SelectAttributes(params IEnumerable<string>)`.
   With a selection the MongoDB runtime repository returns the entities with only the selected attributes plus those the
@@ -72,6 +82,50 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11250** - the minimum, maximum and average of a result aggregation over an empty set are `null`
+  (`StatisticsResult.Value`, already nullable) instead of an `InvalidOperationException` ("Sequence contains no
+  elements"); count and sum stay 0. One origin without targets no longer fails the nested aggregation of every other
+  origin of the read. Sets with entities and groups are unchanged: a null or missing value still enters as 0.
+
+- **AB#11227: write checks read the stored entity raw.** `IRuntimeRepository.GetRtEntityByRtIdAsync` applies the caller's
+  read filter in the MongoDB repository (engine-mongodb), so the write guard's stored-entity cache
+  (`DataPermissionWriteGuard`) and the archive definition guard of the generic entity API now read with
+  `GetRawRtEntitiesByRtIdAsync`; a write the caller may make is still judged against the stored entity. The contract of
+  `GetRtEntityByRtIdAsync` documents the filter. No change for system sessions.
+- **Breaking (in Enforce): reading a type without an enforced data policy needs a reader role (AB#10501, AB#11221).**
+  Such types were readable by every authenticated principal, a client without any tenant role included. The new
+  default reader rule (`RtDefaultReadPolicy`, same shape as the default writer rule of AB#10093) admits a non-system
+  caller only with a role of the type's reader set: `TenantManagement`, `Development`, `DataModelManagement`,
+  `CommunicationManagement`, `TenantReader` for every type, plus `DashboardManagement`, `DashboardViewer`
+  (`System.UI`), `BotManagement` (`System.Bot`) and `ReportingManagement`, `ReportingViewer` (`System.Reporting`),
+  inherited along the base types; a role an AuditOnly data policy grants Read on the type admits too. The types of
+  `System.Identity` (and types derived from them) have the replacement set `UserManagement`, `TenantManagement`: no
+  other role and no AuditOnly grant reads them. Types with an enforced data policy (decided by the policy alone) and
+  system sessions are unchanged. The rule is part of the read filter (`IDataSecurityFilterFactory`), so it covers every
+  read path the filter serves (typed and generic queries, by id, counts, association targets, deep graph, interface
+  queries, number-range reports, the read filter of updates and deletes); each row is judged by its stored type id, a
+  row of a type unknown to the CK cache is denied to a caller outside the broad set. Mode per host in
+  `DataPermissions:DefaultReaders:Mode`: `Off`, `AuditOnly` (default of this release: every row is returned, audit
+  event `DataPermissions.DefaultReadViolation` with subject, principal kind, roles, type and path, aggregated per
+  tenant, subject, type and path per window, 15 minutes by default; its log form names the client id, never the
+  subject or a token) or `Enforce` (0 rows, no error). New public API: `RtDefaultReadPolicy`, `RtDefaultReadMode`,
+  `RtDefaultReadOptions`, `RtDefaultReadScope`; `RtDataSecurityQueryFilter` gains `DefaultDeny`, `DefaultReadAudit`,
+  `IsProtected`, `IsFullyReadable` and `IsAlwaysDenied` (the cache segment carries the default deny);
+  `IDataPermissionResolver` gains `DefaultReadPolicy` (default `null` = the host's configured rule);
+  `DataPermissionAudit.PublishDefaultReadViolationAsync`. **Ships with octo-construction-kit-engine-mongodb** (the
+  renderer and the read paths use the new filter members); release both together. Details: `docs/data-permissions.md`,
+  "Default reader rule". The read scope is cached per tenant, role set and whether a subject is set (an owned-only
+  grant admits only a caller with a subject). **Not covered yet:** watch subscriptions (entity and association change
+  streams) apply no read filter; closing them is part of the service wiring (AB#11219 S2) and a precondition for
+  `Enforce` on any cluster.
+- **AB#11123** - `ApplyBlueprintAsync` merges the `ckModelDependencies` of the root and its blueprint dependencies
+  into the intersection of their ranges per CK model (highest floor, lowest ceiling), independent of the install order.
+  Before, the first declaration in the install order won (`GroupBy(Name).First()`), so a dependency's lower floor hid
+  the root's higher one: installing EnergyCommunity.EdaIntegration 3.4.x (`Basic.Energy-[2.2,3.0)`) after
+  EnergyCommunity.Base 3.9.0 (`Basic.Energy-[2.0,3.0)`) left Basic.Energy at 2.0.0 and failed in the seed import with
+  `No models satisfying 'Basic.Energy-[2.2,3.0)'`. The model is now lifted to the highest floor. Ranges of one model
+  that do not overlap fail the apply before anything is installed (error 76, naming the model and each range with its
+  blueprint). Docs: `docs/blueprints.md` ("Several blueprints declaring the same model").
 - **AB#10866** - an archive delete (`DeleteStrategies.Archive`, the default) archives the entity and removes its
   associations; `Erase` removes both. This has been the behaviour for the associations the graph rule engine reads
   before the write since 2023 and is now the documented contract (`docs/runtime-semantics.md`, section "Delete is

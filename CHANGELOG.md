@@ -80,6 +80,11 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11250** - the minimum, maximum and average of a result aggregation over an empty set are `null`
+  (`StatisticsResult.Value`, already nullable) instead of an `InvalidOperationException` ("Sequence contains no
+  elements"); count and sum stay 0. One origin without targets no longer fails the nested aggregation of every other
+  origin of the read. Sets with entities and groups are unchanged: a null or missing value still enters as 0.
+
 - **AB#11227: write checks read the stored entity raw.** `IRuntimeRepository.GetRtEntityByRtIdAsync` applies the caller's
   read filter in the MongoDB repository (engine-mongodb), so the write guard's stored-entity cache
   (`DataPermissionWriteGuard`) and the archive definition guard of the generic entity API now read with

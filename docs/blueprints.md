@@ -1221,6 +1221,9 @@ tenant. There is no rollback command yet (AB#11303); the only way back today is 
 attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
 deleted entity is saved with all its attributes and associations, but not with its files: they are erased with it, and
 `NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
+Each entity is saved with the CK type it is stored with. When the new seed gives an entity another type, the import replaces
+it under the same `rtId`: the backup lists the old entity as deleted and the new one as added, so going back removes the added
+one first.
 
 **When no backup can be saved**, `BlueprintUpdateOptions.Snapshot` decides:
 
@@ -1264,7 +1267,10 @@ tenant still holds what the failed one wrote, and names the migrations the faile
 Uninstalling the blueprint deletes its backups.
 
 **Protection.** A backup can hold personal data and secrets. `SnapshotJson` is on the list `WithheldAttributeValues`: GraphQL,
-queries, filters and exports do not return it, and its content is never logged. An encrypted Secret is kept in its encrypted
+queries, filters and exports do not return it, and its content is never logged, also not in the MongoDB command log of level
+Debug. **The withholding is part of the engine of the reading service:** a service with an older engine (bot or MCP service)
+returns the content to a tenant administrator, so every service of an installation needs this engine before the first backup is
+written. An encrypted Secret is kept in its encrypted
 form; after its key was removed from the key ring it cannot be read any more. A Secret still stored as plain text is not
 saved and is listed in `NotRestorable`. If the update itself turns an attribute into a Secret, the completed backup drops its
 old plain text. A backup of an earlier update, or of one that stopped in between, still holds it until it is deleted. A **tenant dump contains the backups** like the entities themselves.

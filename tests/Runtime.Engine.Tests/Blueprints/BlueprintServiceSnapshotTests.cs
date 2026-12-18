@@ -35,6 +35,8 @@ public class BlueprintServiceSnapshotTests
     private static readonly BlueprintId V2 = new("Shop-2.0.0");
     private static readonly RtCkId<CkTypeId> RuleType = new("Test-1.0.0/Rule");
     private static readonly RtCkId<CkTypeId> OtherType = new("Test-1.0.0/Other");
+    /// <summary>Derived from Rule and stored in its collection.</summary>
+    private static readonly RtCkId<CkTypeId> DerivedType = new("Test-1.0.0/DerivedRule");
     private static readonly RtCkId<CkTypeId> BackupType = new("System", "BlueprintBackup");
     private static readonly CkId<CkAttributeId> Threshold = new("Test-1.0.0/Threshold");
     private static readonly CkId<CkAttributeId> Note = new("Test-1.0.0/Note");
@@ -106,13 +108,13 @@ public class BlueprintServiceSnapshotTests
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, RtEntityQueryOptions options, int? _, int? _) =>
                 Task.FromResult(Set(type.Equals(BackupType)
                     ? _backups.Where(b => HasName(b, options))
-                    : _tenant.Where(t => t.CkTypeId!.Equals(type)))));
+                    : _tenant.Where(t => IsOfType(t, type)))));
         A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
                 A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, IReadOnlyList<OctoObjectId> ids, RtEntityQueryOptions _,
                 int? _, int? _) => Task.FromResult(Set((type.Equals(BackupType)
                     ? _backups
-                    : _tenant.Where(t => t.CkTypeId!.Equals(type))).Where(t => ids.Contains(t.RtId)))));
+                    : _tenant.Where(t => IsOfType(t, type))).Where(t => ids.Contains(t.RtId)))));
         A.CallTo(() => _repository.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
                 A<RtAssociationExtendedQueryOptions>._))
             .ReturnsLazily((IOctoSession _, IEnumerable<RtEntityId> origins, RtAssociationExtendedQueryOptions options) =>
@@ -192,6 +194,13 @@ public class BlueprintServiceSnapshotTests
         A.Fake<IBlueprintNotifications>(), _resolver, _installations, VariableProvider(), _serviceLog,
         snapshotStore: Store, snapshotOptions: Options.Create(_options), ckCatalogService: _ckCatalog,
         migrationContentProvider: _scripts);
+
+    /// <summary>A query for a type also returns the entities of its derived types.</summary>
+    private static bool IsOfType(RtEntity entity, RtCkId<CkTypeId> type) =>
+        entity.CkTypeId!.Equals(type) || (type.Equals(RuleType) && entity.CkTypeId.Equals(DerivedType))
+        // The collection root of the CK graph is named without the model version.
+        || (type.Equals(new CkId<CkTypeId>("Test-1.0.0/Rule").ToRtCkId())
+            && (entity.CkTypeId.Equals(RuleType) || entity.CkTypeId.Equals(DerivedType)));
 
     private static string NameOf(RtEntity backup) => backup.GetAttributeStringValueOrDefault("BlueprintName")!;
 
@@ -373,6 +382,13 @@ public class BlueprintServiceSnapshotTests
             .AssignsOutAndRefParameters(graph);
         A.CallTo(() => _cache.TryGetRtCkType(A<string>._, RuleType, out ignored)).Returns(true)
             .AssignsOutAndRefParameters(graph);
+        A.CallTo(() => _cache.TryGetRtCkType(A<string>._, DerivedType, out ignored)).Returns(true)
+            .AssignsOutAndRefParameters(new CkTypeGraph(new CkId<CkTypeId>("Test-1.0.0/DerivedRule"), isAbstract: false,
+                isFinal: false, isCollectionRoot: false, baseTypes: [new CkGraphTypeInheritance(
+                    new CkId<CkTypeId>("Test-1.0.0/DerivedRule"), rule, 0)], derivedFromCkTypeId: rule,
+                definingCollectionRootCkTypeId: rule, derivedTypes: [], definedAttributes: [], allAttributes: attributes,
+                indexes: [], associations: new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(), outbound),
+                description: "test", enableChangeStreamPreAndPostImages: false));
     }
 
     private static CkTypeAttributeGraph Attribute(CkId<CkAttributeId> id, AttributeValueTypesDto type) =>
@@ -1318,6 +1334,56 @@ public class BlueprintServiceSnapshotTests
     }
 
     // ---- findings of the review ----------------------------------------------------------------------------------------
+
+    /// <summary>AB#11340: saved is the type the entity is stored with, not the one the query named.</summary>
+    [Fact]
+    public async Task FullUpdate_SavesADeletedDerivedEntityOnceWithItsStoredTypeAndItsAssociations()
+    {
+        _seeds[V2.FullName] = [("base", 1), ("derived", 2)];
+        _editSeed = root => root.Entities.Single(e => e.RtWellKnownName == "derived").CkTypeId = DerivedType;
+        GivenTenantEntity("base", 1);
+        GivenTenantEntity("derived", 1).CkTypeId = DerivedType;
+        GivenTenantEntity("dropped", 3, Personal).CkTypeId = DerivedType;
+        var edge = Edge(ParentRole, "dropped", "base");
+        edge.OriginCkTypeId = DerivedType;
+        _edges.Add(edge);
+
+        var result = await Update(BlueprintUpdateMode.Full);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Reversibility!.IsReversible);
+        Assert.Equal([IdOf("base"), IdOf("derived")], _tenant.Select(e => e.RtId).OrderBy(id => id.Equals(IdOf("derived"))));
+        var entities = (await SingleSnapshot()).Entities;
+        var changed = Assert.Single(entities, e => e.WellKnownName == "derived");
+        Assert.Equal((DerivedType.ToString(), BlueprintSnapshotAction.Changed), (changed.CkTypeId, changed.Action));
+        var dropped = Assert.Single(entities, e => e.WellKnownName == "dropped");
+        Assert.Equal((DerivedType.ToString(), BlueprintSnapshotAction.Deleted), (dropped.CkTypeId, dropped.Action));
+        Assert.Equal(Personal, dropped.Attributes.Single(a => a.Name == "Note").Before!.Value.GetString());
+        Assert.Equal(DerivedType.ToString(), Assert.Single(dropped.Associations).OriginCkTypeId);
+    }
+
+    /// <summary>The import replaces the document, so the old entity is saved whole and the new one listed as added.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Update_ThatChangesTheTypeOfAnEntity_SavesTheOldEntityWhole(bool toDerived)
+    {
+        var (oldType, newType) = toDerived ? (RuleType, DerivedType) : (DerivedType, RuleType);
+        _seeds[V2.FullName] = [("moved", 2)];
+        _editSeed = root => root.Entities.Single().CkTypeId = newType;
+        GivenTenantEntity("moved", 1, Personal).CkTypeId = oldType;
+
+        var result = await Update(BlueprintUpdateMode.Full);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var entities = (await SingleSnapshot()).Entities;
+        Assert.Equal(2, entities.Count);
+        var old = entities.Single(e => e.Action == BlueprintSnapshotAction.Deleted);
+        Assert.Equal((oldType.ToString(), IdOf("moved").ToString()), (old.CkTypeId, old.RtId));
+        Assert.Equal(Personal, old.Attributes.Single(a => a.Name == "Note").Before!.Value.GetString());
+        var added = entities.Single(e => e.Action == BlueprintSnapshotAction.Added);
+        Assert.Equal((newType.ToString(), IdOf("moved").ToString()), (added.CkTypeId, added.RtId));
+    }
 
     [Fact]
     public async Task OneRtIdUnderTwoTypes_BothEntitiesAreSaved()

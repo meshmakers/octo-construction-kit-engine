@@ -67,7 +67,16 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
         foreach (var seed in input.Imports)
         {
-            stored.TryGetValue(KeyOf(seed.CkTypeId, seed.RtId), out var existing);
+            var existing = stored.Find(seed.CkTypeId, seed.RtId);
+            if (existing?.CkTypeId is { } storedType && !storedType.Equals(seed.CkTypeId))
+            {
+                // AB#11340: the import replaces the entity by one of another type under the same rtId. Going back needs the old
+                // one whole: it is saved as deleted, the new one as added.
+                entities[KeyOf(storedType, seed.RtId)] =
+                    await CaptureDeletedAsync(repository, session, seed.CkTypeId, existing, edgesStay: true).ConfigureAwait(false);
+                existing = null;
+            }
+
             ckCacheService.TryGetRtCkType(tenantId, seed.CkTypeId, out var ckType);
             var entity = new BlueprintSnapshotEntity
             {
@@ -97,16 +106,16 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             entities[KeyOf(entity)] = entity;
         }
 
-        await AddSeedAssociationsAsync(repository, session, input.Imports, stored, entities, cancellationToken)
+        await AddSeedAssociationsAsync(repository, session, input.Imports, stored.ByStoredType, entities, cancellationToken)
             .ConfigureAwait(false);
 
         foreach (var (ckTypeId, rtId) in input.Stamps)
         {
-            if (stored.TryGetValue(KeyOf(ckTypeId, rtId), out var existing))
+            if (stored.Find(ckTypeId, rtId) is { } existing)
             {
                 var entity = new BlueprintSnapshotEntity
                 {
-                    CkTypeId = ckTypeId.ToString(),
+                    CkTypeId = (existing.CkTypeId ?? ckTypeId).ToString(),
                     RtId = KeyOf(rtId),
                     WellKnownName = existing.RtWellKnownName,
                     Action = BlueprintSnapshotAction.Changed
@@ -119,16 +128,17 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         foreach (var (ckTypeId, rtId) in input.Deletions)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (stored.TryGetValue(KeyOf(ckTypeId, rtId), out var existing))
+            if (stored.Find(ckTypeId, rtId) is { } existing)
             {
-                entities[KeyOf(ckTypeId, rtId)] = await CaptureDeletedAsync(repository, session, ckTypeId, existing)
+                var entity = await CaptureDeletedAsync(repository, session, ckTypeId, existing, edgesStay: false)
                     .ConfigureAwait(false);
+                entities[KeyOf(entity)] = entity;
             }
         }
 
         if (pending != null)
         {
-            TakeOverPending(tenantId, pending, entities, stored);
+            TakeOverPending(tenantId, pending, entities, stored.ByStoredType);
             DropUnprotectedSecrets(tenantId, entities.Values);
         }
 
@@ -259,7 +269,34 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 ?.ValueType == AttributeValueTypesDto.Secret));
     }
 
-    private async Task<Dictionary<string, RtEntity>> ReadStoredAsync(IRuntimeRepository repository,
+    /// <summary>
+    /// The entities the tenant holds, by the type they are stored with. An rtId is unique within a collection, which a base
+    /// type shares with its derived types, so the entity a seed or a deletion means is also found under another of them.
+    /// </summary>
+    private sealed class StoredEntities(Func<RtCkId<CkTypeId>, RtCkId<CkTypeId>> collectionOf)
+    {
+        private readonly Dictionary<string, RtEntity> _byCollection = new(StringComparer.Ordinal);
+
+        public Dictionary<string, RtEntity> ByStoredType { get; } = new(StringComparer.Ordinal);
+
+        public void Add(RtCkId<CkTypeId> collection, RtEntity entity)
+        {
+            ByStoredType[KeyOf(entity.CkTypeId ?? collection, entity.RtId)] = entity;
+            _byCollection[KeyOf(collection, entity.RtId)] = entity;
+        }
+
+        public RtEntity? Find(RtCkId<CkTypeId> ckTypeId, OctoObjectId rtId) =>
+            ByStoredType.GetValueOrDefault(KeyOf(ckTypeId, rtId))
+            ?? _byCollection.GetValueOrDefault(KeyOf(collectionOf(ckTypeId), rtId));
+    }
+
+    /// <summary>The type at the root of the collection, or the type itself when the CK cache cannot tell.</summary>
+    private RtCkId<CkTypeId> CollectionOf(string tenantId, RtCkId<CkTypeId> ckTypeId) =>
+        ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var graph) && graph is { IsCollectionRoot: false }
+            ? graph.DefiningCollectionRootCkTypeId?.ToRtCkId() ?? ckTypeId
+            : ckTypeId;
+
+    private async Task<StoredEntities> ReadStoredAsync(IRuntimeRepository repository,
         IOctoSession session, BlueprintSnapshotInput input, BlueprintSnapshot? pending, CancellationToken cancellationToken)
     {
         var ids = input.Imports.Select(e => (e.CkTypeId, e.RtId))
@@ -269,21 +306,33 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             .Where(e => !e.Item2.Equals(OctoObjectId.Empty))
             .Distinct()
             .GroupBy(e => e.Item1, e => e.Item2);
-        var stored = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
+        var byCollection = new Dictionary<RtCkId<CkTypeId>, HashSet<OctoObjectId>>();
         foreach (var group in ids)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (!await IsTypeKnownAsync(repository, group.Key).ConfigureAwait(false))
             {
                 // A type only the new CK model brings: the tenant cannot hold entities of it.
                 continue;
             }
 
-            var resultSet = await repository.GetRtEntitiesByIdAsync(session, group.Key, group.ToList(),
+            var collection = CollectionOf(repository.TenantId, group.Key);
+            if (!byCollection.TryGetValue(collection, out var rtIds))
+            {
+                byCollection[collection] = rtIds = [];
+            }
+
+            rtIds.UnionWith(group);
+        }
+
+        var stored = new StoredEntities(type => CollectionOf(repository.TenantId, type));
+        foreach (var (collection, rtIds) in byCollection)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var resultSet = await repository.GetRtEntitiesByIdAsync(session, collection, rtIds.ToList(),
                 RtEntityQueryOptions.Create()).ConfigureAwait(false);
             foreach (var entity in resultSet.Items)
             {
-                stored[KeyOf(group.Key, entity.RtId)] = entity;
+                stored.Add(collection, entity);
             }
         }
 
@@ -514,9 +563,11 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         ExistsAfter = existsAfter
     };
 
+    /// <summary>The whole entity with the type it is stored with; <paramref name="addressedType" /> only when it has none.</summary>
     private async Task<BlueprintSnapshotEntity> CaptureDeletedAsync(IRuntimeRepository repository, IOctoSession session,
-        RtCkId<CkTypeId> ckTypeId, RtEntity existing)
+        RtCkId<CkTypeId> addressedType, RtEntity existing, bool edgesStay)
     {
+        var ckTypeId = existing.CkTypeId ?? addressedType;
         var tenantId = repository.TenantId;
         ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var ckType);
         var entity = new BlueprintSnapshotEntity
@@ -538,7 +589,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
         var associations = await repository.GetRtAssociationsAsync(session, new RtEntityId(ckTypeId, existing.RtId),
             RtAssociationExtendedQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
-        entity.Associations.AddRange(associations.Items.Select(a => ToSnapshot(a, existsAfter: false)));
+        entity.Associations.AddRange(associations.Items.Select(a => ToSnapshot(a, existsAfter: edgesStay)));
         return entity;
     }
 

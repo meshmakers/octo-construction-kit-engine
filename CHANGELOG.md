@@ -81,9 +81,13 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 ### Fixed
 
 - **AB#11340** - a blueprint update in mode `Full` no longer deletes entities of a derived type that the new seed still contains,
-  nor entities the new seed renames or gives another type (data loss since r3.4.29). Dropped entities are deleted once and under
-  their stored type, so their associations go with them. Update, install over existing data and uninstall no longer match an
-  entity of a derived type by a well-known name it only shares with a seed entity of the base type.
+  nor entities the new seed renames or gives another type (data loss since r3.3.97). Dropped entities are deleted once and under
+  their stored type, so their associations go with them. Seed and tenant are compared by one rule: the `rtId` within the
+  collection, then the well-known name within exactly the stored type. **Behaviour change:** an unlocked entity the seed renames
+  or gives another type raises `UserModified` in every mode instead of being overwritten, `Safe` no longer overwrites a locked
+  one, and a tenant-owned entity the tenant deleted stays deleted when the seed renames it. Associations follow an entity to its
+  new type. Migration steps that name a target prefer the named type over derived types. The rule is the table "What an update
+  does with each entity" in `docs/blueprints.md`.
 - **AB#11250** - the minimum, maximum and average of a result aggregation over an empty set are `null`
   (`StatisticsResult.Value`, already nullable) instead of an `InvalidOperationException` ("Sequence contains no
   elements"); count and sum stay 0. One origin without targets no longer fails the nested aggregation of every other

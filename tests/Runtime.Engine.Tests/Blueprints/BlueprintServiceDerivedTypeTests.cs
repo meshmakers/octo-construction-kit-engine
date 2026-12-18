@@ -24,7 +24,7 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Blueprints;
 /// AB#11340 - a query for a CK type also returns the entities of its derived types. A full update must not take those for
 /// orphans of the base type, and no path may match them by a well-known name they only share with a base type entity.
 /// </summary>
-public class BlueprintServiceDerivedTypeTests
+public partial class BlueprintServiceDerivedTypeTests
 {
     private const string TenantId = "tenant-a";
     private static readonly BlueprintId V1 = new("Shop-1.0.0");
@@ -35,7 +35,7 @@ public class BlueprintServiceDerivedTypeTests
     /// <summary>A type of a collection of its own.</summary>
     private static readonly RtCkId<CkTypeId> Invoice = new("Test/Invoice");
 
-    private sealed record Seed(RtCkId<CkTypeId> Type, int Id, string? Name, bool TenantOwned = false);
+    private sealed record Seed(RtCkId<CkTypeId> Type, int Id, string? Name, bool TenantOwned = false, int Value = 1);
 
     private readonly IBlueprintCatalogManager _catalog = A.Fake<IBlueprintCatalogManager>();
     private readonly ITenantBlueprintHistory _history = A.Fake<ITenantBlueprintHistory>();
@@ -49,6 +49,7 @@ public class BlueprintServiceDerivedTypeTests
     private readonly List<RtEntity> _tenant = [];
     private readonly List<(RtCkId<CkTypeId> Type, OctoObjectId Id)> _erased = [];
     private readonly List<OctoObjectId> _imported = [];
+    private readonly IBlueprintDependencyResolver _resolver = A.Fake<IBlueprintDependencyResolver>();
 
     public BlueprintServiceDerivedTypeTests()
     {
@@ -69,8 +70,16 @@ public class BlueprintServiceDerivedTypeTests
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, RtEntityQueryOptions _, int? _, int? _) =>
             {
                 var set = A.Fake<IResultSet<RtEntity>>();
-                A.CallTo(() => set.Items).Returns(_tenant.Where(t =>
-                    t.CkTypeId!.Equals(type) || (type.Equals(Node) && !t.CkTypeId.Equals(Invoice))).ToList());
+                A.CallTo(() => set.Items).Returns(_tenant.Where(t => IsA(t, type)).ToList());
+                return Task.FromResult(set);
+            });
+        A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
+                A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+            .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, IReadOnlyList<OctoObjectId> ids, RtEntityQueryOptions _,
+                int? _, int? _) =>
+            {
+                var set = A.Fake<IResultSet<RtEntity>>();
+                A.CallTo(() => set.Items).Returns(_tenant.Where(t => IsA(t, type) && ids.Contains(t.RtId)).ToList());
                 return Task.FromResult(set);
             });
         A.CallTo(() => _repository.DeleteOneRtEntityByRtIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
@@ -108,7 +117,7 @@ public class BlueprintServiceDerivedTypeTests
             .Returns(Task.FromResult(new CkModelUpgradeResult { Success = true }));
         return new BlueprintService(_cache, _catalog, _history, A.Fake<IBlueprintMigrationExecutor>(),
             A.Fake<IBlueprintMigrationParser>(), upgrade, _repositoryProvider, () => _import, _serializer,
-            A.Fake<IBlueprintNotifications>(), A.Fake<IBlueprintDependencyResolver>(), _installations, variables,
+            A.Fake<IBlueprintNotifications>(), _resolver, _installations, variables,
             NullLogger<BlueprintService>.Instance);
     }
 
@@ -116,15 +125,21 @@ public class BlueprintServiceDerivedTypeTests
 
     private static OctoObjectId Id(int number) => new($"6a11340000000000{number:x8}");
 
+    private static bool IsA(RtEntity entity, RtCkId<CkTypeId> type) =>
+        entity.CkTypeId!.Equals(type) || (type.Equals(Node) && !entity.CkTypeId.Equals(Invoice));
+
     private void GivenType(RtCkId<CkTypeId> type, bool isRoot)
     {
+        var valueId = new CkId<CkAttributeId>("Test-1.0.0/Value");
+        var value = new CkTypeAttributeGraph(valueId, new CkTypeAttributeDto { CkAttributeId = valueId, AttributeName = "Value" },
+            new CkAttributeGraph(valueId, new CkAttributeDto { AttributeId = "Value", ValueType = AttributeValueTypesDto.Integer }));
         var id = new CkId<CkTypeId>($"Test-1.0.0/{type.ElementId.Name}");
         var node = new CkId<CkTypeId>("Test-1.0.0/Node");
         CkTypeGraph? ignored;
         A.CallTo(() => _cache.TryGetRtCkType(A<string>._, type, out ignored)).Returns(true).AssignsOutAndRefParameters(
             new CkTypeGraph(id, isAbstract: false, isFinal: false, isCollectionRoot: isRoot, baseTypes: [],
                 derivedFromCkTypeId: isRoot ? null : node, definingCollectionRootCkTypeId: isRoot ? null : node,
-                derivedTypes: [], definedAttributes: [], allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>(),
+                derivedTypes: [], definedAttributes: [], allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph> { [valueId] = value },
                 indexes: [], associations: new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(),
                     new CkGraphAssociationInheritance()), description: "test", enableChangeStreamPreAndPostImages: false));
     }
@@ -135,6 +150,7 @@ public class BlueprintServiceDerivedTypeTests
         foreach (var seed in seeds)
         {
             var entity = new RtEntityTcDto { RtId = Id(seed.Id), CkTypeId = seed.Type, RtWellKnownName = seed.Name, Attributes = [] };
+            entity.Attributes.Add(new RtAttributeTcDto { Id = new RtCkId<CkAttributeId>("Test/Value"), Value = seed.Value });
             if (seed.TenantOwned)
             {
                 entity.Attributes.Add(new RtAttributeTcDto { Id = new RtCkId<CkAttributeId>("System/RtBlueprintLocked"), Value = false });
@@ -146,9 +162,10 @@ public class BlueprintServiceDerivedTypeTests
         return root;
     }
 
-    private void GivenTenant(RtCkId<CkTypeId> type, int id, string? name, bool locked = true, string? source = "Shop-1.0.0")
+    private void GivenTenant(RtCkId<CkTypeId> type, int id, string? name, bool locked = true, string? source = "Shop-1.0.0",
+        int value = 1)
     {
-        var attributes = new Dictionary<string, object?>();
+        var attributes = new Dictionary<string, object?> { ["Value"] = value };
         if (source != null)
         {
             attributes["RtBlueprintSource"] = source;

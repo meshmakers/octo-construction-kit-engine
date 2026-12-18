@@ -651,17 +651,66 @@ tenant create with a blueprint does this). Tests: `BlueprintIdentityEdgeGuardTes
 | `Full`      | Like Merge, plus delete entities that exist in the tenant but no longer in the seed. Unlocked → conflict.    |
 | `Migration` | Execute the migration script from the installed version to the target. Required for any non-additive change. Fails the update when the target ships no script for the installed version (see below). |
 
-**What `Full` deletes** (AB#11340): an entity with the source of this blueprint that the new seed no longer contains. The seed
-contains an entity when it names its `rtId` under a type of the same collection, or its well-known name under exactly the type
-the entity is stored with. So an entity the new seed renames or gives another type stays. Deleted entities are addressed by
-their stored type, so their associations go with them. Only types the new seed still has, with their derived types, are looked
-at: when the new seed has no entity of a type and of its base types any more, the old ones stay.
+### What an update does with each entity
 
-> **Engine versions from r3.4.29 up to the release of AB#11340 lose data.** When a seed has entities of a type and of a type derived
-> from it (for example `Basic/TreeNode` and `Basic/Country`), `Full` deletes the entities of the derived type although the new
-> seed contains them. Do not use `Full` for such a blueprint with an older engine; use `Merge`. Check beforehand: run
-> `PreviewBlueprintUpdate` with mode `Full` and compare `EntitiesToDelete` with the entities the new seed really drops. It is also
-> too high when the same `rtId` got another well-known name in the new seed, which is deleted as well.
+The seed and the tenant are compared by identity. A seed entity and a stored entity are **the same entity** when
+
+1. they have the same `rtId` in the same collection (a type and its derived types share one), whatever the name and the type;
+   the import writes exactly that document. Or
+2. no stored entity has the `rtId` of the seed entity, and the stored one has the same well-known name under exactly the same
+   type, unless another seed entity names its `rtId`.
+
+"Stored" means: in the tenant with the source of this blueprint; for tenant-owned seed entities, with any source. "Locked" is
+`rtBlueprintLocked` of the stored entity. Whether a user changed a locked entity makes no difference: the lock says that the
+blueprint owns it. `BlueprintServiceDerivedTypeTests.EveryRowOfTheTable` has test cases for every row and mode.
+
+**Product-owned seed entities**
+
+| # | Old seed | New seed | Stored entity | Type | Identity | Changed by the user | Locked | `Safe` | `Merge` | `Full` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | no | yes | none | - | - | - | - | added | added | added |
+| 2 | yes | yes | none, the user deleted it | - | - | - | - | added | added | added |
+| 3 | yes | yes | yes | same | same `rtId` and name | yes or no | yes | kept | written | written |
+| 4 | yes | yes | yes | same | same `rtId` and name | yes or no | no | conflict | conflict | conflict |
+| 5 | yes | yes | yes | same | same `rtId`, other name | yes or no | yes | kept | written | written |
+| 6 | yes | yes | yes | same | same `rtId`, other name | yes or no | no | conflict | conflict | conflict |
+| 7 | yes | yes | yes | other, same collection | same `rtId`, same or other name | yes or no | yes | kept | written | written |
+| 8 | yes | yes | yes | other, same collection | same `rtId`, same or other name | yes or no | no | conflict | conflict | conflict |
+| 9 | yes | yes | yes | same | other `rtId`, same name | yes or no | yes | kept | kept, the seed entity is added next to it | like `Merge` |
+| 10 | yes | yes | yes | same | other `rtId`, same name | yes or no | no | conflict | conflict | conflict |
+| 11 | yes | yes | yes | other | other `rtId`, same name | yes or no | any | two entities: the seed entity follows row 1, the stored one row 13 or 14 | same | same |
+| 12 | yes | yes | yes | in another collection | same `rtId` | yes or no | any | like row 11 | same | same |
+| 13 | yes | no | yes | - | - | yes or no | yes | kept | kept | deleted |
+| 14 | yes | no | yes | - | - | yes or no | no | kept | kept | conflict |
+| 15 | yes | no, and no entity of its type or a base type either | yes | - | - | yes or no | any | kept | kept | kept |
+| 16 | no | no | yes, of the tenant or another blueprint | - | - | - | any | kept | kept | kept |
+| 17 | any | yes | yes, of the tenant or another blueprint | any | same `rtId` | yes or no | any | written | written | written |
+
+**Tenant-owned seed entities** (`rtBlueprintLocked: false` in the new seed)
+
+| # | Old seed | New seed | Stored entity | Type | Identity | Changed by the user | Locked | `Safe` | `Merge` | `Full` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 18 | no | yes | none | - | - | - | - | added | added | added |
+| 19 | yes, also under another name or type | yes | none, the user deleted it | - | - | - | - | stays deleted | stays deleted | stays deleted |
+| 20 | yes | yes | yes | same | same `rtId` and name | no | any | kept | written | written |
+| 21 | yes | yes | yes | same | same `rtId` and name | yes | any | kept | kept | kept |
+| 22 | yes | yes | yes | any | other name, type or `rtId` | yes or no | any | kept | kept | kept |
+
+- **conflict**: nothing is written or deleted, see [Conflict Resolution](#conflict-resolution). Rows 4, 6, 8 and 10 raise
+  `UserModified`, row 14 `DeleteModified`.
+- **deleted**: under the type the entity is stored with, once, together with its associations.
+- **written**: the seed replaces the entity, with the exceptions of the next chapter. A new name or type is named in the `Note`
+  of the preview entry. After a change of the type (row 7) values are not carried over from the old type.
+- Row 17: the install and the update take such an entity over. A well-known name alone never does that.
+- Mode `Migration` runs the script of the blueprint instead. A step that names a target by its well-known name follows the same
+  rule: an entity stored under exactly the named type goes before entities of derived types.
+
+> **Engine versions from r3.3.97 up to the release of this rule lose data.** When a seed has entities of a type and of a type
+> derived from it (for example `Basic/TreeNode` and `Basic/Country`), `Full` deletes the entities of the derived type although
+> the new seed contains them. Do not use `Full` for such a blueprint with an older engine; use `Merge`. Check beforehand: run
+> `PreviewBlueprintUpdate` with mode `Full` and compare `EntitiesToDelete` with the entities the new seed really drops. Older
+> engines also delete an entity the new seed renames in mode `Full`, and overwrite an unlocked one without a conflict in the
+> other modes.
 
 ## Seed values never blank tenant values
 

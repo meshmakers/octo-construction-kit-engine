@@ -246,6 +246,29 @@ public class ImportRtModelCommandToOneUnlinkTests : IDisposable
     }
 
     [Theory]
+    [InlineData("Off", true)]
+    [InlineData("Off", false)]
+    [InlineData("AuditOnly", true)]
+    [InlineData("AuditOnly", false)]
+    public async Task PipelineEditor_RepointingAwayFromATypeDerivedFromAiConfiguration_IsRefused_StoredEdgeKept(
+        string clusterMode, bool asYaml)
+    {
+        var harness = new Harness(Cluster(clusterMode));
+        var originRtId = harness.Store(AiAgentConfigType);
+        var derivedConfigurationRtId = harness.Store(DerivedAiConfigurationType);
+        var ordinaryTargetRtId = harness.Store(NotificationType);
+        harness.StoreEdge(originRtId, AiAgentConfigType, UsesAiConfigurationRole, derivedConfigurationRtId,
+            DerivedAiConfigurationType);
+
+        var refusal = await Assert.ThrowsAsync<ExchangeException>(() => harness.ImportAsync(
+            RepointingOrigin(originRtId, AiAgentConfigType, UsesAiConfigurationRole, ordinaryTargetRtId), asYaml,
+            Caller("Development"), TempFile()));
+
+        Assert.Equal(179, refusal.MessageNumber);
+        harness.NoEdgeWasWrittenOrDeleted();
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task EnforceCluster_RepointingAwayFromAnOrdinaryTypeTheCallerMayNotWrite_ReplacesTheEdgeAsBefore(

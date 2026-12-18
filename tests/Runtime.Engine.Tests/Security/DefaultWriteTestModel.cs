@@ -46,6 +46,7 @@ internal static class DefaultWriteTestModel
     internal const string AgentHostChannel = "System.Ai/AgentHostTools";
     internal const string PipelineServiceAccountRole = "System.Communication/PipelineServiceAccount";
     internal const string UsesAiConfigurationRole = "System.Ai/UsesAiConfiguration";
+    internal const string DerivedAiConfigurationType = "Custom/TenantAiConfiguration";
     internal const string HrRole = "HrManagement";
     internal const string NoteRole = "NoteTaking";
 
@@ -115,7 +116,8 @@ internal static class DefaultWriteTestModel
         var aiAgent = GraphWithAssociations(AiAgentConfigType,
             new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive] }, null, [],
             ToOneOut(AiAgentConfigType, UsesAiConfigurationRole, CommunicationAiConfigurationType));
-        foreach (var graph in new[] { adapter, aiAgent })
+        var derivedAiConfiguration = Graph(DerivedAiConfigurationType, null, CommunicationAiConfigurationType);
+        foreach (var graph in new[] { adapter, aiAgent, derivedAiConfiguration })
         {
             var rtId = graph.CkTypeId.ToRtCkId();
             var graphOut = (CkTypeGraph?)graph;

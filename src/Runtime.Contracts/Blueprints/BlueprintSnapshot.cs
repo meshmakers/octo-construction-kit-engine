@@ -125,7 +125,10 @@ public sealed class BlueprintSnapshotAttribute
     /// <summary>Whether the update writes the attribute (false for a deleted entity).</summary>
     public bool IsWritten { get; set; }
 
-    /// <summary>The value the update writes, in transport shape.</summary>
+    /// <summary>
+    /// The value the update writes, in transport shape. Secret members of a record are left out: the import keeps the
+    /// stored secret, so what it writes there is not known from the seed.
+    /// </summary>
     public JsonElement? Written { get; set; }
 
     /// <summary>
@@ -238,6 +241,11 @@ public sealed class BlueprintSnapshotOptions
 
     /// <summary>Largest snapshot in bytes over all its documents.</summary>
     public long MaxTotalBytes { get; set; } = 150_000_000;
+
+    /// <summary>
+    /// After how many minutes an update that neither ended nor went on is taken for crashed, so that the next one may run.
+    /// </summary>
+    public int LockMinutes { get; set; } = 30;
 }
 
 /// <summary>Error codes of an operation that stopped because of its backup.</summary>
@@ -248,6 +256,9 @@ public static class BlueprintSnapshotErrorCodes
 
     /// <summary>The backup is larger than the limit.</summary>
     public const string TooLarge = "BLUEPRINT_SNAPSHOT_TOO_LARGE";
+
+    /// <summary>Another update of the same blueprint runs on the tenant; refused whatever the snapshot mode.</summary>
+    public const string Running = "BLUEPRINT_UPDATE_RUNNING";
 }
 
 /// <summary>An attribute whose value is neither saved nor restorable; its value is never part of it.</summary>
@@ -292,6 +303,18 @@ public interface IBlueprintSnapshotStore
     /// <summary>Writes all documents of the snapshot in one transaction and returns its id.</summary>
     /// <exception cref="BlueprintSnapshotTooLargeException">The snapshot is too large; nothing was written.</exception>
     Task<string> SaveAsync(string tenantId, BlueprintSnapshot snapshot, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Reserves the blueprint of the tenant for one update, so two updates never mix their snapshots. Returns the token of
+    /// the reservation, or null when another update holds it.
+    /// </summary>
+    Task<string?> TryLockAsync(string tenantId, string blueprintName, CancellationToken cancellationToken = default);
+
+    /// <summary>Extends the reservation; false when it was lost to another update.</summary>
+    Task<bool> RenewLockAsync(string tenantId, string blueprintName, string token, CancellationToken cancellationToken = default);
+
+    /// <summary>Ends the reservation when <paramref name="token" /> still holds it.</summary>
+    Task ReleaseLockAsync(string tenantId, string blueprintName, string token, CancellationToken cancellationToken = default);
 
     /// <summary>Marks the update of a snapshot as finished.</summary>
     Task MarkCompletedAsync(string tenantId, string snapshotId, CancellationToken cancellationToken = default);

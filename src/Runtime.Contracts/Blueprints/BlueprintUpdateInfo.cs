@@ -154,7 +154,10 @@ public class BlueprintUpdatePreview
     /// </summary>
     public BlueprintReversibility? Reversibility { get; set; }
 
-    /// <summary>Why no backup of the overwritten values can be saved; the update is refused without an explicit option.</summary>
+    /// <summary>
+    /// Why no backup of the overwritten values can be saved. With <see cref="BlueprintSnapshotMode.Required" /> the update
+    /// is refused, otherwise it runs and cannot be undone.
+    /// </summary>
     public string? SnapshotError { get; set; }
 
     /// <summary>Attributes whose value is neither saved nor restorable (secrets still stored as plain text).</summary>
@@ -463,9 +466,12 @@ public class BlueprintUpdateOptions
     public BlueprintCkUpgradeGuardMode CkUpgradeGuard { get; set; } = BlueprintCkUpgradeGuardMode.Off;
 
     /// <summary>
-    /// AB#11302: whether the overwritten values are saved first. By default an update without a backup is refused.
+    /// AB#11302: whether the overwritten values are saved first. By default the backup is always tried, and an update
+    /// without one runs and says that there is no way back.
     /// </summary>
-    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.Required;
+    // Interim default: REST, SDK, CLI and MCP do not offer this option yet, so with Required an operator could not get past
+    // a refusal. The asset repository sets Required together with that option, in the same release.
+    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.AllowWithout;
 }
 
 /// <summary>

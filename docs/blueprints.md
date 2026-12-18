@@ -1209,11 +1209,23 @@ tenant. There is no rollback command yet (AB#11303); the only way back today is 
 attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
 deleted entity is saved whole. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
 
-**No backup, no update.** If the backup cannot be saved, nothing is changed and `SnapshotErrorCode` is
-`BLUEPRINT_SNAPSHOT_FAILED` or `BLUEPRINT_SNAPSHOT_TOO_LARGE`. `BlueprintUpdateOptions.Snapshot = AllowWithout` runs the
-update anyway; take a tenant dump first. The backup is a transaction of its own: CK import, migration and seed import cannot
-share one with it. Before the seed is written the backup is completed with the types and attributes of the new CK models; if
-that fails, no entity is written, but CK models the update raised stay installed.
+**When no backup can be saved**, `BlueprintUpdateOptions.Snapshot` decides:
+
+- `AllowWithout`, the default for now: the update runs. Result and warnings say "No backup, no way back" (cause
+  `NoSnapshot`), the log has one warning with that text, blueprint and tenant. The preview says it before if the reason is
+  known by then. It is the default only until REST, SDK, octo-cli and MCP offer the option to update without a backup; the
+  asset repository then sets `Required`.
+- `Required`: nothing is changed and `SnapshotErrorCode` is `BLUEPRINT_SNAPSHOT_FAILED` or `BLUEPRINT_SNAPSHOT_TOO_LARGE`.
+- `Off`: no backup is tried.
+
+The backup is a transaction of its own: CK import, migration and seed import cannot share one with it. Before the seed is
+written the backup is completed with the types and attributes of the new CK models. If that fails, `Required` writes no
+entity, but CK models the update raised stay installed; `AllowWithout` drops the incomplete backup and goes on.
+
+**One update at a time.** An update reserves its blueprint on the tenant. A second update of the same blueprint is refused
+with `BLUEPRINT_UPDATE_RUNNING` in both modes, so two updates never mix their backups. The reservation of an update that
+crashed ends after `LockMinutes`. It is renewed once, right before the seed is written; an update that lost it by then stops.
+Updates with `Off` and installs without a backup do not take part.
 
 **Installs** (`ApplyBlueprintAsync`) save a backup for every installed blueprint they change only with
 `BlueprintApplyOptions.Snapshot = Required`. The default is `Off`, so blueprints that services apply at start are unaffected.
@@ -1227,8 +1239,8 @@ update that cannot be undone still runs; it needs no confirmation.
 tenant still holds what the failed one wrote.
 
 **Retention and limits** (configuration section `BlueprintSnapshots`): `KeepPerBlueprint` (5), `MaxDocumentBytes`
-(15,000,000; a larger backup is split into several documents), `MaxTotalBytes` (150,000,000). Uninstalling the blueprint
-deletes its backups.
+(15,000,000; a larger backup is split into several documents), `MaxTotalBytes` (150,000,000), `LockMinutes` (30).
+Uninstalling the blueprint deletes its backups.
 
 **Protection.** A backup can hold personal data and secrets. `SnapshotJson` is on the list `WithheldAttributeValues`: GraphQL,
 queries, filters and exports do not return it, and its content is never logged. An encrypted Secret is kept in its encrypted
@@ -1396,4 +1408,4 @@ See `octo-cli/docs/cli-usage-examples.md`, "Blueprints", for the exact argument 
 4. **Lock managed entities.** Default `rtBlueprintLocked` is `true`; only override to `false` when you genuinely intend the user to take ownership immediately. An unlocked seed entity is created once and then belongs to the tenant: no update changes it and none brings it back after a delete. Keep entities the product needs (the rules a feature depends on) locked and unlock only defaults the tenant is meant to edit or remove.
 5. **Migration scripts for breaking changes.** Schema renames, deletes, and value transformations need an explicit script. Additive changes work via Merge alone.
 6. **Test with `-dr`.** Use `UpdateBlueprint -dr` (dry-run) before applying to production tenants.
-7. **Keep backups.** An update saves only the values it overwrites. Take a tenant dump before an update that the preview calls not reversible.
+7. **Keep backups.** An update saves only the values it overwrites, and for now it also runs when it cannot save them. Take a tenant dump before an update that the preview calls not reversible.

@@ -187,7 +187,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
     private static string EdgeKey(BlueprintSnapshotAssociation a) => $"{a.RoleId}|{a.OriginRtId}|{a.TargetRtId}";
 
-    private static async Task<Dictionary<string, RtEntity>> ReadStoredAsync(IRuntimeRepository repository,
+    private async Task<Dictionary<string, RtEntity>> ReadStoredAsync(IRuntimeRepository repository,
         IOctoSession session, BlueprintSnapshotInput input, BlueprintSnapshot? pending, CancellationToken cancellationToken)
     {
         var ids = input.Imports.Select(e => (e.CkTypeId, e.RtId))
@@ -218,14 +218,16 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         return stored;
     }
 
-    private static async Task<bool> IsTypeKnownAsync(IRuntimeRepository repository, RtCkId<CkTypeId> ckTypeId)
+    private async Task<bool> IsTypeKnownAsync(IRuntimeRepository repository, RtCkId<CkTypeId> ckTypeId)
     {
         try
         {
             return await repository.CreateTransientRtEntityByRtCkIdAsync(ckTypeId).ConfigureAwait(false) != null;
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e) when (e is not OperationCanceledException && ckCacheService.IsTenantLoaded(repository.TenantId)
+                                  && !ckCacheService.TryGetRtCkType(repository.TenantId, ckTypeId, out _))
         {
+            // Any other failure must not pass for "the tenant holds no such entity": it stops the capture.
             return false;
         }
     }
@@ -470,8 +472,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             {
                 var graph = ckType?.AllAttributes.Values.FirstOrDefault(a => a.AttributeName == oldAttribute.Name);
                 var hasValue = current.Attributes.TryGetValue(oldAttribute.Name, out var value);
-                var now = CreateAttribute(tenantId, graph, hasValue, value, false, null, oldAttribute.Name);
-                if (oldAttribute.Name != AppliedAtAttribute && !SameValue(now.Before, oldAttribute.Written))
+                // Compared like Written: without the secrets of a record.
+                var now = new ValueConversion(id => ResolveRecord(tenantId, id), id => ResolveEnum(tenantId, id), true)
+                    .ToJson(hasValue ? ImportRtModelCommand.ToTransportValue(ckCacheService, tenantId, value) : null, graph);
+                if (oldAttribute.Name != AppliedAtAttribute && !SameValue(now, oldAttribute.Written))
                 {
                     continue;
                 }
@@ -499,26 +503,29 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
     private BlueprintSnapshotAttribute CreateAttribute(string tenantId, CkTypeAttributeGraph? attribute, bool hadValue,
         object? before, bool isWritten, object? written, string? name = null)
     {
-        var conversion = new ValueConversion(id => ResolveRecord(tenantId, id), id => ResolveEnum(tenantId, id));
+        var conversion = new ValueConversion(id => ResolveRecord(tenantId, id), id => ResolveEnum(tenantId, id), false);
+        var writtenConversion = new ValueConversion(id => ResolveRecord(tenantId, id), id => ResolveEnum(tenantId, id), true);
         return new BlueprintSnapshotAttribute
         {
             Name = attribute?.AttributeName ?? name ?? string.Empty,
             HadValue = hadValue,
             Before = hadValue ? conversion.ToJson(ImportRtModelCommand.ToTransportValue(ckCacheService, tenantId, before), attribute) : null,
             IsWritten = isWritten,
-            Written = isWritten ? conversion.ToJson(written, attribute, isSeed: true) : null,
-            IsProtected = conversion.HasSecret || attribute is { IsReadableOutsideMethod: false },
+            Written = isWritten ? writtenConversion.ToJson(written, attribute, isSeed: true) : null,
+            IsProtected = conversion.HasSecret || writtenConversion.HasSecret || attribute is { IsReadableOutsideMethod: false },
             IsOmitted = conversion.HasOmitted
         };
     }
 
     /// <summary>
     /// Transport value to JSON. Record members are an object by attribute id, so two records compare equal whatever the
-    /// order of their members. An encrypted secret keeps its envelope; any other secret text is left out.
+    /// order of their members. An encrypted secret keeps its envelope; any other secret text is left out. With
+    /// <paramref name="withoutSecrets" /> no secret is part of the result, not even its envelope.
     /// </summary>
     private sealed class ValueConversion(
         Func<RtCkId<CkRecordId>, CkRecordGraph?> resolveRecord,
-        Func<CkId<CkEnumId>, CkEnumGraph?> resolveEnum)
+        Func<CkId<CkEnumId>, CkEnumGraph?> resolveEnum,
+        bool withoutSecrets)
     {
         public bool HasSecret { get; private set; }
 
@@ -589,12 +596,19 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             writer.WriteStartObject("attributes");
             foreach (var member in record.Attributes.Where(a => a.Value != null))
             {
-                writer.WritePropertyName(member.Id.ToString());
                 var memberGraph = graph?.AllAttributes.Values.FirstOrDefault(a => a.CkAttributeId.ToRtCkId().Equals(member.Id));
                 if (memberGraph is { IsReadableOutsideMethod: false })
                 {
                     HasSecret = true;
                 }
+
+                if (withoutSecrets && (member.Value is RtSecretValue || memberGraph?.ValueType == AttributeValueTypesDto.Secret))
+                {
+                    HasSecret = true;
+                    continue;
+                }
+
+                writer.WritePropertyName(member.Id.ToString());
 
                 Write(writer, member.Value, memberGraph, isSeed);
             }
@@ -606,7 +620,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         private void WriteSecret(Utf8JsonWriter writer, object? value)
         {
             HasSecret = true;
-            if (value is RtSecretValue { IsProtected: true } secret)
+            if (!withoutSecrets && value is RtSecretValue { IsProtected: true } secret)
             {
                 writer.WriteStartObject();
                 writer.WriteString("secretEnvelope", secret.Envelope);

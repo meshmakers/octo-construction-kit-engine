@@ -18,9 +18,13 @@ internal partial class BlueprintService
 
     private const string InstallMode = "Install";
 
+    private const string StoreNotWorking = "The backup store of the tenant does not work, see the service log.";
+
     private const string WithoutSnapshotHint =
         "Nothing was changed. To run it anyway, repeat it with the option AllowWithoutSnapshot; there is then no way back " +
         "except a restore of the whole tenant, so take a tenant dump first.";
+
+    private const string NoWayBack = "No backup, no way back: ";
 
     /// <summary>The preview of an update together with what the apply needs of it.</summary>
     private sealed class UpdatePlan
@@ -32,6 +36,17 @@ internal partial class BlueprintService
         public BlueprintId? PreviousVersion { get; set; }
 
         public SnapshotPlan? Snapshot { get; set; }
+
+        public SnapshotLock? Lock { get; set; }
+    }
+
+    /// <summary>The reservation of one blueprint; without a token the store did not work.</summary>
+    private sealed record SnapshotLock(string BlueprintName, string? Token);
+
+    /// <summary>An operation that stops because of its backup, with the code for the caller.</summary>
+    private sealed class SnapshotException(string code, string message) : Exception(message)
+    {
+        public string Code { get; } = code;
     }
 
     /// <summary>A snapshot that is prepared but not saved, or the reason why there is none.</summary>
@@ -45,6 +60,9 @@ internal partial class BlueprintService
         public string? ErrorCode { get; set; }
 
         public string? Error { get; set; }
+
+        /// <summary>The mode the operation runs in, for the second save.</summary>
+        public BlueprintSnapshotMode Mode { get; set; } = BlueprintSnapshotMode.Required;
 
         public bool MigratesData => Snapshot.Reversibility.Reasons.Any(r => r.Cause == BlueprintIrreversibleCause.CkMigration);
     }
@@ -90,8 +108,23 @@ internal partial class BlueprintService
             {
                 Snapshot = NewSnapshot(plan.PreviousVersion, targetVersion, mode.ToString()),
                 ErrorCode = BlueprintSnapshotErrorCodes.Failed,
-                Error = $"The values the update overwrites could not be read: {e.Message}"
+                Error = $"The values the update overwrites could not be read ({e.GetType().Name}, see the service log)."
             };
+        }
+
+        if (plan.Lock is { Token: null } && plan.Snapshot.Error == null)
+        {
+            plan.Snapshot.ErrorCode = BlueprintSnapshotErrorCodes.Failed;
+            plan.Snapshot.Error = StoreNotWorking;
+        }
+
+        if (plan.Snapshot.Error != null)
+        {
+            AddNoSnapshotReason(plan.Snapshot);
+            if (options.Snapshot == BlueprintSnapshotMode.Required)
+            {
+                preview.Warnings.Add($"The update will be refused ({plan.Snapshot.ErrorCode}): {plan.Snapshot.Error}");
+            }
         }
 
         preview.Reversibility = plan.Snapshot.Snapshot.Reversibility;
@@ -99,6 +132,82 @@ internal partial class BlueprintService
         preview.NotRestorable.AddRange(NotRestorable(plan.Snapshot.Snapshot));
         preview.Warnings.AddRange(DescribeReversibility(preview.Reversibility, preview.NotRestorable));
     }
+
+    /// <summary>
+    /// Reserves the blueprint before the operation plans its backup. Throws when another update holds it; when the store
+    /// does not work the snapshot mode decides later.
+    /// </summary>
+    private async Task<SnapshotLock?> LockSnapshotsAsync(string tenantId, string blueprintName, BlueprintSnapshotMode mode,
+        CancellationToken cancellationToken)
+    {
+        if (_snapshotStore == null || mode == BlueprintSnapshotMode.Off)
+        {
+            return null;
+        }
+
+        string? token;
+        try
+        {
+            token = await _snapshotStore.TryLockAsync(tenantId, blueprintName, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogError(e, "Could not reserve blueprint {BlueprintName} of tenant {TenantId}", blueprintName, tenantId);
+            return new SnapshotLock(blueprintName, null);
+        }
+
+        return token != null
+            ? new SnapshotLock(blueprintName, token)
+            : throw new SnapshotException(BlueprintSnapshotErrorCodes.Running,
+                $"{BlueprintSnapshotErrorCodes.Running}: another update of '{blueprintName}' runs on this tenant. Nothing was " +
+                "changed. Repeat it when that one has ended; an update that crashed blocks the next one for at most " +
+                $"{Math.Max(1, _snapshotOptions.LockMinutes)} minutes.");
+    }
+
+    /// <summary>Right before the seed is written: the reservation may have run out during a long CK migration.</summary>
+    private async Task RenewSnapshotLockAsync(string tenantId, SnapshotLock? held, CancellationToken cancellationToken)
+    {
+        if (held?.Token != null && !await _snapshotStore!
+                .RenewLockAsync(tenantId, held.BlueprintName, held.Token, cancellationToken).ConfigureAwait(false))
+        {
+            throw new SnapshotException(BlueprintSnapshotErrorCodes.Running,
+                $"{BlueprintSnapshotErrorCodes.Running}: another update of '{held.BlueprintName}' has started because this one " +
+                "took too long. This one wrote no entity of the blueprint; CK models it raised stay installed.");
+        }
+    }
+
+    private async Task ReleaseSnapshotLockAsync(string tenantId, SnapshotLock? held)
+    {
+        if (held?.Token == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _snapshotStore!.ReleaseLockAsync(tenantId, held.BlueprintName, held.Token, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (Exception e)
+        {
+            _logger.LogWarning(e,
+                "Could not release blueprint {BlueprintName} of tenant {TenantId}; it is free again after {Minutes} minutes",
+                held.BlueprintName, tenantId, _snapshotOptions.LockMinutes);
+        }
+    }
+
+    private static void AddNoSnapshotReason(SnapshotPlan plan)
+    {
+        var reasons = plan.Snapshot.Reversibility.Reasons;
+        reasons.RemoveAll(r => r.Cause == BlueprintIrreversibleCause.NoSnapshot);
+        reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot, plan.Snapshot.BlueprintName,
+            $"The overwritten values are not saved. {plan.Error}"));
+    }
+
+    /// <summary>The stable log line of an operation that runs without a backup.</summary>
+    private void LogNoWayBack(string tenantId, SnapshotPlan plan) => _logger.LogWarning(
+        "No backup, no way back: blueprint {BlueprintName} of tenant {TenantId} changes from {FromVersion} to {ToVersion} without a backup ({ErrorCode})",
+        plan.Snapshot.BlueprintName, tenantId, plan.Snapshot.FromVersion, plan.Snapshot.ToVersion, plan.ErrorCode);
 
     private async Task<SnapshotPlan> PlanSnapshotAsync(IRuntimeRepository repository, BlueprintId? previousVersion,
         BlueprintId targetVersion, string mode, BlueprintSnapshotInput input,
@@ -194,6 +303,7 @@ internal partial class BlueprintService
     private async Task<(string Code, string Message)?> SaveSnapshotAsync(string tenantId, SnapshotPlan plan,
         BlueprintSnapshotMode mode, CancellationToken cancellationToken)
     {
+        plan.Mode = mode;
         if (plan.Error == null)
         {
             try
@@ -206,14 +316,14 @@ internal partial class BlueprintService
                 _logger.LogError(e, "Could not save the snapshot of {BlueprintName} for tenant {TenantId}",
                     plan.Snapshot.BlueprintName, tenantId);
                 plan.ErrorCode = BlueprintSnapshotErrorCodes.Failed;
-                plan.Error = e.Message;
+                plan.Error = $"The backup could not be saved ({e.GetType().Name}, see the service log).";
             }
         }
 
+        AddNoSnapshotReason(plan);
         if (mode == BlueprintSnapshotMode.AllowWithout)
         {
-            plan.Snapshot.Reversibility.Reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot,
-                plan.Snapshot.BlueprintName, $"The update ran without a backup, as requested: {plan.Error}"));
+            LogNoWayBack(tenantId, plan);
             return null;
         }
 
@@ -224,7 +334,8 @@ internal partial class BlueprintService
 
     /// <summary>
     /// Right before the seed is written: completes the snapshot with the types and attributes the CK models of this
-    /// operation brought and with edits made since it was taken. Throws when that cannot be saved.
+    /// operation brought and with edits made since it was taken. When that fails the operation stops; one that may run
+    /// without a backup drops the incomplete one and goes on.
     /// </summary>
     private async Task CompleteSnapshotAsync(IRuntimeRepository repository, SnapshotPlan? plan, BlueprintSnapshotInput input,
         CancellationToken cancellationToken)
@@ -234,6 +345,36 @@ internal partial class BlueprintService
             return;
         }
 
+        try
+        {
+            await CompleteSnapshotCoreAsync(repository, plan, input, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogError(e, "Could not complete the snapshot of {BlueprintName} for tenant {TenantId}",
+                plan.Snapshot.BlueprintName, repository.TenantId);
+            (plan.ErrorCode, plan.Error) = e is BlueprintSnapshotTooLargeException
+                ? (BlueprintSnapshotErrorCodes.TooLarge, e.Message)
+                : (BlueprintSnapshotErrorCodes.Failed,
+                    $"The backup could not be completed ({e.GetType().Name}, see the service log).");
+            AddNoSnapshotReason(plan);
+            if (plan.Mode != BlueprintSnapshotMode.AllowWithout)
+            {
+                throw new SnapshotException(plan.ErrorCode, $"{plan.ErrorCode}: {plan.Error} No entity of the blueprint was " +
+                    "written; CK models this operation raised stay installed. Repeat it, or run it with the option " +
+                    "AllowWithoutSnapshot; there is then no way back except a restore of the whole tenant.");
+            }
+
+            // An incomplete backup must not look like a way back: only its metadata and the verdict stay.
+            LogNoWayBack(repository.TenantId, plan);
+            plan.Snapshot.Entities = [];
+            await _snapshotStore!.SaveAsync(repository.TenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task CompleteSnapshotCoreAsync(IRuntimeRepository repository, SnapshotPlan plan, BlueprintSnapshotInput input,
+        CancellationToken cancellationToken)
+    {
         var capture = await SnapshotBuilder.CaptureAsync(repository, input, plan.Pending, cancellationToken)
             .ConfigureAwait(false);
         var changed = BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
@@ -299,7 +440,7 @@ internal partial class BlueprintService
     private async Task<Dictionary<string, SnapshotPlan>> SaveInstallSnapshotsAsync(string tenantId, BlueprintId rootId,
         BlueprintApplyOptions options, BlueprintResolutionResult resolution, Dictionary<string, BlueprintId> keptDependencies,
         IReadOnlyDictionary<string, string> variables, IReadOnlyCollection<CkModelIdVersionRange> ckDependencies,
-        OperationResult operationResult, CancellationToken cancellationToken)
+        OperationResult operationResult, List<SnapshotLock> locks, CancellationToken cancellationToken)
     {
         var plans = new Dictionary<string, SnapshotPlan>(StringComparer.Ordinal);
         if (_snapshotStore == null || options.Snapshot == BlueprintSnapshotMode.Off)
@@ -319,6 +460,19 @@ internal partial class BlueprintService
             cancellationToken).ConfigureAwait(false);
         foreach (var (blueprint, _) in seeds)
         {
+            SnapshotLock held;
+            try
+            {
+                held = (await LockSnapshotsAsync(tenantId, blueprint.BlueprintId.Name, options.Snapshot, cancellationToken)
+                    .ConfigureAwait(false))!;
+            }
+            catch (SnapshotException e)
+            {
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, SnapshotMessageNumber, e.Message));
+                return plans;
+            }
+
+            locks.Add(held);
             var installed = await _installations.GetByBlueprintNameAsync(tenantId, blueprint.BlueprintId.Name, cancellationToken)
                 .ConfigureAwait(false);
             if (installed == null)
@@ -361,8 +515,14 @@ internal partial class BlueprintService
                 {
                     Snapshot = NewSnapshot(installed.BlueprintId, blueprint.BlueprintId, InstallMode),
                     ErrorCode = BlueprintSnapshotErrorCodes.Failed,
-                    Error = $"The values the install overwrites could not be read: {e.Message}"
+                    Error = $"The values the install overwrites could not be read ({e.GetType().Name}, see the service log)."
                 };
+            }
+
+            if (held.Token == null && plan.Error == null)
+            {
+                plan.ErrorCode = BlueprintSnapshotErrorCodes.Failed;
+                plan.Error = StoreNotWorking;
             }
 
             if (await SaveSnapshotAsync(tenantId, plan, options.Snapshot, cancellationToken).ConfigureAwait(false) is { } error)
@@ -441,7 +601,9 @@ internal partial class BlueprintService
     {
         foreach (var reason in reversibility?.Reasons ?? [])
         {
-            yield return $"This update cannot be undone ({reason.Cause}): {reason.Message}";
+            yield return reason.Cause == BlueprintIrreversibleCause.NoSnapshot
+                ? $"{NoWayBack}{reason.Message}"
+                : $"This update cannot be undone ({reason.Cause}): {reason.Message}";
         }
 
         if (notRestorable.Count > 0)

@@ -273,6 +273,7 @@ internal partial class BlueprintService : IBlueprintService
         var entitiesCreated = 0;
         var correlationId = Guid.NewGuid();
         var applicationMode = force ? BlueprintApplicationMode.ReApply : BlueprintApplicationMode.Initial;
+        var snapshotLocks = new List<SnapshotLock>();
         var archiveCandidates = new List<BlueprintArchiveCandidate>();
 
         try
@@ -475,7 +476,7 @@ internal partial class BlueprintService : IBlueprintService
             // 2d. AB#11302: save what the install overwrites in blueprints that are installed already, before the first
             //     change. Off unless the caller asks for it, so service-managed applies at start stay as they are.
             var snapshots = await SaveInstallSnapshotsAsync(tenantId, blueprintId, options, resolution, keptDependencies,
-                variables, aggregatedCkDeps, operationResult, cancellationToken).ConfigureAwait(false);
+                variables, aggregatedCkDeps, operationResult, snapshotLocks, cancellationToken).ConfigureAwait(false);
             if (operationResult.HasErrors)
             {
                 await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
@@ -625,6 +626,9 @@ internal partial class BlueprintService : IBlueprintService
 
                 if (willImportSeed)
                 {
+                    await RenewSnapshotLockAsync(tenantId,
+                        snapshotLocks.Find(l => l.BlueprintName == blueprint.BlueprintId.Name), cancellationToken)
+                        .ConfigureAwait(false);
                     var perBlueprintEntities = await ApplySeedDataForBlueprintAsync(
                         tenantId, blueprint, variables, operationResult, appliedSeedDataFiles,
                         existing?.BlueprintId, archiveCandidates,
@@ -751,6 +755,13 @@ internal partial class BlueprintService : IBlueprintService
 
             await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
             return BlueprintApplicationResult.Failed(operationResult);
+        }
+        finally
+        {
+            foreach (var held in snapshotLocks)
+            {
+                await ReleaseSnapshotLockAsync(tenantId, held).ConfigureAwait(false);
+            }
         }
     }
 
@@ -2494,9 +2505,17 @@ internal partial class BlueprintService : IBlueprintService
 
         var result = new BlueprintUpdateResult();
         var correlationId = Guid.NewGuid();
+        var plan = new UpdatePlan();
 
         try
         {
+            // 0. AB#11302: one update of a blueprint at a time, so two never mix their backups.
+            if (!options.DryRun)
+            {
+                plan.Lock = await LockSnapshotsAsync(tenantId, targetVersion.Name, options.Snapshot, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             // 1. Get the version of *this* blueprint currently in effect on the tenant. Looked
             //    up by name: the tenant may carry other blueprints that were applied more
             //    recently, and the name-less lookup used to hand a foreign blueprint to the
@@ -2506,7 +2525,6 @@ internal partial class BlueprintService : IBlueprintService
                 .ConfigureAwait(false);
 
             // 2. Preview the update first
-            var plan = new UpdatePlan();
             var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
                 .ConfigureAwait(false);
             await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, options, plan, preview, cancellationToken)
@@ -2697,7 +2715,6 @@ internal partial class BlueprintService : IBlueprintService
                 }
 
                 result.SnapshotId = plan.Snapshot.Snapshot.Id.Length == 0 ? null : plan.Snapshot.Snapshot.Id;
-                result.Warnings.AddRange(DescribeReversibility(result.Reversibility, result.NotRestorable));
             }
             else if (_snapshotStore != null && options.Snapshot == BlueprintSnapshotMode.Off)
             {
@@ -2809,6 +2826,7 @@ internal partial class BlueprintService : IBlueprintService
             }
 
             // 5. Apply update based on mode
+            await RenewSnapshotLockAsync(tenantId, plan.Lock, cancellationToken).ConfigureAwait(false);
             if (updateMode == BlueprintUpdateMode.Migration)
             {
                 // Execute migration script
@@ -2949,6 +2967,14 @@ internal partial class BlueprintService : IBlueprintService
                     .ConfigureAwait(false);
 
                 result.NewBlueprintInfo = blueprintInfo;
+                if (plan.Snapshot != null)
+                {
+                    // Described at the end: the second capture may have added to it.
+                    result.NotRestorable.Clear();
+                    result.NotRestorable.AddRange(NotRestorable(plan.Snapshot.Snapshot));
+                    result.Warnings.AddRange(DescribeReversibility(result.Reversibility, result.NotRestorable));
+                }
+
                 await FinishSnapshotAsync(tenantId, plan.Snapshot, result.Warnings.Add, cancellationToken)
                     .ConfigureAwait(false);
 
@@ -2978,12 +3004,25 @@ internal partial class BlueprintService : IBlueprintService
                 await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
             }
         }
+        catch (SnapshotException ex)
+        {
+            _logger.LogWarning("Update of tenant {TenantId} to {TargetVersion} stopped: {ErrorCode}", tenantId, targetVersion,
+                ex.Code);
+            result.Success = false;
+            result.SnapshotErrorCode = ex.Code;
+            result.Errors.Add(ex.Message);
+            await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error applying update to tenant {TenantId}", tenantId);
             result.Success = false;
             result.Errors.Add($"Failed to apply update: {ex.Message}");
             await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+        }
+        finally
+        {
+            await ReleaseSnapshotLockAsync(tenantId, plan.Lock).ConfigureAwait(false);
         }
 
         return result;
@@ -3092,21 +3131,8 @@ internal partial class BlueprintService : IBlueprintService
         }
 
         // AB#11302: the CK models are installed now; complete the backup before the first entity is written.
-        try
-        {
-            await CompleteSnapshotAsync(repository, snapshot,
-                ToSnapshotInput(diff, entitiesToImport, mode, options, targetVersion), cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogError(ex, "Could not complete the snapshot of {BlueprintId}", targetVersion);
-            result.SnapshotErrorCode = BlueprintSnapshotErrorCodes.Failed;
-            result.Errors.Add(
-                $"{BlueprintSnapshotErrorCodes.Failed}: the backup could not be completed: {ex.Message} No entity of the " +
-                "blueprint was written; CK models this update raised stay installed. Repeat the update.");
-            result.Success = false;
-            return;
-        }
+        await CompleteSnapshotAsync(repository, snapshot,
+            ToSnapshotInput(diff, entitiesToImport, mode, options, targetVersion), cancellationToken).ConfigureAwait(false);
 
         if (entitiesToImport.Count > 0)
         {

@@ -11,9 +11,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 - **AB#11302** - a blueprint update saves the values it overwrites before its first change (`System/BlueprintBackup`, no CK
   model change) and says in preview, dry run and result whether it can be undone (`Reversibility`, one reason per cause).
-  **Behaviour change:** an update whose backup cannot be saved or is larger than 150 MB is refused
-  (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`) unless the caller sets
-  `BlueprintUpdateOptions.Snapshot = AllowWithout`; hosts have to offer that option to the operator.
+  An update whose backup cannot be saved or is larger than 150 MB runs and says "No backup, no way back"
+  (`BlueprintUpdateOptions.Snapshot = AllowWithout`, the default until hosts offer the option to the operator); with
+  `Required` it is refused (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`). **Behaviour change:** a second
+  update of the same blueprint and tenant while one runs is refused (`BLUEPRINT_UPDATE_RUNNING`).
   `ApplyBlueprintAsync` saves a backup only with `BlueprintApplyOptions.Snapshot = Required`. New public API:
   `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`. `BlueprintBackup.SnapshotJson` is withheld from
   every generic read path. Settings: section `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".

@@ -3615,6 +3615,35 @@ internal partial class BlueprintService : IBlueprintService
         return errors;
     }
 
+    /// <summary>The seed entities whose rtId is stored under another type of the collection, with that type.</summary>
+    private async Task<List<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)>> FindTypeChangesAsync(
+        IRuntimeRepository repository, string tenantId, IEnumerable<RtEntityTcDto> seeds)
+    {
+        var changes = new List<(RtEntityTcDto, RtCkId<CkTypeId>)>();
+        using var session = await repository.GetSessionAsync().ConfigureAwait(false);
+        foreach (var collection in seeds.Where(s => !s.RtId.Equals(OctoObjectId.Empty))
+                     .GroupBy(s => CollectionOf(tenantId, s.CkTypeId)))
+        {
+            if (collection.Key == null)
+            {
+                continue;
+            }
+
+            var stored = (await repository.GetRtEntitiesByIdAsync(session, collection.Key,
+                    collection.Select(s => s.RtId).Distinct().ToList(), RtEntityQueryOptions.Create()).ConfigureAwait(false))
+                .Items.ToDictionary(e => e.RtId);
+            foreach (var seed in collection)
+            {
+                if (stored.TryGetValue(seed.RtId, out var entity) && !IsStoredAs(entity, seed.CkTypeId))
+                {
+                    changes.Add((seed, entity.CkTypeId!));
+                }
+            }
+        }
+
+        return changes;
+    }
+
     /// <summary>
     /// An association stores the type of both ends. Before the import gives entities another type, their associations (also
     /// those of other entities to them) get it: the import takes an association with the same ids and role for already there,
@@ -4902,6 +4931,12 @@ internal partial class BlueprintService : IBlueprintService
             await CompleteSnapshotAsync(repository, snapshot,
                 ToSnapshotInput(seedRoot.Entities, tenantOwnedStamps, blueprint.BlueprintId), cancellationToken)
                 .ConfigureAwait(false);
+
+            if (previousVersion != null)
+            {
+                await MoveAssociationsToNewTypeAsync(repository,
+                    await FindTypeChangesAsync(repository, tenantId, seedRoot.Entities).ConfigureAwait(false)).ConfigureAwait(false);
+            }
 
             await importCommand.ImportModelAsync(
                 repository, seedRoot, ImportStrategy.Upsert, cancellationToken).ConfigureAwait(false);

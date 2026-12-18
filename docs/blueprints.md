@@ -700,7 +700,8 @@ blueprint owns it. `BlueprintServiceDerivedTypeTests.EveryRowOfTheTable` has tes
   `UserModified`, row 14 `DeleteModified`.
 - **deleted**: under the type the entity is stored with, once, together with its associations.
 - **written**: the seed replaces the entity, with the exceptions of the next chapter. A new name or type is named in the `Note`
-  of the preview entry. After a change of the type (row 7) values are not carried over from the old type.
+  of the preview entry. After a change of the type (row 7) values are not carried over from the old type; its associations,
+  also those of other entities to it, get the new type before the seed is written.
 - Row 17: the install and the update take such an entity over. A well-known name alone never does that.
 - Mode `Migration` runs the script of the blueprint instead. A step that names a target by its well-known name follows the same
   rule: an entity stored under exactly the named type goes before entities of derived types.
@@ -1309,7 +1310,8 @@ accepts. A service installs its own, possibly higher version of a model it manag
 operation judges that version, so result and backup can name a migration the preview did not.
 
 **Associations** are compared like the import does it, by role and ids. One that is stored with another CK type at an end than
-the seed names (for the origin: a base or derived type) counts as already there.
+the seed names (for the origin: a base or derived type) counts as already there. When the seed gives an entity another type,
+its associations are saved with the old entity, and `ExistsAfter` says which of them the update keeps.
 
 **Format.** Every backup has a `FormatVersion` (`BlueprintSnapshot.CurrentFormatVersion`, now 1), also in the list of the
 store. A reader refuses versions it does not know; the store ignores newer ones.

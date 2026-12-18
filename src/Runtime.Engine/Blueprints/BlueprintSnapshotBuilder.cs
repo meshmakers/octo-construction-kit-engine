@@ -106,7 +106,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             entities[KeyOf(entity)] = entity;
         }
 
-        await AddSeedAssociationsAsync(repository, session, input.Imports, stored.ByStoredType, entities, cancellationToken)
+        await AddSeedAssociationsAsync(repository, session, input.Imports, stored, entities, cancellationToken)
             .ConfigureAwait(false);
 
         foreach (var (ckTypeId, rtId) in input.Stamps)
@@ -476,13 +476,13 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
     }
 
     private async Task AddSeedAssociationsAsync(IRuntimeRepository repository, IOctoSession session,
-        IReadOnlyList<RtEntityTcDto> imports, Dictionary<string, RtEntity> stored,
+        IReadOnlyList<RtEntityTcDto> imports, StoredEntities stored,
         Dictionary<string, BlueprintSnapshotEntity> entities, CancellationToken cancellationToken)
     {
         // The import takes an association for stored when role and ids match, whatever CK types its ends are stored with. The
         // query needs the exact type of the origin, so it asks for every type the tenant holds the id under and for their
-        // base and derived types: an association keeps its type when a seed moves the entity to another one.
-        var storedTypes = stored.Values.ToLookup(e => KeyOf(e.RtId), e => e.CkTypeId!);
+        // base and derived types.
+        var storedTypes = stored.ByStoredType.Values.ToLookup(e => KeyOf(e.RtId), e => e.CkTypeId!);
         var relatedTypes = new Dictionary<RtCkId<CkTypeId>, List<RtCkId<CkTypeId>>>();
         // One query per role over all origins, as the import does.
         var edges = imports.SelectMany(e => (e.Associations ?? []).Select(a => (Origin: e, Association: a)));
@@ -520,10 +520,22 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
                 if (IsToOne(repository.TenantId, origin.CkTypeId, role.Key))
                 {
-                    // Replaced are the associations the import finds under the type of the seed that have another target.
-                    target.AddRange(current.Where(e => e.OriginCkTypeId.Equals(origin.CkTypeId)
-                                                       && !e.TargetRtId.Equals(association.TargetRtId))
+                    // Replaced are the associations the import finds under the type of the seed that have another target. When
+                    // the seed gives the entity another type, they are moved to it first: listed with the old entity.
+                    var storedType = stored.Find(origin.CkTypeId, origin.RtId)?.CkTypeId ?? origin.CkTypeId;
+                    var replaced = current.Where(e => !e.TargetRtId.Equals(association.TargetRtId)).ToList();
+                    target.AddRange(replaced.Where(e => e.OriginCkTypeId.Equals(origin.CkTypeId))
                         .Select(e => ToSnapshot(e, existsAfter: false)));
+                    if (!storedType.Equals(origin.CkTypeId))
+                    {
+                        var keys = replaced.Where(e => e.OriginCkTypeId.Equals(storedType))
+                            .Select(e => EdgeKey(ToSnapshot(e, existsAfter: false))).ToHashSet();
+                        foreach (var old in entities[KeyOf(storedType, origin.RtId)].Associations
+                                     .Where(a => keys.Contains(EdgeKey(a))))
+                        {
+                            old.ExistsAfter = false;
+                        }
+                    }
                 }
             }
         }

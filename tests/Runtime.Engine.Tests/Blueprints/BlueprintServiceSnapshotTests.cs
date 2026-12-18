@@ -1434,6 +1434,38 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal((newType.ToString(), IdOf("moved").ToString()), (added.CkTypeId, added.RtId));
     }
 
+    /// <summary>The associations move to the new type before the import, so it replaces the to-one association to "a".</summary>
+    [Fact]
+    public async Task Update_ThatChangesTypeAndParent_SavesTheOldParentAsReplaced()
+    {
+        _seeds[V2.FullName] = [("moved", 1), ("a", 1), ("b", 1)];
+        _editSeed = root =>
+        {
+            var moved = root.Entities.Single(e => e.RtWellKnownName == "moved");
+            moved.CkTypeId = DerivedType;
+            moved.Associations = [SeedEdge(ParentRole, "b"), SeedEdge(RelatedRole, "a")];
+        };
+        foreach (var key in new[] { "moved", "a", "b" })
+        {
+            GivenTenantEntity(key, 1);
+        }
+
+        _edges.Add(Edge(ParentRole, "moved", "a"));
+        _edges.Add(Edge(RelatedRole, "moved", "a"));
+
+        var result = await Update(BlueprintUpdateMode.Full);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var entities = (await SingleSnapshot()).Entities;
+        string parent = ParentRole.ToRtCkId().ToString(), related = RelatedRole.ToRtCkId().ToString();
+        Assert.Equal(new[] { (parent, IdOf("a").ToString(), true, false), (related, IdOf("a").ToString(), true, true) }.Order(),
+            entities.Single(e => e.Action == BlueprintSnapshotAction.Deleted).Associations
+                .Select(a => (a.RoleId, a.TargetRtId, a.ExistedBefore, a.ExistsAfter)).Order());
+        var added = Assert.Single(entities.Single(e => e.Action == BlueprintSnapshotAction.Added).Associations);
+        Assert.Equal((parent, IdOf("b").ToString(), false, true),
+            (added.RoleId, added.TargetRtId, added.ExistedBefore, added.ExistsAfter));
+    }
+
     [Fact]
     public async Task OneRtIdUnderTwoTypes_BothEntitiesAreSaved()
     {

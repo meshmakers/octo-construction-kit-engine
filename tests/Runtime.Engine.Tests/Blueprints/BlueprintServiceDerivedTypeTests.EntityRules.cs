@@ -237,12 +237,8 @@ public partial class BlueprintServiceDerivedTypeTests
         }
     }
 
-    /// <summary>An install over another version follows the same rule for tenant-owned seed entities.</summary>
-    [Theory]
-    [MemberData(nameof(EveryTenantOwnedCase))]
-    public async Task InstallOverAnotherVersion_FollowsTheTenantOwnedRows(string name)
+    private async Task InstallAsync()
     {
-        var testCase = GivenCase(name);
         A.CallTo(() => _resolver.ResolveAsync(V2, A<CancellationToken>._)).Returns(new BlueprintResolutionResult
         {
             RootBlueprintId = V2,
@@ -255,6 +251,16 @@ public partial class BlueprintServiceDerivedTypeTests
         var result = await CreateService().ApplyBlueprintAsync(TenantId, V2, force: false, Ct);
 
         Assert.True(result.IsSuccess, string.Join("; ", result.OperationResult.Messages.Select(m => m.MessageText)));
+    }
+
+    /// <summary>An install over another version follows the same rule for tenant-owned seed entities.</summary>
+    [Theory]
+    [MemberData(nameof(EveryTenantOwnedCase))]
+    public async Task InstallOverAnotherVersion_FollowsTheTenantOwnedRows(string name)
+    {
+        var testCase = GivenCase(name);
+        await InstallAsync();
+
         Assert.Equal(testCase.Expected.Merge is Added or Written, _imported.Contains(Id(testCase.New!.Id)));
     }
 
@@ -338,8 +344,10 @@ public partial class BlueprintServiceDerivedTypeTests
     }
 
     /// <summary>Associations store the type of both ends; they follow an entity to its new type, also those of other entities.</summary>
-    [Fact]
-    public async Task AnEntityGetsAnotherType_ItsAssociationsFollow()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnEntityGetsAnotherType_ItsAssociationsFollow(bool install)
     {
         _seeds[V2.FullName] = [new(Country, 1, "a"), new(Country, 2, "b"), new(Node, 3, "c")];
         GivenTenant(Node, 1, "a");
@@ -367,10 +375,19 @@ public partial class BlueprintServiceDerivedTypeTests
                 written.AddRange(edges);
             });
 
-        await UpdateAsync(BlueprintUpdateMode.Merge, new BlueprintUpdateOptions { ContinueOnError = true });
+        List<(OctoObjectId, RtCkId<CkTypeId>, RtCkId<CkTypeId>)> expected = [(Id(101), Country, Node), (Id(102), Node, Country)];
+        if (install)
+        {
+            _seeds[V1.FullName] = [];
+            await InstallAsync();
+            expected.Add((Id(103), Country, Node)); // an install writes every product-owned entity
+        }
+        else
+        {
+            await UpdateAsync(BlueprintUpdateMode.Merge, new BlueprintUpdateOptions { ContinueOnError = true });
+        }
 
-        Assert.Equal([(Id(101), Country, Node), (Id(102), Node, Country)],
-            written.Select(a => (a.AssociationId, a.OriginCkTypeId, a.TargetCkTypeId)).OrderBy(a => a.AssociationId));
+        Assert.Equal(expected, written.Select(a => (a.AssociationId, a.OriginCkTypeId, a.TargetCkTypeId)).OrderBy(a => a.AssociationId));
     }
 
     /// <summary>A migration step names its target like the seed does: exactly the named type goes before derived types.</summary>

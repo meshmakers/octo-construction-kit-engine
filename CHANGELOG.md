@@ -7,6 +7,14 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Security
+
+- **AB#11194** - `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration` of `System.Communication` are
+  written only by `CommunicationManagement` or `TenantManagement`, always enforced: the default writer rule's mode
+  settings cannot relax these three entries, and a configured writer set for them only narrows that pair. A holder of
+  `Development` or `DataModelManagement` alone can no longer create, change, delete or link (`Uses`) them. Grant one of
+  the two roles where such configurations are maintained. Details: `docs/data-permissions.md`.
+
 ### Added
 
 - **AB#8902** - opt-in attribute selection for runtime queries: `RtEntityQueryOptions.SelectedAttributes` (an ordered

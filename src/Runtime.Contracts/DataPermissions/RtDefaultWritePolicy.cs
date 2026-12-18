@@ -52,8 +52,25 @@ public sealed class RtDefaultWritePolicy
             ["System.Communication/DeployableWorkload"] = ["CommunicationManagement", "TenantManagement"],
             ["System.Communication/DeploymentSite"] = ["CommunicationManagement", "TenantManagement"],
             ["System.Communication/HelmRepositoryConfiguration"] = ["CommunicationManagement", "TenantManagement"],
-            ["System.Communication/ServiceAccountConfiguration"] = ["CommunicationManagement", "TenantManagement"]
+            ["System.Communication/ServiceAccountConfiguration"] = ["CommunicationManagement", "TenantManagement"],
+            ["System.Communication/AiConfiguration"] = ["CommunicationManagement", "TenantManagement"],
+            ["System.Communication/McpConfiguration"] = ["CommunicationManagement", "TenantManagement"]
         };
+
+    /// <summary>
+    ///     The types that decide which account a pipeline uses and where its tokens go. Their writer sets are enforced
+    ///     whatever <see cref="TypeRolesMode" /> and <see cref="TypeRolesModeByType" /> say, and a configured set for one
+    ///     of them can only narrow <see cref="TokenDecidingWriterRoles" />.
+    /// </summary>
+    public static readonly IReadOnlyList<string> TokenDecidingTypes =
+    [
+        "System.Communication/AiConfiguration",
+        "System.Communication/McpConfiguration",
+        "System.Communication/ServiceAccountConfiguration"
+    ];
+
+    /// <summary>The roles that may at most write a <see cref="TokenDecidingTypes" /> type.</summary>
+    public static readonly IReadOnlyList<string> TokenDecidingWriterRoles = ["CommunicationManagement", "TenantManagement"];
 
     /// <summary>
     ///     The rule with the default roles in <see cref="RtDefaultWriteMode.AuditOnly" />, the default replacement writer
@@ -105,7 +122,6 @@ public sealed class RtDefaultWritePolicy
             byType[ParseTypeKeyOrThrow(key, "RolesByType")] = ToRoleSet(value);
         }
 
-        _rolesByType = byType;
         var modeByType = new Dictionary<(string, string), RtDefaultWriteMode>();
         foreach (var (key, value) in typeRolesModeByType ?? new Dictionary<string, RtDefaultWriteMode>())
         {
@@ -113,6 +129,8 @@ public sealed class RtDefaultWritePolicy
                 DefinedOrEnforce(value, $"TypeRolesModeByType:{key}", undefined);
         }
 
+        BoundTokenDecidingTypes(byType, modeByType);
+        _rolesByType = byType;
         _typeRolesModeByType = modeByType;
         UndefinedModeSettings = undefined;
     }
@@ -260,6 +278,21 @@ public sealed class RtDefaultWritePolicy
             : throw new ArgumentException(
                 $"Invalid key '{key}' in DataPermissions:DefaultWriters:{setting}: expected 'Model/Type' (or 'Model_Type' " +
                 "in an environment variable). The default writer rule refuses to start with it (fail closed).");
+
+    private static void BoundTokenDecidingTypes(Dictionary<(string, string), IReadOnlySet<string>> rolesByType,
+        Dictionary<(string, string), RtDefaultWriteMode> modeByType)
+    {
+        foreach (var typeKey in TokenDecidingTypes.Select(type => ParseTypeKeyOrThrow(type, "TokenDecidingTypes")))
+        {
+            if (!rolesByType.TryGetValue(typeKey, out var configuredRoles))
+            {
+                continue;
+            }
+
+            rolesByType[typeKey] = ToRoleSet(configuredRoles.Where(TokenDecidingWriterRoles.Contains));
+            modeByType[typeKey] = RtDefaultWriteMode.Enforce;
+        }
+    }
 
     private static IReadOnlySet<string> ToRoleSet(IEnumerable<string>? roles) =>
         new HashSet<string>((roles ?? []).Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),

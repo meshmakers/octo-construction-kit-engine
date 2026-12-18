@@ -25,6 +25,8 @@ internal static class DefaultWriteTestModel
     internal const string DeploymentSiteType = "System.Communication/DeploymentSite";
     internal const string HelmRepositoryType = "System.Communication/HelmRepositoryConfiguration";
     internal const string ServiceAccountType = "System.Communication/ServiceAccountConfiguration";
+    internal const string CommunicationAiConfigurationType = "System.Communication/AiConfiguration";
+    internal const string McpConfigurationType = "System.Communication/McpConfiguration";
     internal const string MqttConfigurationType = "System.Communication/MqttConfiguration";
     internal const string EdgeWorkloadType = "Custom/EdgeWorkload";
     internal const string AgentEvalResultType = "System.Ai/AgentEvalResult";
@@ -101,6 +103,8 @@ internal static class DefaultWriteTestModel
             Graph(HelmRepositoryType,
                 new CkTypeWriteAccessDto { Principals = [CkWritePrincipals.Interactive, CkWritePrincipals.Client] }),
             Graph(ServiceAccountType),
+            Graph(CommunicationAiConfigurationType),
+            Graph(McpConfigurationType),
             Graph(MqttConfigurationType),
             Graph(AdapterType, null, DeployableWorkloadType),
             Graph(ApplicationType, null, DeployableWorkloadType),

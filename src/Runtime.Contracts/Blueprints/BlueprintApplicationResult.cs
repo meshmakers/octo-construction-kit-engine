@@ -99,6 +99,9 @@ public class BlueprintApplicationResult
     /// </summary>
     public IReadOnlyList<BlueprintArchiveActivation> ArchiveActivations { get; private init; } = [];
 
+    /// <summary>AB#11302: the backups of the installed blueprints this operation changed, with their verdicts.</summary>
+    public IReadOnlyList<BlueprintSnapshotReference> Snapshots { get; set; } = [];
+
     /// <summary>
     /// Creates a successful result (six-parameter form kept for consumers compiled against earlier packages)
     /// </summary>

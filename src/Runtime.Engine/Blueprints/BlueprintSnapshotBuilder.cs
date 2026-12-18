@@ -1,0 +1,630 @@
+using System.Buffers;
+using System.Text.Json;
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.Runtime.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.Serialization;
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Meshmakers.Octo.Runtime.Engine.Exchange;
+using Meshmakers.Octo.Runtime.Engine.StreamData;
+
+namespace Meshmakers.Octo.Runtime.Engine.Blueprints;
+
+/// <summary>What a blueprint operation is about to write, as the input of a capture.</summary>
+internal sealed class BlueprintSnapshotInput
+{
+    /// <summary>The seed entities the import upserts by rtId.</summary>
+    public required IReadOnlyList<RtEntityTcDto> Imports { get; init; }
+
+    /// <summary>Tenant-owned entities of which only the blueprint stamp moves.</summary>
+    public IReadOnlyList<(RtCkId<CkTypeId> CkTypeId, OctoObjectId RtId)> Stamps { get; init; } = [];
+
+    /// <summary>The entities the operation deletes.</summary>
+    public IReadOnlyList<(RtCkId<CkTypeId> CkTypeId, OctoObjectId RtId)> Deletions { get; init; } = [];
+
+    /// <summary>The blueprint version the stamps are moved to.</summary>
+    public required string TargetSource { get; init; }
+
+    /// <summary>Whether the import may blank an attribute (by rtId and attribute name).</summary>
+    public Func<OctoObjectId, string, bool> IsBlankingConfirmed { get; init; } = (_, _) => false;
+}
+
+/// <summary>The result of a capture.</summary>
+internal sealed record BlueprintSnapshotCapture(
+    List<BlueprintSnapshotEntity> Entities,
+    List<BlueprintIrreversibleReason> ArchiveReasons);
+
+/// <summary>
+/// AB#11302: reads, before a blueprint operation writes, the values it will overwrite. Read-only. The comparison is the one
+/// of the preview (<see cref="BlueprintEntityComparer" />), so only attributes the import really changes are saved.
+/// </summary>
+internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
+{
+    private const string SourceAttribute = "RtBlueprintSource";
+    private const string LockedAttribute = "RtBlueprintLocked";
+    private const string AppliedAtAttribute = "RtBlueprintAppliedAt";
+
+    private static readonly string[] StampAttributes = [SourceAttribute, LockedAttribute, AppliedAtAttribute];
+
+    public async Task<BlueprintSnapshotCapture> CaptureAsync(IRuntimeRepository repository, BlueprintSnapshotInput input,
+        BlueprintSnapshot? pending, CancellationToken cancellationToken)
+    {
+        var tenantId = repository.TenantId;
+        using var session = await repository.GetSessionAsync().ConfigureAwait(false);
+        var stored = await ReadStoredAsync(repository, session, input, pending, cancellationToken).ConfigureAwait(false);
+        var entities = new Dictionary<string, BlueprintSnapshotEntity>(StringComparer.Ordinal);
+        var archiveReasons = new List<BlueprintIrreversibleReason>();
+
+        foreach (var seed in input.Imports)
+        {
+            stored.TryGetValue(KeyOf(seed.RtId), out var existing);
+            ckCacheService.TryGetRtCkType(tenantId, seed.CkTypeId, out var ckType);
+            var entity = new BlueprintSnapshotEntity
+            {
+                CkTypeId = seed.CkTypeId.ToString(),
+                RtId = KeyOf(seed.RtId),
+                WellKnownName = existing?.RtWellKnownName ?? seed.RtWellKnownName,
+                Action = existing == null ? BlueprintSnapshotAction.Added : BlueprintSnapshotAction.Changed
+            };
+
+            if (existing == null)
+            {
+                AddWrittenAttributes(tenantId, entity, seed, ckType);
+            }
+            else
+            {
+                if (ckType != null)
+                {
+                    AddChangedAttributes(tenantId, entity, seed, existing, ckType, input);
+                    AddArchiveReason(tenantId, seed, existing, ckType, archiveReasons);
+                }
+
+                AddStamps(entity, existing, input.TargetSource,
+                    seed.Attributes.FirstOrDefault(a => a.Id.ToString().EndsWith(LockedAttribute, StringComparison.Ordinal))
+                        ?.Value as bool? ?? true);
+            }
+
+            entities[entity.RtId] = entity;
+        }
+
+        await AddSeedAssociationsAsync(repository, session, input.Imports, stored, entities, cancellationToken)
+            .ConfigureAwait(false);
+
+        foreach (var (ckTypeId, rtId) in input.Stamps)
+        {
+            if (stored.TryGetValue(KeyOf(rtId), out var existing))
+            {
+                var entity = new BlueprintSnapshotEntity
+                {
+                    CkTypeId = ckTypeId.ToString(),
+                    RtId = KeyOf(rtId),
+                    WellKnownName = existing.RtWellKnownName,
+                    Action = BlueprintSnapshotAction.Changed
+                };
+                AddStamps(entity, existing, input.TargetSource, false);
+                entities[entity.RtId] = entity;
+            }
+        }
+
+        foreach (var (ckTypeId, rtId) in input.Deletions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (stored.TryGetValue(KeyOf(rtId), out var existing))
+            {
+                entities[KeyOf(rtId)] = await CaptureDeletedAsync(repository, session, ckTypeId, existing)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        if (pending != null)
+        {
+            TakeOverPending(tenantId, pending, entities, stored);
+        }
+
+        return new BlueprintSnapshotCapture(entities.Values.ToList(), archiveReasons);
+    }
+
+    /// <summary>
+    /// Merges a second capture, taken right before the write, into the one taken before the CK models changed. The second
+    /// one knows the types and attributes the CK update brought. Returns true when <paramref name="first" /> changed.
+    /// </summary>
+    /// <param name="first">The saved entities; changed in place.</param>
+    /// <param name="second">The entities as captured now.</param>
+    /// <param name="preferSecond">
+    /// True when no CK migration changed data: a value edited in between is the one the operation overwrites. Otherwise the
+    /// first capture holds the original values and only what it lacks is added.
+    /// </param>
+    public static bool Merge(List<BlueprintSnapshotEntity> first, List<BlueprintSnapshotEntity> second, bool preferSecond)
+    {
+        var changed = false;
+        var byId = first.ToDictionary(e => e.RtId, StringComparer.Ordinal);
+        foreach (var entity in second)
+        {
+            if (!byId.TryGetValue(entity.RtId, out var known))
+            {
+                first.Add(entity);
+                changed = true;
+                continue;
+            }
+
+            if (preferSecond)
+            {
+                if (!JsonElement.DeepEquals(ToComparable(known), ToComparable(entity)))
+                {
+                    first[first.IndexOf(known)] = entity;
+                    changed = true;
+                }
+
+                continue;
+            }
+
+            foreach (var attribute in entity.Attributes.Where(a => known.Attributes.All(k => k.Name != a.Name)))
+            {
+                known.Attributes.Add(attribute);
+                changed = true;
+            }
+
+            foreach (var association in entity.Associations.Where(a => known.Associations.All(k => EdgeKey(k) != EdgeKey(a))))
+            {
+                known.Associations.Add(association);
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    private static JsonElement ToComparable(BlueprintSnapshotEntity entity) =>
+        JsonSerializer.SerializeToElement(entity, EntityBlueprintSnapshotStore.JsonOptions);
+
+    private static string KeyOf(OctoObjectId rtId) => rtId.ToString() ?? string.Empty;
+
+    private static string EdgeKey(BlueprintSnapshotAssociation a) => $"{a.RoleId}|{a.OriginRtId}|{a.TargetRtId}";
+
+    private static async Task<Dictionary<string, RtEntity>> ReadStoredAsync(IRuntimeRepository repository,
+        IOctoSession session, BlueprintSnapshotInput input, BlueprintSnapshot? pending, CancellationToken cancellationToken)
+    {
+        var ids = input.Imports.Select(e => (e.CkTypeId, e.RtId))
+            .Concat(input.Stamps)
+            .Concat(input.Deletions)
+            .Concat((pending?.Entities ?? []).Select(e => (new RtCkId<CkTypeId>(e.CkTypeId), new OctoObjectId(e.RtId))))
+            .Where(e => !e.Item2.Equals(OctoObjectId.Empty))
+            .Distinct()
+            .GroupBy(e => e.Item1, e => e.Item2);
+        var stored = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
+        foreach (var group in ids)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!await IsTypeKnownAsync(repository, group.Key).ConfigureAwait(false))
+            {
+                // A type only the new CK model brings: the tenant cannot hold entities of it.
+                continue;
+            }
+
+            var resultSet = await repository.GetRtEntitiesByIdAsync(session, group.Key, group.ToList(),
+                RtEntityQueryOptions.Create()).ConfigureAwait(false);
+            foreach (var entity in resultSet.Items)
+            {
+                stored[KeyOf(entity.RtId)] = entity;
+            }
+        }
+
+        return stored;
+    }
+
+    private static async Task<bool> IsTypeKnownAsync(IRuntimeRepository repository, RtCkId<CkTypeId> ckTypeId)
+    {
+        try
+        {
+            return await repository.CreateTransientRtEntityByRtCkIdAsync(ckTypeId).ConfigureAwait(false) != null;
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return false;
+        }
+    }
+
+    private CkRecordGraph? ResolveRecord(string tenantId, RtCkId<CkRecordId> recordId) =>
+        ckCacheService.TryGetRtCkRecord(tenantId, recordId, out var record) ? record : null;
+
+    private CkEnumGraph? ResolveEnum(string tenantId, CkId<CkEnumId> enumId) =>
+        ckCacheService.TryGetCkEnum(tenantId, enumId, out var ckEnum) ? ckEnum : null;
+
+    private void AddWrittenAttributes(string tenantId, BlueprintSnapshotEntity entity, RtEntityTcDto seed, CkTypeGraph? ckType)
+    {
+        if (ckType == null)
+        {
+            // Completed by the second capture, when the CK model of the type is installed.
+            return;
+        }
+
+        foreach (var attribute in ckType.AllAttributes.Values)
+        {
+            var seedAttribute = seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId));
+            var value = BlueprintEntityComparer.EffectiveSeedValue(attribute, seedAttribute);
+            if (value != null && attribute.AttributeName != AppliedAtAttribute)
+            {
+                entity.Attributes.Add(CreateAttribute(tenantId, attribute, false, null, true, value));
+            }
+        }
+    }
+
+    private void AddChangedAttributes(string tenantId, BlueprintSnapshotEntity entity, RtEntityTcDto seed, RtEntity existing,
+        CkTypeGraph ckType, BlueprintSnapshotInput input)
+    {
+        var kept = SeedBlankingDetector.Detect(seed, existing, ImportRtModelCommand.SelectGuardedAttributes(ckType))
+            .Select(f => f.Attribute.AttributeName)
+            .Where(name => !input.IsBlankingConfirmed(existing.RtId, name))
+            .ToHashSet(StringComparer.Ordinal);
+        var changed = BlueprintEntityComparer.Compare(seed, existing, ckType,
+            v => ImportRtModelCommand.ToTransportValue(ckCacheService, tenantId, v),
+            id => ResolveEnum(tenantId, id), id => ResolveRecord(tenantId, id));
+        foreach (var name in changed.Select(c => c.AttributeName).Where(n => !kept.Contains(n)))
+        {
+            var attribute = ckType.AllAttributes.Values.First(a => a.AttributeName == name);
+            var hadValue = existing.Attributes.TryGetValue(name, out var before);
+            entity.Attributes.Add(CreateAttribute(tenantId, attribute, hadValue, before, true,
+                BlueprintEntityComparer.EffectiveSeedValue(attribute,
+                    seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)))));
+        }
+    }
+
+    /// <summary>The time of the update is not known yet, so the written value of the applied-at stamp stays empty.</summary>
+    private static void AddStamps(BlueprintSnapshotEntity entity, RtEntity existing, string targetSource, bool locked)
+    {
+        foreach (var name in StampAttributes)
+        {
+            var hadValue = existing.Attributes.TryGetValue(name, out var before);
+            entity.Attributes.RemoveAll(a => a.Name == name);
+            entity.Attributes.Add(new BlueprintSnapshotAttribute
+            {
+                Name = name,
+                HadValue = hadValue,
+                Before = hadValue && before != null ? JsonSerializer.SerializeToElement(before) : null,
+                IsWritten = true,
+                Written = name switch
+                {
+                    SourceAttribute => JsonSerializer.SerializeToElement(targetSource),
+                    LockedAttribute => JsonSerializer.SerializeToElement(locked),
+                    _ => null
+                }
+            });
+        }
+    }
+
+    /// <summary>A column of an archive with a table can be added but never removed, so the way back is closed.</summary>
+    private void AddArchiveReason(string tenantId, RtEntityTcDto seed, RtEntity existing, CkTypeGraph ckType,
+        List<BlueprintIrreversibleReason> reasons)
+    {
+        if (!ArchiveDefinitionGuard.IsArchive(ckCacheService, tenantId, seed.CkTypeId, out _))
+        {
+            return;
+        }
+
+        var name = existing.RtWellKnownName ?? KeyOf(existing.RtId);
+        // TakeColumnAdditions takes the added columns out of the entity it gets, so it works on a copy.
+        var copy = new RtEntityTcDto
+        {
+            RtId = seed.RtId,
+            CkTypeId = seed.CkTypeId,
+            Attributes = seed.Attributes.Select(a => new RtAttributeTcDto { Id = a.Id, Value = a.Value }).ToList()
+        };
+        try
+        {
+            var added = ArchiveDefinitionGuard.TakeColumnAdditions(ckCacheService, tenantId, ckType, existing, copy);
+            if (added.Count > 0)
+            {
+                reasons.Add(new BlueprintIrreversibleReason
+                {
+                    Cause = BlueprintIrreversibleCause.ArchiveChange,
+                    Subject = name,
+                    Message = $"The update adds the column(s) {string.Join(", ", added.Select(c => c.Key))} to archive " +
+                              $"'{name}'; a column of an archive with a table cannot be removed again."
+                });
+            }
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            reasons.Add(new BlueprintIrreversibleReason
+            {
+                Cause = BlueprintIrreversibleCause.ArchiveChange,
+                Subject = name,
+                Message = $"The change of archive '{name}' cannot be applied to an archive with a table."
+            });
+        }
+    }
+
+    private async Task AddSeedAssociationsAsync(IRuntimeRepository repository, IOctoSession session,
+        IReadOnlyList<RtEntityTcDto> imports, Dictionary<string, RtEntity> stored,
+        Dictionary<string, BlueprintSnapshotEntity> entities, CancellationToken cancellationToken)
+    {
+        // One query per role over all origins, as the import does.
+        var edges = imports.SelectMany(e => (e.Associations ?? []).Select(a => (Origin: e, Association: a)));
+        foreach (var role in edges.GroupBy(e => e.Association.RoleId))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var origins = role.Where(e => stored.ContainsKey(KeyOf(e.Origin.RtId)))
+                .Select(e => new RtEntityId(e.Origin.CkTypeId, e.Origin.RtId)).Distinct().ToList();
+            var existing = new List<RtAssociation>();
+            if (origins.Count > 0)
+            {
+                var resultSet = await repository.GetRtAssociationsAsync(session, origins,
+                    RtAssociationExtendedQueryOptions.Create(GraphDirections.Outbound, role.Key)).ConfigureAwait(false);
+                existing.AddRange(resultSet.Values.SelectMany(r => r.Items));
+            }
+
+            foreach (var (origin, association) in role)
+            {
+                var current = existing.Where(e => e.OriginRtId.Equals(origin.RtId)).ToList();
+                if (current.Any(e => e.TargetRtId.Equals(association.TargetRtId)))
+                {
+                    continue;
+                }
+
+                var target = entities[KeyOf(origin.RtId)].Associations;
+                target.Add(new BlueprintSnapshotAssociation
+                {
+                    RoleId = role.Key.ToString(),
+                    OriginCkTypeId = origin.CkTypeId.ToString(),
+                    OriginRtId = KeyOf(origin.RtId),
+                    TargetCkTypeId = association.TargetCkTypeId.ToString(),
+                    TargetRtId = KeyOf(association.TargetRtId),
+                    ExistsAfter = true
+                });
+                if (IsToOne(repository.TenantId, origin.CkTypeId, role.Key))
+                {
+                    target.AddRange(current.Select(e => ToSnapshot(e, existsAfter: false)));
+                }
+            }
+        }
+    }
+
+    private bool IsToOne(string tenantId, RtCkId<CkTypeId> originType, RtCkId<CkAssociationRoleId> roleId) =>
+        ckCacheService.TryGetRtCkType(tenantId, originType, out var ckType) && ckType != null &&
+        ckType.Associations.Out.All.FirstOrDefault(a => a.CkRoleId.ToRtCkId() == roleId)?.Multiplicity
+            is MultiplicitiesDto.One or MultiplicitiesDto.ZeroOrOne;
+
+    private static BlueprintSnapshotAssociation ToSnapshot(RtAssociation association, bool existsAfter) => new()
+    {
+        RoleId = association.AssociationRoleId?.ToString() ?? string.Empty,
+        OriginCkTypeId = association.OriginCkTypeId.ToString(),
+        OriginRtId = KeyOf(association.OriginRtId),
+        TargetCkTypeId = association.TargetCkTypeId.ToString(),
+        TargetRtId = KeyOf(association.TargetRtId),
+        ExistedBefore = true,
+        ExistsAfter = existsAfter
+    };
+
+    private async Task<BlueprintSnapshotEntity> CaptureDeletedAsync(IRuntimeRepository repository, IOctoSession session,
+        RtCkId<CkTypeId> ckTypeId, RtEntity existing)
+    {
+        var tenantId = repository.TenantId;
+        ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var ckType);
+        var entity = new BlueprintSnapshotEntity
+        {
+            CkTypeId = ckTypeId.ToString(),
+            RtId = KeyOf(existing.RtId),
+            WellKnownName = existing.RtWellKnownName,
+            Action = BlueprintSnapshotAction.Deleted,
+            CreatedAt = existing.RtCreationDateTime
+        };
+        foreach (var (name, value) in existing.Attributes)
+        {
+            var attribute = ckType?.AllAttributes.Values.FirstOrDefault(a => a.AttributeName == name);
+            entity.Attributes.Add(CreateAttribute(tenantId, attribute, true, value, false, null, name));
+        }
+
+        var associations = await repository.GetRtAssociationsAsync(session, new RtEntityId(ckTypeId, existing.RtId),
+            RtAssociationExtendedQueryOptions.Create(GraphDirections.Any)).ConfigureAwait(false);
+        entity.Associations.AddRange(associations.Items.Select(a => ToSnapshot(a, existsAfter: false)));
+        return entity;
+    }
+
+    /// <summary>
+    /// The update before this one failed half way. Where the tenant still holds what that run wrote, its original values
+    /// are the ones to go back to; a value somebody changed since is not touched.
+    /// </summary>
+    private void TakeOverPending(string tenantId, BlueprintSnapshot pending,
+        Dictionary<string, BlueprintSnapshotEntity> entities, Dictionary<string, RtEntity> stored)
+    {
+        foreach (var old in pending.Entities)
+        {
+            stored.TryGetValue(old.RtId, out var current);
+            if (old.Action == BlueprintSnapshotAction.Deleted)
+            {
+                if (current == null)
+                {
+                    entities[old.RtId] = old;
+                }
+
+                continue;
+            }
+
+            if (current == null)
+            {
+                continue;
+            }
+
+            if (!entities.TryGetValue(old.RtId, out var entity))
+            {
+                entity = new BlueprintSnapshotEntity
+                {
+                    CkTypeId = old.CkTypeId, RtId = old.RtId, WellKnownName = old.WellKnownName, Action = old.Action
+                };
+                entities[old.RtId] = entity;
+            }
+
+            if (old.Action == BlueprintSnapshotAction.Added && entity.Action == BlueprintSnapshotAction.Changed)
+            {
+                entity.Action = BlueprintSnapshotAction.Added;
+            }
+
+            ckCacheService.TryGetRtCkType(tenantId, new RtCkId<CkTypeId>(old.CkTypeId), out var ckType);
+            foreach (var oldAttribute in old.Attributes)
+            {
+                var graph = ckType?.AllAttributes.Values.FirstOrDefault(a => a.AttributeName == oldAttribute.Name);
+                var hasValue = current.Attributes.TryGetValue(oldAttribute.Name, out var value);
+                var now = CreateAttribute(tenantId, graph, hasValue, value, false, null, oldAttribute.Name);
+                if (oldAttribute.Name != AppliedAtAttribute && !SameValue(now.Before, oldAttribute.Written))
+                {
+                    continue;
+                }
+
+                var attribute = entity.Attributes.FirstOrDefault(a => a.Name == oldAttribute.Name);
+                if (attribute == null)
+                {
+                    entity.Attributes.Add(oldAttribute);
+                    continue;
+                }
+
+                attribute.HadValue = oldAttribute.HadValue;
+                attribute.Before = oldAttribute.Before;
+                attribute.IsOmitted = oldAttribute.IsOmitted;
+            }
+
+            entity.Associations.AddRange(old.Associations
+                .Where(a => entity.Associations.All(n => EdgeKey(n) != EdgeKey(a))));
+        }
+    }
+
+    private static bool SameValue(JsonElement? a, JsonElement? b) =>
+        a == null || b == null ? a == null && b == null : JsonElement.DeepEquals(a.Value, b.Value);
+
+    private BlueprintSnapshotAttribute CreateAttribute(string tenantId, CkTypeAttributeGraph? attribute, bool hadValue,
+        object? before, bool isWritten, object? written, string? name = null)
+    {
+        var conversion = new ValueConversion(id => ResolveRecord(tenantId, id), id => ResolveEnum(tenantId, id));
+        return new BlueprintSnapshotAttribute
+        {
+            Name = attribute?.AttributeName ?? name ?? string.Empty,
+            HadValue = hadValue,
+            Before = hadValue ? conversion.ToJson(ImportRtModelCommand.ToTransportValue(ckCacheService, tenantId, before), attribute) : null,
+            IsWritten = isWritten,
+            Written = isWritten ? conversion.ToJson(written, attribute, isSeed: true) : null,
+            IsProtected = conversion.HasSecret || attribute is { IsReadableOutsideMethod: false },
+            IsOmitted = conversion.HasOmitted
+        };
+    }
+
+    /// <summary>
+    /// Transport value to JSON. Record members are an object by attribute id, so two records compare equal whatever the
+    /// order of their members. An encrypted secret keeps its envelope; any other secret text is left out.
+    /// </summary>
+    private sealed class ValueConversion(
+        Func<RtCkId<CkRecordId>, CkRecordGraph?> resolveRecord,
+        Func<CkId<CkEnumId>, CkEnumGraph?> resolveEnum)
+    {
+        public bool HasSecret { get; private set; }
+
+        public bool HasOmitted { get; private set; }
+
+        public JsonElement? ToJson(object? value, CkTypeAttributeGraph? attribute, bool isSeed = false)
+        {
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                Write(writer, value, attribute, isSeed);
+            }
+
+            var element = JsonDocument.Parse(buffer.WrittenMemory.ToArray()).RootElement;
+            return element.ValueKind == JsonValueKind.Null ? null : element;
+        }
+
+        private void Write(Utf8JsonWriter writer, object? value, CkTypeAttributeGraph? attribute, bool isSeed)
+        {
+            if (value is RtSecretValue || attribute?.ValueType == AttributeValueTypesDto.Secret)
+            {
+                WriteSecret(writer, value);
+                return;
+            }
+
+            switch (value)
+            {
+                case null:
+                    writer.WriteNullValue();
+                    return;
+                case RtRecordTcDto record:
+                    WriteRecord(writer, record, isSeed);
+                    return;
+                case string or byte[] or JsonElement:
+                    break;
+                case System.Collections.IEnumerable items:
+                    writer.WriteStartArray();
+                    foreach (var item in items)
+                    {
+                        Write(writer, item, null, isSeed);
+                    }
+
+                    writer.WriteEndArray();
+                    return;
+            }
+
+            if (attribute != null)
+            {
+                var prepared = isSeed ? BlueprintEntityComparer.ConvertLikeTheImport(attribute, value) : value;
+                value = BlueprintEntityComparer.Normalise(prepared, attribute, resolveEnum);
+            }
+
+            if (value == null)
+            {
+                writer.WriteNullValue();
+            }
+            else
+            {
+                JsonSerializer.Serialize(writer, value, value.GetType(), RtSystemTextJsonSerializer.Default);
+            }
+        }
+
+        private void WriteRecord(Utf8JsonWriter writer, RtRecordTcDto record, bool isSeed)
+        {
+            var graph = resolveRecord(record.CkRecordId);
+            writer.WriteStartObject();
+            writer.WriteString("ckRecordId", record.CkRecordId.ToString());
+            writer.WriteStartObject("attributes");
+            foreach (var member in record.Attributes.Where(a => a.Value != null))
+            {
+                writer.WritePropertyName(member.Id.ToString());
+                var memberGraph = graph?.AllAttributes.Values.FirstOrDefault(a => a.CkAttributeId.ToRtCkId().Equals(member.Id));
+                if (memberGraph is { IsReadableOutsideMethod: false })
+                {
+                    HasSecret = true;
+                }
+
+                Write(writer, member.Value, memberGraph, isSeed);
+            }
+
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+
+        private void WriteSecret(Utf8JsonWriter writer, object? value)
+        {
+            HasSecret = true;
+            if (value is RtSecretValue { IsProtected: true } secret)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("secretEnvelope", secret.Envelope);
+                if (secret.SetAt is { } setAt)
+                {
+                    writer.WriteString("setAt", setAt);
+                }
+
+                writer.WriteEndObject();
+                return;
+            }
+
+            if (value != null && value is not "")
+            {
+                HasOmitted = true;
+            }
+
+            writer.WriteNullValue();
+        }
+    }
+}

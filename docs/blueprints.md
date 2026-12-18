@@ -818,7 +818,8 @@ the bare element name), `FindAttributes` returns every attribute of an entity th
 accept exactly the same ids, so a value the guard overlooks cannot be one the comparison acts on; an entity with a
 duplicate attribute is refused by both (which value the import keeps is not defined).
 
-Updates do not create a tenant backup — take an external snapshot (e.g. the platform's tenant dump/backup jobs) beforehand if you need a safety net.
+An update saves the values it overwrites before its first change and says whether it can be undone, see
+[Backup of an update](#backup-of-an-update).
 
 ### Archive columns a seed adds
 
@@ -1199,9 +1200,40 @@ the last-applied blueprint, the overload taking a `blueprintName` describes the 
 On the API surface both `blueprints.updateInfo` / `blueprints.current` (GraphQL) and
 `GET blueprints/updates` / `GET blueprints/current` (REST) accept an optional `blueprintName`.
 
-## Backup and Rollback
+## Backup of an update
 
-The blueprint-level backup/rollback feature was removed: updates never create tenant snapshots, and there is no `RollbackAsync`. Tenant-level safety nets are the infrastructure layer's job — use the platform's tenant dump/restore jobs (bot services) or database-level snapshots instead.
+Since AB#11302 `ApplyUpdateAsync` saves what it overwrites before its first change, as `System/BlueprintBackup` in the
+tenant. There is no rollback command yet (AB#11303); the only way back today is a restore of the whole tenant.
+
+**Saved** are the versions (blueprint and CK models), the mode and, per entity the update writes or deletes: each changed
+attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
+deleted entity is saved whole. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
+
+**No backup, no update.** If the backup cannot be saved, nothing is changed and `SnapshotErrorCode` is
+`BLUEPRINT_SNAPSHOT_FAILED` or `BLUEPRINT_SNAPSHOT_TOO_LARGE`. `BlueprintUpdateOptions.Snapshot = AllowWithout` runs the
+update anyway; take a tenant dump first. The backup is a transaction of its own: CK import, migration and seed import cannot
+share one with it. Before the seed is written the backup is completed with the types and attributes of the new CK models; if
+that fails, no entity is written, but CK models the update raised stay installed.
+
+**Installs** (`ApplyBlueprintAsync`) save a backup for every installed blueprint they change only with
+`BlueprintApplyOptions.Snapshot = Required`. The default is `Off`, so blueprints that services apply at start are unaffected.
+
+**Verdict.** Preview, dry run and result carry `Reversibility` with one reason per cause: a CK migration with steps (judged
+without counting the entities it finds), Migration mode, a column added to an archive that has a table, a previous blueprint
+version that does not accept the new CK models or cannot be read, a backup that is too large, an update without a backup. An
+update that cannot be undone still runs; it needs no confirmation.
+
+**Repeated update.** The backup of a failed update stays `Pending`. The next attempt takes its original values over where the
+tenant still holds what the failed one wrote.
+
+**Retention and limits** (configuration section `BlueprintSnapshots`): `KeepPerBlueprint` (5), `MaxDocumentBytes`
+(15,000,000; a larger backup is split into several documents), `MaxTotalBytes` (150,000,000). Uninstalling the blueprint
+deletes its backups.
+
+**Protection.** A backup can hold personal data and secrets. `SnapshotJson` is on the list `WithheldAttributeValues`: GraphQL,
+queries, filters and exports do not return it, and its content is never logged. An encrypted Secret is kept in its encrypted
+form; after its key was removed from the key ring it cannot be read any more. A Secret still stored as plain text is not
+saved and is listed in `NotRestorable`. A **tenant dump contains the backups** like the entities themselves.
 
 ## Blueprint History
 
@@ -1225,10 +1257,10 @@ services.AddBlueprintCatalogs(options =>
 });
 
 services.AddRuntimeEngine();             // pulls in IBlueprintService et al.
-services.AddMongoBlueprintSupport();     // wires MongoDB-backed history + installations + backups
+services.AddMongoBlueprintSupport();     // wires MongoDB-backed history + installations
 ```
 
-The blueprint service ships in `Runtime.Engine`. The MongoDB-backed history / installations / backup persistence ships in `Runtime.Engine.MongoDb` and is registered with `AddMongoBlueprintSupport()`. For in-memory-only setups (unit tests), `AddRuntimeEngine()` registers in-memory defaults.
+The blueprint service ships in `Runtime.Engine`. The backups of updates are stored through the runtime repository (`EntityBlueprintSnapshotStore`, registered by `AddRuntimeEngine()`). The MongoDB-backed history / installations persistence ships in `Runtime.Engine.MongoDb` and is registered with `AddMongoBlueprintSupport()`. For in-memory-only setups (unit tests), `AddRuntimeEngine()` registers in-memory defaults.
 
 ## Service-Managed Blueprints (`System.*`)
 
@@ -1364,4 +1396,4 @@ See `octo-cli/docs/cli-usage-examples.md`, "Blueprints", for the exact argument 
 4. **Lock managed entities.** Default `rtBlueprintLocked` is `true`; only override to `false` when you genuinely intend the user to take ownership immediately. An unlocked seed entity is created once and then belongs to the tenant: no update changes it and none brings it back after a delete. Keep entities the product needs (the rules a feature depends on) locked and unlock only defaults the tenant is meant to edit or remove.
 5. **Migration scripts for breaking changes.** Schema renames, deletes, and value transformations need an explicit script. Additive changes work via Merge alone.
 6. **Test with `-dr`.** Use `UpdateBlueprint -dr` (dry-run) before applying to production tenants.
-7. **Keep backups.** Blueprint updates do not snapshot the tenant — rely on the infrastructure-level tenant dump/restore jobs or database snapshots before risky updates.
+7. **Keep backups.** An update saves only the values it overwrites. Take a tenant dump before an update that the preview calls not reversible.

@@ -1,0 +1,454 @@
+using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
+using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
+using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.Repositories;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
+using Microsoft.Extensions.Logging;
+
+namespace Meshmakers.Octo.Runtime.Engine.Blueprints;
+
+/// <summary>AB#11302: the part of the blueprint service that saves the values an update overwrites.</summary>
+internal partial class BlueprintService
+{
+    /// <summary>FromVersion of a snapshot when no version of the blueprint was in effect.</summary>
+    private const string NoPreviousVersion = "none";
+
+    private const string InstallMode = "Install";
+
+    private const string WithoutSnapshotHint =
+        "Nothing was changed. To run it anyway, repeat it with the option AllowWithoutSnapshot; there is then no way back " +
+        "except a restore of the whole tenant, so take a tenant dump first.";
+
+    /// <summary>The preview of an update together with what the apply needs of it.</summary>
+    private sealed class UpdatePlan
+    {
+        public BlueprintUpdateDiff? Diff { get; set; }
+
+        public BlueprintMetaRootDto? TargetBlueprint { get; set; }
+
+        public BlueprintId? PreviousVersion { get; set; }
+
+        public SnapshotPlan? Snapshot { get; set; }
+    }
+
+    /// <summary>A snapshot that is prepared but not saved, or the reason why there is none.</summary>
+    private sealed class SnapshotPlan
+    {
+        public required BlueprintSnapshot Snapshot { get; init; }
+
+        /// <summary>Snapshot of the update before this one, when that one did not finish.</summary>
+        public BlueprintSnapshot? Pending { get; init; }
+
+        public string? ErrorCode { get; set; }
+
+        public string? Error { get; set; }
+
+        public bool MigratesData => Snapshot.Reversibility.Reasons.Any(r => r.Cause == BlueprintIrreversibleCause.CkMigration);
+    }
+
+    private BlueprintSnapshotBuilder SnapshotBuilder => new(_ckCacheService);
+
+    /// <summary>Prepares the snapshot of an update from the diff of its preview. Read-only.</summary>
+    private async Task PlanUpdateSnapshotAsync(string tenantId, BlueprintId targetVersion, BlueprintUpdateMode mode,
+        BlueprintUpdateOptions options, UpdatePlan plan, BlueprintUpdatePreview preview, CancellationToken cancellationToken)
+    {
+        if (_snapshotStore == null || plan.TargetBlueprint == null || options.Snapshot == BlueprintSnapshotMode.Off)
+        {
+            return;
+        }
+
+        try
+        {
+            var repository = await _runtimeRepositoryProvider.GetRepositoryAsync(tenantId, cancellationToken)
+                                 .ConfigureAwait(false)
+                             ?? throw new InvalidOperationException($"No runtime repository available for tenant {tenantId}");
+
+            var input = new BlueprintSnapshotInput { Imports = [], TargetSource = targetVersion.FullName };
+            if (mode != BlueprintUpdateMode.Migration && plan.Diff != null)
+            {
+                ApplyConflictOverrides(plan.Diff, options.ConflictResolutions ?? [], mode, new BlueprintUpdateResult());
+                var imports = SelectImports(plan.Diff, mode);
+                if (BlueprintStreamDataGate.ContainsStreamData([], imports)
+                    && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
+                {
+                    BlueprintStreamDataGate.RemoveStreamDataEntities(imports, targetVersion);
+                }
+
+                input = ToSnapshotInput(plan.Diff, imports, mode, options, targetVersion);
+            }
+
+            plan.Snapshot = await PlanSnapshotAsync(repository, plan.PreviousVersion, targetVersion, mode.ToString(), input,
+                plan.TargetBlueprint.CkModelDependencies ?? [], cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogError(e, "Could not prepare the snapshot of {BlueprintId} for tenant {TenantId}", targetVersion, tenantId);
+            plan.Snapshot = new SnapshotPlan
+            {
+                Snapshot = NewSnapshot(plan.PreviousVersion, targetVersion, mode.ToString()),
+                ErrorCode = BlueprintSnapshotErrorCodes.Failed,
+                Error = $"The values the update overwrites could not be read: {e.Message}"
+            };
+        }
+
+        preview.Reversibility = plan.Snapshot.Snapshot.Reversibility;
+        preview.SnapshotError = plan.Snapshot.Error;
+        preview.NotRestorable.AddRange(NotRestorable(plan.Snapshot.Snapshot));
+        preview.Warnings.AddRange(DescribeReversibility(preview.Reversibility, preview.NotRestorable));
+    }
+
+    private async Task<SnapshotPlan> PlanSnapshotAsync(IRuntimeRepository repository, BlueprintId? previousVersion,
+        BlueprintId targetVersion, string mode, BlueprintSnapshotInput input,
+        IReadOnlyCollection<CkModelIdVersionRange> ckDependencies, CancellationToken cancellationToken)
+    {
+        var tenantId = repository.TenantId;
+        var snapshot = NewSnapshot(previousVersion, targetVersion, mode);
+        var pending = await FindPendingSnapshotAsync(tenantId, snapshot, cancellationToken).ConfigureAwait(false);
+        var capture = await SnapshotBuilder.CaptureAsync(repository, input, pending, cancellationToken).ConfigureAwait(false);
+        snapshot.Entities = capture.Entities;
+
+        if (BlueprintStreamDataGate.ContainsStreamData(ckDependencies, [])
+            && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        {
+            ckDependencies = BlueprintStreamDataGate.WithoutStreamDataModel(ckDependencies);
+        }
+
+        var judge = new BlueprintReversibilityJudge(_blueprintCatalogManager, _runtimeRepositoryProvider,
+            _ckModelUpgradeService, _ckCatalogService, _migrationContentProvider);
+        var judgement = await judge.JudgeAsync(tenantId, previousVersion, ckDependencies, cancellationToken)
+            .ConfigureAwait(false);
+        snapshot.CkModelsBefore = judgement.CkModelsBefore;
+        snapshot.CkModelsAfter = judgement.CkModelsAfter;
+
+        var reasons = snapshot.Reversibility.Reasons;
+        if (previousVersion == null)
+        {
+            reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.PreviousVersionUnavailable,
+                targetVersion.Name, $"No version of {targetVersion.Name} is installed, so there is no version to go back to."));
+        }
+
+        if (mode == nameof(BlueprintUpdateMode.Migration))
+        {
+            reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.MigrationMode, targetVersion.FullName,
+                "Migration mode runs a script of the blueprint; what it changes is not saved."));
+        }
+
+        reasons.AddRange(judgement.Reasons);
+        reasons.AddRange(capture.ArchiveReasons);
+
+        if (pending != null)
+        {
+            // What the unfinished update did to the CK models and archives stays true for this one.
+            foreach (var (model, version) in pending.CkModelsBefore)
+            {
+                snapshot.CkModelsBefore[model] = version;
+            }
+
+            reasons.AddRange(pending.Reversibility.Reasons
+                .Where(old => reasons.All(r => r.Cause != old.Cause || r.Subject != old.Subject)).ToList());
+        }
+
+        var plan = new SnapshotPlan { Snapshot = snapshot, Pending = pending };
+        try
+        {
+            _snapshotStore!.EnsureStorable(snapshot);
+        }
+        catch (BlueprintSnapshotTooLargeException e)
+        {
+            reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.SnapshotTooLarge,
+                targetVersion.FullName, $"Not reversible, backup too large: {e.Message}"));
+            plan.ErrorCode = BlueprintSnapshotErrorCodes.TooLarge;
+            plan.Error = e.Message;
+        }
+
+        return plan;
+    }
+
+    private static BlueprintSnapshot NewSnapshot(BlueprintId? previousVersion, BlueprintId targetVersion, string mode) => new()
+    {
+        BlueprintName = targetVersion.Name,
+        FromVersion = previousVersion?.Version.ToString() ?? NoPreviousVersion,
+        ToVersion = targetVersion.Version.ToString() ?? string.Empty,
+        Mode = mode,
+        CreatedAt = DateTime.UtcNow
+    };
+
+    /// <summary>The newest snapshot, when its update started from the version still in effect and did not finish.</summary>
+    private async Task<BlueprintSnapshot?> FindPendingSnapshotAsync(string tenantId, BlueprintSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var newest = (await _snapshotStore!.ListAsync(tenantId, snapshot.BlueprintName, cancellationToken)
+            .ConfigureAwait(false)).FirstOrDefault();
+        return newest is { State: BlueprintSnapshotState.Pending } && newest.FromVersion == snapshot.FromVersion
+            ? await _snapshotStore.GetAsync(tenantId, newest.Id, cancellationToken).ConfigureAwait(false)
+            : null;
+    }
+
+    /// <summary>
+    /// Saves a prepared snapshot before the first change. Returns the error that stops the operation, or null; without a
+    /// snapshot (the caller accepts that) the reason is added to the verdict.
+    /// </summary>
+    private async Task<(string Code, string Message)?> SaveSnapshotAsync(string tenantId, SnapshotPlan plan,
+        BlueprintSnapshotMode mode, CancellationToken cancellationToken)
+    {
+        if (plan.Error == null)
+        {
+            try
+            {
+                await _snapshotStore!.SaveAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                _logger.LogError(e, "Could not save the snapshot of {BlueprintName} for tenant {TenantId}",
+                    plan.Snapshot.BlueprintName, tenantId);
+                plan.ErrorCode = BlueprintSnapshotErrorCodes.Failed;
+                plan.Error = e.Message;
+            }
+        }
+
+        if (mode == BlueprintSnapshotMode.AllowWithout)
+        {
+            plan.Snapshot.Reversibility.Reasons.Add(BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot,
+                plan.Snapshot.BlueprintName, $"The update ran without a backup, as requested: {plan.Error}"));
+            return null;
+        }
+
+        return (plan.ErrorCode!,
+            $"{plan.ErrorCode}: the backup of the values that '{plan.Snapshot.BlueprintName}-{plan.Snapshot.ToVersion}' " +
+            $"overwrites could not be saved: {plan.Error} {WithoutSnapshotHint}");
+    }
+
+    /// <summary>
+    /// Right before the seed is written: completes the snapshot with the types and attributes the CK models of this
+    /// operation brought and with edits made since it was taken. Throws when that cannot be saved.
+    /// </summary>
+    private async Task CompleteSnapshotAsync(IRuntimeRepository repository, SnapshotPlan? plan, BlueprintSnapshotInput input,
+        CancellationToken cancellationToken)
+    {
+        if (plan == null || plan.Snapshot.Id.Length == 0)
+        {
+            return;
+        }
+
+        var capture = await SnapshotBuilder.CaptureAsync(repository, input, plan.Pending, cancellationToken)
+            .ConfigureAwait(false);
+        var changed = BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
+        foreach (var reason in capture.ArchiveReasons.Where(n => plan.Snapshot.Reversibility.Reasons
+                     .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList())
+        {
+            plan.Snapshot.Reversibility.Reasons.Add(reason);
+            changed = true;
+        }
+
+        if (changed)
+        {
+            await _snapshotStore!.SaveAsync(repository.TenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>After a successful operation: marks the snapshot and deletes the old ones. Failures are warnings.</summary>
+    private async Task FinishSnapshotAsync(string tenantId, SnapshotPlan? plan, Action<string> warn,
+        CancellationToken cancellationToken)
+    {
+        if (plan == null || plan.Snapshot.Id.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await _snapshotStore!.MarkCompletedAsync(tenantId, plan.Snapshot.Id, cancellationToken).ConfigureAwait(false);
+            await _snapshotStore.PruneAsync(tenantId, plan.Snapshot.BlueprintName,
+                Math.Max(1, _snapshotOptions.KeepPerBlueprint), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogWarning(e, "Could not finish snapshot {SnapshotId} of tenant {TenantId}", plan.Snapshot.Id, tenantId);
+            warn($"The backup '{plan.Snapshot.Id}' is saved, but it could not be marked as completed or old backups could " +
+                 $"not be deleted: {e.Message}");
+        }
+    }
+
+    private async Task RemoveSnapshotsAsync(string tenantId, string blueprintName, List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        if (_snapshotStore == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _snapshotStore.PruneAsync(tenantId, blueprintName, 0, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            _logger.LogWarning(e, "Could not delete the snapshots of {BlueprintName} in tenant {TenantId}", blueprintName, tenantId);
+            warnings.Add($"The backups of '{blueprintName}' could not be deleted: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Saves a snapshot for every installed blueprint an install changes, before anything is written. Returns the plans by
+    /// blueprint name; an error is added to <paramref name="operationResult" />.
+    /// </summary>
+    private async Task<Dictionary<string, SnapshotPlan>> SaveInstallSnapshotsAsync(string tenantId, BlueprintId rootId,
+        BlueprintApplyOptions options, BlueprintResolutionResult resolution, Dictionary<string, BlueprintId> keptDependencies,
+        IReadOnlyDictionary<string, string> variables, IReadOnlyCollection<CkModelIdVersionRange> ckDependencies,
+        OperationResult operationResult, CancellationToken cancellationToken)
+    {
+        var plans = new Dictionary<string, SnapshotPlan>(StringComparer.Ordinal);
+        if (_snapshotStore == null || options.Snapshot == BlueprintSnapshotMode.Off)
+        {
+            return plans;
+        }
+
+        var repository = await _runtimeRepositoryProvider.GetRepositoryAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        if (repository == null)
+        {
+            operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, SnapshotMessageNumber,
+                $"{BlueprintSnapshotErrorCodes.Failed}: no runtime repository available for tenant {tenantId}. Nothing was changed."));
+            return plans;
+        }
+
+        var seeds = await SelectSeedsToImportAsync(tenantId, rootId, options.Force, resolution.InstallOrder, keptDependencies,
+            cancellationToken).ConfigureAwait(false);
+        foreach (var (blueprint, _) in seeds)
+        {
+            var installed = await _installations.GetByBlueprintNameAsync(tenantId, blueprint.BlueprintId.Name, cancellationToken)
+                .ConfigureAwait(false);
+            if (installed == null)
+            {
+                continue;
+            }
+
+            SnapshotPlan plan;
+            try
+            {
+                var input = new BlueprintSnapshotInput { Imports = [], TargetSource = blueprint.BlueprintId.FullName };
+                var paths = BlueprintSeedData.ResolvePaths(blueprint);
+                // Findings of the seed are reported by the import itself.
+                var ignored = new OperationResult();
+                var seed = paths.Count == 0
+                    ? null
+                    : await LoadAndTagSeedAsync(blueprint.BlueprintId, paths, variables, ignored, loadedFiles: null,
+                        cancellationToken).ConfigureAwait(false);
+                if (seed != null)
+                {
+                    if (BlueprintStreamDataGate.ContainsStreamData(seed.Dependencies, seed.Entities)
+                        && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
+                    {
+                        BlueprintStreamDataGate.RemoveStreamDataEntities(seed.Entities, blueprint.BlueprintId);
+                    }
+
+                    var stamps = await ExcludeTenantOwnedFromSeedAsync(tenantId, repository, seed, blueprint.BlueprintId,
+                        installed.BlueprintId, variables, ignored, cancellationToken).ConfigureAwait(false);
+                    input = ToSnapshotInput(seed.Entities, stamps, blueprint.BlueprintId);
+                }
+
+                plan = await PlanSnapshotAsync(repository, installed.BlueprintId, blueprint.BlueprintId, InstallMode, input,
+                    ckDependencies, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                _logger.LogError(e, "Could not prepare the snapshot of {BlueprintId} for tenant {TenantId}",
+                    blueprint.BlueprintId, tenantId);
+                plan = new SnapshotPlan
+                {
+                    Snapshot = NewSnapshot(installed.BlueprintId, blueprint.BlueprintId, InstallMode),
+                    ErrorCode = BlueprintSnapshotErrorCodes.Failed,
+                    Error = $"The values the install overwrites could not be read: {e.Message}"
+                };
+            }
+
+            if (await SaveSnapshotAsync(tenantId, plan, options.Snapshot, cancellationToken).ConfigureAwait(false) is { } error)
+            {
+                operationResult.AddMessage(new OperationMessage(MessageLevel.Error, null, SnapshotMessageNumber, error.Message));
+                return plans;
+            }
+
+            plans[blueprint.BlueprintId.Name] = plan;
+        }
+
+        return plans;
+    }
+
+    /// <summary>Message number of an install stopped because its backup could not be saved.</summary>
+    private const int SnapshotMessageNumber = 77;
+
+    /// <summary>Message number of the statement that an install cannot be undone.</summary>
+    private const int NotReversibleMessageNumber = 78;
+
+    private static BlueprintSnapshotInput ToSnapshotInput(IReadOnlyList<RtEntityTcDto> imports,
+        IEnumerable<(RtCkId<CkTypeId> CkTypeId, RtEntity Entity)> stamps, BlueprintId target) => new()
+    {
+        Imports = imports,
+        Stamps = stamps.Select(s => (s.CkTypeId, s.Entity.RtId)).ToList(),
+        TargetSource = target.FullName
+    };
+
+    private static BlueprintSnapshotInput ToSnapshotInput(BlueprintUpdateDiff diff, IReadOnlyList<RtEntityTcDto> imports,
+        BlueprintUpdateMode mode, BlueprintUpdateOptions options, BlueprintId target) => new()
+    {
+        Imports = imports,
+        Stamps = diff.TenantOwnedStamps.Select(s => (s.CkTypeId, s.Entity.RtId)).ToList(),
+        Deletions = SelectDeletions(diff, mode).Select(d => (d.CkTypeId, d.RtId)).ToList(),
+        TargetSource = target.FullName,
+        IsBlankingConfirmed = (rtId, attribute) => options.AllowBlanking ||
+            (options.ConfirmedBlankings?.Any(c => c.RtId == rtId.ToString() &&
+                string.Equals(c.AttributeName, attribute, StringComparison.OrdinalIgnoreCase)) ?? false)
+    };
+
+    /// <summary>Safe adds only, Merge and Full also update; promoted conflicts apply in every mode.</summary>
+    private static List<RtEntityTcDto> SelectImports(BlueprintUpdateDiff diff, BlueprintUpdateMode mode)
+    {
+        var imports = new List<RtEntityTcDto>(diff.EntitiesToAdd);
+        if (mode != BlueprintUpdateMode.Safe)
+        {
+            imports.AddRange(diff.EntitiesToUpdate);
+        }
+
+        imports.AddRange(diff.PromotedConflictUpserts);
+        return imports;
+    }
+
+    /// <summary>Full deletes orphans; promoted DeleteModified conflicts are deleted as well.</summary>
+    private static List<DeletionTarget> SelectDeletions(BlueprintUpdateDiff diff, BlueprintUpdateMode mode)
+    {
+        var deletions = new List<DeletionTarget>();
+        if (mode == BlueprintUpdateMode.Full)
+        {
+            deletions.AddRange(diff.EntitiesToDelete);
+        }
+
+        deletions.AddRange(diff.PromotedConflictDeletions);
+        return deletions;
+    }
+
+    private static IEnumerable<BlueprintNotRestorableAttribute> NotRestorable(BlueprintSnapshot snapshot) =>
+        snapshot.Entities.SelectMany(e => e.Attributes.Where(a => a is { IsOmitted: true, HadValue: true })
+            .Select(a => new BlueprintNotRestorableAttribute
+            {
+                EntityId = e.RtId, CkTypeId = e.CkTypeId, EntityWellKnownName = e.WellKnownName, AttributeName = a.Name
+            }));
+
+    private static IEnumerable<string> DescribeReversibility(BlueprintReversibility? reversibility,
+        IReadOnlyCollection<BlueprintNotRestorableAttribute> notRestorable)
+    {
+        foreach (var reason in reversibility?.Reasons ?? [])
+        {
+            yield return $"This update cannot be undone ({reason.Cause}): {reason.Message}";
+        }
+
+        if (notRestorable.Count > 0)
+        {
+            yield return $"{notRestorable.Count} secret value(s) still stored as plain text are not saved and not restorable: " +
+                         string.Join(", ", notRestorable.Select(a =>
+                             $"{a.CkTypeId}@{a.EntityWellKnownName ?? a.EntityId}/{a.AttributeName}"));
+        }
+    }
+}

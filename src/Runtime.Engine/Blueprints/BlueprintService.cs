@@ -17,6 +17,7 @@ using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Meshmakers.Octo.Runtime.Engine.StreamData;
 
@@ -25,7 +26,7 @@ namespace Meshmakers.Octo.Runtime.Engine.Blueprints;
 /// <summary>
 /// Implements blueprint application to tenants.
 /// </summary>
-internal class BlueprintService : IBlueprintService
+internal partial class BlueprintService : IBlueprintService
 {
     private readonly ICkCacheService _ckCacheService;
     private readonly IBlueprintCatalogManager _blueprintCatalogManager;
@@ -47,6 +48,10 @@ internal class BlueprintService : IBlueprintService
     private readonly IBlueprintCkUpgradeGuard? _ckUpgradeGuard;
     private readonly IReadOnlyList<IBlueprintSeedGuard> _seedGuards;
     private readonly BlueprintArchiveActivator _archiveActivator;
+    private readonly IBlueprintSnapshotStore? _snapshotStore;
+    private readonly BlueprintSnapshotOptions _snapshotOptions;
+    private readonly ICatalogService? _ckCatalogService;
+    private readonly ICkMigrationContentProvider? _migrationContentProvider;
     private readonly ILogger<BlueprintService> _logger;
 
     // System CK attribute identifiers for blueprint tracking.
@@ -84,8 +89,16 @@ internal class BlueprintService : IBlueprintService
         IBlueprintCkUpgradeGuard? ckUpgradeGuard = null,
         IStreamDataTenantServicesProvider? streamDataServices = null,
         IBlueprintDraftValidator? draftValidator = null,
-        IEnumerable<IBlueprintSeedGuard>? seedGuards = null)
+        IEnumerable<IBlueprintSeedGuard>? seedGuards = null,
+        IBlueprintSnapshotStore? snapshotStore = null,
+        IOptions<BlueprintSnapshotOptions>? snapshotOptions = null,
+        ICatalogService? ckCatalogService = null,
+        ICkMigrationContentProvider? migrationContentProvider = null)
     {
+        _snapshotStore = snapshotStore;
+        _snapshotOptions = snapshotOptions?.Value ?? new BlueprintSnapshotOptions();
+        _ckCatalogService = ckCatalogService;
+        _migrationContentProvider = migrationContentProvider;
         _ckCacheService = ckCacheService;
         _blueprintCatalogManager = blueprintCatalogManager;
         _blueprintHistory = blueprintHistory;
@@ -459,6 +472,16 @@ internal class BlueprintService : IBlueprintService
                 }
             }
 
+            // 2d. AB#11302: save what the install overwrites in blueprints that are installed already, before the first
+            //     change. Off unless the caller asks for it, so service-managed applies at start stay as they are.
+            var snapshots = await SaveInstallSnapshotsAsync(tenantId, blueprintId, options, resolution, keptDependencies,
+                variables, aggregatedCkDeps, operationResult, cancellationToken).ConfigureAwait(false);
+            if (operationResult.HasErrors)
+            {
+                await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
+                return BlueprintApplicationResult.Failed(operationResult);
+            }
+
             // 3. Install missing CK model schemas into the tenant. The blueprint contract
             //    promises that ckModelDependencies are auto-imported on apply
             //    (docs/blueprints.md); UpgradeModelsAsync only runs in-place version
@@ -604,7 +627,8 @@ internal class BlueprintService : IBlueprintService
                 {
                     var perBlueprintEntities = await ApplySeedDataForBlueprintAsync(
                         tenantId, blueprint, variables, operationResult, appliedSeedDataFiles,
-                        existing?.BlueprintId, archiveCandidates, cancellationToken)
+                        existing?.BlueprintId, archiveCandidates,
+                        snapshots.GetValueOrDefault(blueprint.BlueprintId.Name), cancellationToken)
                         .ConfigureAwait(false);
 
                     if (operationResult.HasErrors)
@@ -683,7 +707,20 @@ internal class BlueprintService : IBlueprintService
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            return BlueprintApplicationResult.Success(
+            foreach (var snapshot in snapshots.Values)
+            {
+                await FinishSnapshotAsync(tenantId, snapshot,
+                    warning => operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, null,
+                        SnapshotMessageNumber, warning)), cancellationToken).ConfigureAwait(false);
+                foreach (var line in DescribeReversibility(snapshot.Snapshot.Reversibility,
+                             NotRestorable(snapshot.Snapshot).ToList()))
+                {
+                    operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, snapshot.Snapshot.BlueprintName,
+                        NotReversibleMessageNumber, line));
+                }
+            }
+
+            var applied = BlueprintApplicationResult.Success(
                 tenantId,
                 blueprintId,
                 loadedCkModels,
@@ -693,6 +730,13 @@ internal class BlueprintService : IBlueprintService
                 forcedCkBlockers,
                 judgedCkUpdateSet,
                 archiveActivations);
+            applied.Snapshots = snapshots.Values.Select(s => s.Snapshot).Select(s => new BlueprintSnapshotReference
+            {
+                SnapshotId = s.Id.Length == 0 ? null : s.Id,
+                BlueprintName = s.BlueprintName,
+                Reversibility = s.Reversibility
+            }).ToList();
+            return applied;
         }
         catch (Exception ex)
         {
@@ -1223,6 +1267,21 @@ internal class BlueprintService : IBlueprintService
         BlueprintUpdateMode updateMode = BlueprintUpdateMode.Merge,
         CancellationToken cancellationToken = default)
     {
+        var plan = new UpdatePlan();
+        var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
+            .ConfigureAwait(false);
+        await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, new BlueprintUpdateOptions(), plan, preview,
+            cancellationToken).ConfigureAwait(false);
+        return preview;
+    }
+
+    private async Task<BlueprintUpdatePreview> PreviewUpdateCoreAsync(
+        string tenantId,
+        BlueprintId targetVersion,
+        BlueprintUpdateMode updateMode,
+        UpdatePlan plan,
+        CancellationToken cancellationToken)
+    {
         _logger.LogDebug("Previewing update for tenant {TenantId} to version {TargetVersion} with mode {UpdateMode}",
             tenantId, targetVersion, updateMode);
 
@@ -1234,6 +1293,7 @@ internal class BlueprintService : IBlueprintService
         var currentInfo = await _blueprintHistory
             .GetCurrentByBlueprintNameAsync(tenantId, targetVersion.Name, cancellationToken)
             .ConfigureAwait(false);
+        plan.PreviousVersion = currentInfo?.BlueprintId;
 
         if (currentInfo == null)
         {
@@ -1294,6 +1354,8 @@ internal class BlueprintService : IBlueprintService
             }
             return preview;
         }
+
+        plan.TargetBlueprint = targetBlueprint;
 
         // 3b. AB#6871: tenant upgrade guard - which installed models would the CK models of the target break?
         //     Read-only; reported for every mode, enforced only by ApplyUpdateAsync.
@@ -1371,6 +1433,7 @@ internal class BlueprintService : IBlueprintService
                 tenantId, targetVersion, targetBlueprint, updateMode, currentInfo?.BlueprintId, cancellationToken)
                 .ConfigureAwait(false);
 
+            plan.Diff = diff;
             preview.EntitiesToAdd = diff.ToAdd;
             preview.TenantOwnedSkipped.AddRange(diff.TenantOwnedSkipped);
             preview.TenantOwnedStaysDeleted.AddRange(diff.TenantOwnedStaysDeleted);
@@ -2443,8 +2506,13 @@ internal class BlueprintService : IBlueprintService
                 .ConfigureAwait(false);
 
             // 2. Preview the update first
-            var preview = await PreviewUpdateAsync(tenantId, targetVersion, updateMode, cancellationToken)
+            var plan = new UpdatePlan();
+            var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
                 .ConfigureAwait(false);
+            await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, options, plan, preview, cancellationToken)
+                .ConfigureAwait(false);
+            result.Reversibility = preview.Reversibility;
+            result.NotRestorable.AddRange(preview.NotRestorable);
 
             // 3. Check for blocking conflicts. A conflict that the caller has
             // pre-resolved (anything other than Skip in ConflictResolutions) is
@@ -2614,6 +2682,35 @@ internal class BlueprintService : IBlueprintService
                 }
             }
 
+            // 4a'. AB#11302: save what the update overwrites before its first change. No backup, no update - unless the
+            //      caller accepts that explicitly.
+            if (plan.Snapshot != null)
+            {
+                if (await SaveSnapshotAsync(tenantId, plan.Snapshot, options.Snapshot, cancellationToken)
+                        .ConfigureAwait(false) is { } snapshotError)
+                {
+                    result.Success = false;
+                    result.SnapshotErrorCode = snapshotError.Code;
+                    result.Errors.Add(snapshotError.Message);
+                    await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+                    return result;
+                }
+
+                result.SnapshotId = plan.Snapshot.Snapshot.Id.Length == 0 ? null : plan.Snapshot.Snapshot.Id;
+                result.Warnings.AddRange(DescribeReversibility(result.Reversibility, result.NotRestorable));
+            }
+            else if (_snapshotStore != null && options.Snapshot == BlueprintSnapshotMode.Off)
+            {
+                result.Reversibility = new BlueprintReversibility
+                {
+                    Reasons =
+                    [
+                        BlueprintReversibilityJudge.Reason(BlueprintIrreversibleCause.NoSnapshot, targetVersion.Name,
+                            "The update ran without a backup, as requested.")
+                    ]
+                };
+            }
+
             // 4b. Install missing CK model schemas. A blueprint update may introduce
             //     new ckModelDependencies that the tenant has never seen — auto-import
             //     those before the upgrade step, mirroring ApplyBlueprintAsync. Skipped
@@ -2769,7 +2866,7 @@ internal class BlueprintService : IBlueprintService
                     result.Warnings.Add(
                         "No migration script found - applying seed data with Merge mode (ContinueOnError)");
                     await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, cancellationToken)
+                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, plan.Snapshot, cancellationToken)
                         .ConfigureAwait(false);
                 }
             }
@@ -2777,7 +2874,7 @@ internal class BlueprintService : IBlueprintService
             {
                 // Mode-specific apply against the diff
                 await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                    updateMode, options, result, currentInfo?.BlueprintId, cancellationToken)
+                    updateMode, options, result, currentInfo?.BlueprintId, plan.Snapshot, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -2852,6 +2949,8 @@ internal class BlueprintService : IBlueprintService
                     .ConfigureAwait(false);
 
                 result.NewBlueprintInfo = blueprintInfo;
+                await FinishSnapshotAsync(tenantId, plan.Snapshot, result.Warnings.Add, cancellationToken)
+                    .ConfigureAwait(false);
 
                 _logger.LogInformation(
                     "Update applied successfully: {Added} added, {Updated} updated, {Deleted} deleted",
@@ -2933,6 +3032,7 @@ internal class BlueprintService : IBlueprintService
         BlueprintUpdateOptions options,
         BlueprintUpdateResult result,
         BlueprintId? previousVersion,
+        SnapshotPlan? snapshot,
         CancellationToken cancellationToken)
     {
         var repository = await _runtimeRepositoryProvider
@@ -2979,12 +3079,7 @@ internal class BlueprintService : IBlueprintService
 
         // Build the import set: Safe = Add only; Merge/Full = Add + Update.
         // Promoted KeepBlueprint upserts apply on top regardless of mode.
-        var entitiesToImport = new List<RtEntityTcDto>(diff.EntitiesToAdd);
-        if (mode != BlueprintUpdateMode.Safe)
-        {
-            entitiesToImport.AddRange(diff.EntitiesToUpdate);
-        }
-        entitiesToImport.AddRange(diff.PromotedConflictUpserts);
+        var entitiesToImport = SelectImports(diff, mode);
 
         // AB#7991: stream data off - the archives of the System.StreamData model cannot be imported; report and skip them.
         var skippedStreamDataArchives = new List<BlueprintArchiveCandidate>();
@@ -2994,6 +3089,23 @@ internal class BlueprintService : IBlueprintService
         {
             skippedStreamDataArchives = BlueprintStreamDataGate.RemoveStreamDataEntities(
                 entitiesToImport, targetVersion);
+        }
+
+        // AB#11302: the CK models are installed now; complete the backup before the first entity is written.
+        try
+        {
+            await CompleteSnapshotAsync(repository, snapshot,
+                ToSnapshotInput(diff, entitiesToImport, mode, options, targetVersion), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Could not complete the snapshot of {BlueprintId}", targetVersion);
+            result.SnapshotErrorCode = BlueprintSnapshotErrorCodes.Failed;
+            result.Errors.Add(
+                $"{BlueprintSnapshotErrorCodes.Failed}: the backup could not be completed: {ex.Message} No entity of the " +
+                "blueprint was written; CK models this update raised stay installed. Repeat the update.");
+            result.Success = false;
+            return;
         }
 
         if (entitiesToImport.Count > 0)
@@ -3126,12 +3238,7 @@ internal class BlueprintService : IBlueprintService
 
         // Deletions: Full-mode orphan deletes plus any DeleteModified
         // conflicts the caller explicitly promoted via KeepBlueprint.
-        var deletions = new List<DeletionTarget>();
-        if (mode == BlueprintUpdateMode.Full)
-        {
-            deletions.AddRange(diff.EntitiesToDelete);
-        }
-        deletions.AddRange(diff.PromotedConflictDeletions);
+        var deletions = SelectDeletions(diff, mode);
 
         if (deletions.Count > 0)
         {
@@ -3574,6 +3681,7 @@ internal class BlueprintService : IBlueprintService
         {
             await _installations.RemoveAsync(tenantId, blueprintName, cancellationToken).ConfigureAwait(false);
             await RemoveDeferredSeedAssociationsAsync(tenantId, blueprintName, cancellationToken).ConfigureAwait(false);
+            await RemoveSnapshotsAsync(tenantId, blueprintName, result.Warnings, cancellationToken).ConfigureAwait(false);
         }
         run.RemovedBlueprints.Add(blueprintName);
 
@@ -4478,6 +4586,7 @@ internal class BlueprintService : IBlueprintService
         List<string> appliedSeedDataFiles,
         BlueprintId? previousVersion,
         List<BlueprintArchiveCandidate> archiveCandidates,
+        SnapshotPlan? snapshot,
         CancellationToken cancellationToken)
     {
         var seedDataPaths = BlueprintSeedData.ResolvePaths(blueprint);
@@ -4589,6 +4698,10 @@ internal class BlueprintService : IBlueprintService
                 operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, SeedDataDescription(blueprint), 71,
                     warning));
             }
+
+            await CompleteSnapshotAsync(repository, snapshot,
+                ToSnapshotInput(seedRoot.Entities, tenantOwnedStamps, blueprint.BlueprintId), cancellationToken)
+                .ConfigureAwait(false);
 
             await importCommand.ImportModelAsync(
                 repository, seedRoot, ImportStrategy.Upsert, cancellationToken).ConfigureAwait(false);

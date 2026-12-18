@@ -339,7 +339,7 @@ internal static class BlueprintEntityComparer
         };
     }
 
-    private static object? ConvertLikeTheImport(CkTypeAttributeGraph attribute, object? value)
+    internal static object? ConvertLikeTheImport(CkTypeAttributeGraph attribute, object? value)
     {
         if (value == null || attribute.ValueType == AttributeValueTypesDto.Enum)
         {

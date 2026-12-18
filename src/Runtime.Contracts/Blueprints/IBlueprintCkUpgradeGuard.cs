@@ -109,4 +109,10 @@ public class BlueprintApplyOptions
 
     /// <summary>How a CK update set that would break an installed model is treated. Default: <see cref="BlueprintCkUpgradeGuardMode.Off" />.</summary>
     public BlueprintCkUpgradeGuardMode CkUpgradeGuard { get; set; } = BlueprintCkUpgradeGuardMode.Off;
+
+    /// <summary>
+    /// AB#11302: whether the values the install overwrites in installed blueprints are saved first. Off by default: services
+    /// apply their own blueprints at start; a host that installs for an operator asks for it.
+    /// </summary>
+    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.Off;
 }

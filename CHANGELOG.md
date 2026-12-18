@@ -9,6 +9,15 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#11302** - a blueprint update saves the values it overwrites before its first change (`System/BlueprintBackup`, no CK
+  model change) and says in preview, dry run and result whether it can be undone (`Reversibility`, one reason per cause).
+  **Behaviour change:** an update whose backup cannot be saved or is larger than 150 MB is refused
+  (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`) unless the caller sets
+  `BlueprintUpdateOptions.Snapshot = AllowWithout`; hosts have to offer that option to the operator.
+  `ApplyBlueprintAsync` saves a backup only with `BlueprintApplyOptions.Snapshot = Required`. New public API:
+  `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`. `BlueprintBackup.SnapshotJson` is withheld from
+  every generic read path. Settings: section `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".
+
 - **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
   (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further
   roles for exactly one type - not its derived types, never past a replacement set such as `System.Identity`. Keys use

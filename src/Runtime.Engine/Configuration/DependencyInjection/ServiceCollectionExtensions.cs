@@ -114,6 +114,12 @@ public static class ServiceCollectionExtensions
         // Blueprint services
         services.AddSingleton<ITenantBlueprintHistory, InMemoryTenantBlueprintHistory>();
         services.AddSingleton<ITenantBlueprintInstallations, InMemoryTenantBlueprintInstallations>();
+        // AB#11302: the backups live in the tenant itself; no store of another assembly is needed.
+        services.AddOptions<BlueprintSnapshotOptions>()
+            .Configure<IServiceProvider>((options, serviceProvider) =>
+                serviceProvider.GetService<IConfiguration>()?.GetSection(BlueprintSnapshotOptions.SectionName)
+                    .Bind(options));
+        services.TryAddTransient<IBlueprintSnapshotStore, EntityBlueprintSnapshotStore>();
         services.AddTransient<IBlueprintService, BlueprintService>();
         services.AddTransient<IBlueprintDependencyResolver, BlueprintDependencyResolver>();
         services.AddTransient<IBlueprintMigrationExecutor, BlueprintMigrationExecutor>();

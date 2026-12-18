@@ -148,6 +148,17 @@ public class BlueprintUpdatePreview
     /// otherwise complete. An enforcing apply fails closed in this case.
     /// </summary>
     public string? CkUpgradeGuardError { get; set; }
+
+    /// <summary>
+    /// AB#11302: whether the update can be undone, with one reason per cause; null when it was not judged.
+    /// </summary>
+    public BlueprintReversibility? Reversibility { get; set; }
+
+    /// <summary>Why no backup of the overwritten values can be saved; the update is refused without an explicit option.</summary>
+    public string? SnapshotError { get; set; }
+
+    /// <summary>Attributes whose value is neither saved nor restorable (secrets still stored as plain text).</summary>
+    public List<BlueprintNotRestorableAttribute> NotRestorable { get; set; } = [];
 }
 
 /// <summary>
@@ -450,6 +461,11 @@ public class BlueprintUpdateOptions
     /// never refuses: it reports the blockers.
     /// </summary>
     public BlueprintCkUpgradeGuardMode CkUpgradeGuard { get; set; } = BlueprintCkUpgradeGuardMode.Off;
+
+    /// <summary>
+    /// AB#11302: whether the overwritten values are saved first. By default an update without a backup is refused.
+    /// </summary>
+    public BlueprintSnapshotMode Snapshot { get; set; } = BlueprintSnapshotMode.Required;
 }
 
 /// <summary>
@@ -569,6 +585,18 @@ public class BlueprintUpdateResult
     /// nothing was changed.
     /// </summary>
     public bool CkUpgradeGuardFailed { get; set; }
+
+    /// <summary>AB#11302: id of the backup of the overwritten values; null when none was saved.</summary>
+    public string? SnapshotId { get; set; }
+
+    /// <summary>One of <see cref="BlueprintSnapshotErrorCodes" /> when the update stopped because of its backup.</summary>
+    public string? SnapshotErrorCode { get; set; }
+
+    /// <summary>Whether the update can be undone, with one reason per cause; null when it was not judged.</summary>
+    public BlueprintReversibility? Reversibility { get; set; }
+
+    /// <summary>Attributes whose value is neither saved nor restorable (secrets still stored as plain text).</summary>
+    public List<BlueprintNotRestorableAttribute> NotRestorable { get; set; } = [];
 
     /// <summary>
     /// The installed models the CK update set breaks: the reason of a refusal, the blockers of a dry run, or the

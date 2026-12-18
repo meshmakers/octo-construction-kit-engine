@@ -239,8 +239,8 @@ internal class DataSecurityFilterFactory : IDataSecurityFilterFactory
 
     /// <summary>
     ///     True when the caller may read an open type: a role of every replacement set along the chain (an AuditOnly
-    ///     grant does not widen it); otherwise a role of the broad set or the model roles, or a role an AuditOnly policy
-    ///     grants Read on the type.
+    ///     grant does not widen it); otherwise a role of the broad set or the model roles, a role of the per-type entry
+    ///     of exactly this type (AB#11295), or a role an AuditOnly policy grants Read on the type.
     /// </summary>
     private static bool IsAdmitted(RtDataPolicyTable table, RtDefaultReadPolicy policy,
         RtSecurityContext securityContext, IReadOnlyList<string> selfAndBase)
@@ -252,6 +252,12 @@ internal class DataSecurityFilterFactory : IDataSecurityFilterFactory
         }
 
         if (policy.Admits(models, securityContext.Roles))
+        {
+            return true;
+        }
+
+        // AB#11295: a per-type entry admits exactly the stored type (selfAndBase[0]), never a type derived from it.
+        if (policy.AdmitsType(selfAndBase[0], securityContext.Roles))
         {
             return true;
         }

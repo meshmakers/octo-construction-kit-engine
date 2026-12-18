@@ -9,6 +9,15 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
+  (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further
+  roles for exactly one type - not its derived types, never past a replacement set such as `System.Identity`. Keys use
+  the writer rule's grammar (`Model/Type`, `Model_Type` in an environment variable, versions dropped); the map is merged
+  onto the default, and a key that is not `Model/Type` is refused at start. Default: `System.Ai/KnowledgePage` and
+  `System.Ai/KnowledgePageVersion` admit `KnowledgeLinter`, the role System.Ai.Knowledge gives its lint service account
+  `knowledge-linter`, so the lint and the nightly platform-update adoption keep reading the knowledge pages in Enforce and
+  read nothing else. No other reader changes.
+
 - **AB#8902** - opt-in attribute selection for runtime queries: `RtEntityQueryOptions.SelectedAttributes` (an ordered
   `IList<string>`, `null` = every attribute, as before) and the builder `SelectAttributes(params IEnumerable<string>)`.
   With a selection the MongoDB runtime repository returns the entities with only the selected attributes plus those the

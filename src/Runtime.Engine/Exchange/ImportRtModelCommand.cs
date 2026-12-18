@@ -1491,8 +1491,11 @@ internal class ImportRtModelCommand(
             "points the role at a different target. Sample: {Sample}",
             stale.Count, runtimeRepository.TenantId, string.Join("; ", samples));
 
-        var unlinkedTargets = stale.Select(edge => new TypeWriteTarget(edge.TargetCkTypeId, edge.TargetRtId,
-            TypeWriteAccessGuard.OperationAssociation));
+        var unlinkedTargets = stale
+            .Where(edge => DefaultWriteGuard.IsTokenDeciding(cacheService, runtimeRepository.TenantId,
+                edge.TargetCkTypeId))
+            .Select(edge => new TypeWriteTarget(edge.TargetCkTypeId, edge.TargetRtId,
+                TypeWriteAccessGuard.OperationAssociation));
         await PreflightDefaultWritersAsync(runtimeRepository, _caller, unlinkedTargets).ConfigureAwait(false);
 
         await runtimeRepository.DeleteRtAssociationsByIdAsync(session, stale.Select(e => e.AssociationId))

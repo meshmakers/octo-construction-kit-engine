@@ -97,6 +97,8 @@ public class ImportRtModelCommandToOneUnlinkTests : IDisposable
             A.CallTo(() => Repository.BulkRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtAssociation>>._,
                     A<BulkOperationOptions>._))
                 .Invokes(call => WrittenEdges.AddRange(call.GetArgument<IEnumerable<RtAssociation>>(1)!));
+            A.CallTo(() => Sink.PublishAsync(A<AuditEvent>._, A<CancellationToken>._))
+                .Invokes(call => Events.Add(call.GetArgument<AuditEvent>(0)!));
         }
 
         public IRuntimeRepository Repository { get; } = A.Fake<IRuntimeRepository>();
@@ -108,10 +110,12 @@ public class ImportRtModelCommandToOneUnlinkTests : IDisposable
         public List<RtEntity> Stored { get; } = [];
         public List<RtAssociation> StoredEdges { get; } = [];
         public List<RtAssociation> WrittenEdges { get; } = [];
+        public IAuditEventSink Sink { get; } = A.Fake<IAuditEventSink>();
+        public List<AuditEvent> Events { get; } = [];
 
         public ImportRtModelCommand CreateCommand() =>
             new(NullLogger<ImportRtModelCommand>.Instance, CkCache, Yaml, Json, A.Fake<IRtImportAuditTrail>(),
-                new RtImportOptions(), Resolver, A.Fake<IAuditEventSink>());
+                new RtImportOptions(), Resolver, Sink);
 
         public OctoObjectId Store(string ckType)
         {
@@ -239,6 +243,29 @@ public class ImportRtModelCommandToOneUnlinkTests : IDisposable
             Caller("CommunicationManagement"), TempFile());
 
         harness.StoredEdgeWasReplaced();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EnforceCluster_RepointingAwayFromAnOrdinaryTypeTheCallerMayNotWrite_ReplacesTheEdgeAsBefore(
+        bool asYaml)
+    {
+        var aiModelWritersOnly = new RtDefaultWritePolicy(RtDefaultWriteMode.Enforce, ["TenantManagement"],
+            new Dictionary<string, IReadOnlyList<string>> { ["System.Ai"] = ["Development"] });
+        var harness = new Harness(aiModelWritersOnly);
+        var originRtId = harness.Store(AiAgentConfigType);
+        var ordinaryOldTargetRtId = harness.Store(NotificationType);
+        var newTargetRtId = harness.Store(AiConfigurationType);
+        harness.StoreEdge(originRtId, AiAgentConfigType, UsesAiConfigurationRole, ordinaryOldTargetRtId,
+            NotificationType);
+        var repointing = RepointingOrigin(originRtId, AiAgentConfigType, UsesAiConfigurationRole, newTargetRtId);
+        repointing.Associations![0].TargetCkTypeId = Rt(AiConfigurationType);
+
+        await harness.ImportAsync(repointing, asYaml, Caller("Development"), TempFile());
+
+        harness.StoredEdgeWasReplaced();
+        Assert.Empty(harness.Events);
     }
 
     [Fact]

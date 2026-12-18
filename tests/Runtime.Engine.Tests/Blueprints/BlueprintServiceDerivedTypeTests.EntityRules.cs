@@ -2,11 +2,14 @@ using FakeItEasy;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Blueprints;
+using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
+using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.Runtime.Engine.Blueprints;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -237,8 +240,7 @@ public partial class BlueprintServiceDerivedTypeTests
         }
     }
 
-    private async Task InstallAsync()
-    {
+    private void GivenInstallOrder() =>
         A.CallTo(() => _resolver.ResolveAsync(V2, A<CancellationToken>._)).Returns(new BlueprintResolutionResult
         {
             RootBlueprintId = V2,
@@ -247,6 +249,10 @@ public partial class BlueprintServiceDerivedTypeTests
             InstallOrder = [new BlueprintMetaRootDto { BlueprintId = V2, SeedDataPath = "seed.yaml" }],
             DependencyRanges = new Dictionary<string, List<BlueprintIdVersionRange>>()
         });
+
+    private async Task InstallAsync()
+    {
+        GivenInstallOrder();
 
         var result = await CreateService().ApplyBlueprintAsync(TenantId, V2, force: false, Ct);
 
@@ -388,6 +394,147 @@ public partial class BlueprintServiceDerivedTypeTests
         }
 
         Assert.Equal(expected, written.Select(a => (a.AssociationId, a.OriginCkTypeId, a.TargetCkTypeId)).OrderBy(a => a.AssociationId));
+    }
+
+    private List<RtAssociation> GivenAssociations(params RtAssociation[] associations)
+    {
+        var stored = associations.ToList();
+        A.CallTo(() => _repository.GetRtAssociationsAsync(A<IOctoSession>._, A<RtEntityId>._, A<RtAssociationExtendedQueryOptions>._))
+            .ReturnsLazily((IOctoSession _, RtEntityId id, RtAssociationExtendedQueryOptions options) =>
+            {
+                var set = A.Fake<IResultSet<RtAssociation>>();
+                A.CallTo(() => set.Items).Returns(stored.Where(a => options.Direction == GraphDirections.Outbound
+                    ? a.OriginRtId.Equals(id.RtId) && a.OriginCkTypeId.Equals(id.CkTypeId)
+                    : a.TargetRtId.Equals(id.RtId) && a.TargetCkTypeId.Equals(id.CkTypeId)).Select(Copy).ToList());
+                return Task.FromResult(set);
+            });
+        A.CallTo(() => _repository.DeleteRtAssociationsByIdAsync(A<IOctoSession>._, A<IEnumerable<OctoObjectId>>._))
+            .Invokes((IOctoSession _, IEnumerable<OctoObjectId> ids) =>
+            {
+                var deleted = ids.ToHashSet();
+                stored.RemoveAll(a => deleted.Contains(a.AssociationId));
+            });
+        A.CallTo(() => _repository.BulkRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtAssociation>>._, A<BulkOperationOptions>._))
+            .Invokes((IOctoSession _, IEnumerable<RtAssociation> edges, BulkOperationOptions _) => stored.AddRange(edges.Select(Copy)));
+        return stored;
+
+        static RtAssociation Copy(RtAssociation a) => new()
+        {
+            AssociationId = a.AssociationId, OriginRtId = a.OriginRtId, OriginCkTypeId = a.OriginCkTypeId,
+            TargetRtId = a.TargetRtId, TargetCkTypeId = a.TargetCkTypeId
+        };
+    }
+
+    /// <summary>
+    /// Row 23: the associations have the type the entity is stored with after the import, whether it failed before or after
+    /// its commit (an archive column or formula is changed after it).
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TheImportFails_AssociationsHaveTheStoredType(bool install, bool committed)
+    {
+        _seeds[V1.FullName] = [];
+        _seeds[V2.FullName] = [new(Country, 1, "a"), new(Node, 3, "c")];
+        GivenTenant(Node, 1, "a");
+        GivenTenant(Node, 3, "c");
+        var stored = GivenAssociations(
+            new RtAssociation { AssociationId = Id(101), OriginRtId = Id(1), OriginCkTypeId = Node, TargetRtId = Id(3), TargetCkTypeId = Node },
+            new RtAssociation { AssociationId = Id(102), OriginRtId = Id(3), OriginCkTypeId = Node, TargetRtId = Id(1), TargetCkTypeId = Node });
+        A.CallTo(() => _import.ImportModelAsync(A<IRuntimeRepository>._, A<RtModelRootTcDto>._, A<ImportStrategy>._,
+                A<CancellationToken?>._, A<RtImportBlankingPolicy>._, A<IReadOnlyCollection<RtImportBlankingConfirmation>?>._))
+            .Invokes(() =>
+            {
+                if (committed)
+                {
+                    _tenant.RemoveAll(t => t.RtId.Equals(Id(1)));
+                    GivenTenant(Country, 1, "a");
+                }
+            })
+            .ThrowsAsync(new InvalidOperationException("import failed"));
+
+        string errors;
+        if (install)
+        {
+            GivenInstallOrder();
+            var installed = await CreateService().ApplyBlueprintAsync(TenantId, V2, force: false, Ct);
+            errors = string.Join("; ", installed.OperationResult.Messages.Select(m => m.MessageText));
+        }
+        else
+        {
+            var updated = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge, null, Ct);
+            Assert.False(updated.Success);
+            errors = string.Join("; ", updated.Errors);
+        }
+
+        Assert.Contains("import failed", errors);
+        var type = committed ? Country : Node;
+        Assert.Equal([(Id(101), type, Node), (Id(102), Node, type)],
+            stored.Select(a => (a.AssociationId, a.OriginCkTypeId, a.TargetCkTypeId)).OrderBy(a => a.AssociationId));
+    }
+
+    /// <summary>Row 24: the preview could not see the entity, so nobody could decide; the result names it.</summary>
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Safe)]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task AConflictIsFoundOnlyAfterTheCkModels_IsKeptAndNamed(BlueprintUpdateMode mode)
+    {
+        _seeds[V2.FullName] = [new(Node, 1, "a"), new(Invoice, 2, "bill", Value: 5)];
+        GivenTenant(Node, 1, "a");
+        GivenTenant(Invoice, 2, "bill", locked: false);
+        var modelsInstalled = false;
+        A.CallTo(() => _repository.LoadCacheForTenantAsync(A<ICkCacheService>._)).Invokes(() => modelsInstalled = true);
+        A.CallTo(() => _repository.GetRtEntitiesByTypeAsync(A<IOctoSession>._, Invoice, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+            .ReturnsLazily(() =>
+            {
+                if (!modelsInstalled)
+                {
+                    throw new InvalidOperationException("type not installed");
+                }
+
+                var set = A.Fake<IResultSet<RtEntity>>();
+                A.CallTo(() => set.Items).Returns(_tenant.Where(t => IsA(t, Invoice)).ToList());
+                return Task.FromResult(set);
+            });
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, mode, null, Ct);
+
+        Assert.DoesNotContain(Id(2), _imported);
+        Assert.Equal(1, result.EntitiesSkipped);
+        Assert.Contains("'bill'", Assert.Single(result.Warnings, w => w.Contains("Conflict found only after")));
+    }
+
+    /// <summary>A conflict the preview showed was accepted with ContinueOnError and needs no second message.</summary>
+    [Fact]
+    public async Task AConflictOfThePreview_IsNotNamedAsALateOne()
+    {
+        _seeds[V2.FullName] = [new(Node, 1, "a")];
+        GivenTenant(Node, 1, "a", locked: false);
+
+        var result = await UpdateAsync(BlueprintUpdateMode.Merge, new BlueprintUpdateOptions { ContinueOnError = true });
+
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("Conflict found only after"));
+    }
+
+    /// <summary>Row 25: another type is an edit, also when every value of the seed type is the same.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    public async Task Uninstall_KeepsATenantOwnedEntityStoredUnderAnotherType(int value)
+    {
+        _seeds[V1.FullName] = [new(Node, 1, "a", TenantOwned: true), new(Node, 2, "b", TenantOwned: true)];
+        GivenTenant(Country, 1, "a", locked: false, value: value);
+        GivenTenant(Node, 2, "b", locked: false);
+
+        var result = await CreateService().UninstallAsync(TenantId, V1.Name, cascade: false, Ct);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal([(Node, Id(2))], _erased);
+        var kept = Assert.Single(result.TenantOwnedKept);
+        Assert.Equal((Id(1).ToString(), BlueprintTenantOwnedKeptReason.NotComparable), (kept.EntityId, kept.Reason));
     }
 
     /// <summary>A migration step names its target like the seed does: exactly the named type goes before derived types.</summary>

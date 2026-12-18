@@ -694,14 +694,25 @@ blueprint owns it. `BlueprintServiceDerivedTypeTests.EveryRowOfTheTable` has tes
 | 19 | yes, also under another name or type | yes | none, the user deleted it | - | - | - | - | stays deleted | stays deleted | stays deleted |
 | 20 | yes | yes | yes | same | same `rtId` and name | no | any | kept | written | written |
 | 21 | yes | yes | yes | same | same `rtId` and name | yes | any | kept | kept | kept |
-| 22 | yes | yes | yes | any | other name, type or `rtId` | yes or no | any | kept | kept | kept |
+| 22 | yes | yes | yes | same, or other in the same collection | same `rtId` with another name or type, or another `rtId` with the same name and type | yes or no | any | kept | kept | kept |
+
+A stored entity with another `rtId` and another type is another entity: the seed entity then follows row 18 or 19.
+
+**When something goes wrong, and uninstall**
+
+| # | Situation | Result |
+|---|---|---|
+| 23 | The import fails for an entity that gets another type (row 7, also on an install) | The update fails. The associations of the entity have the type it is stored with: the old one, or the new one when the import had already committed |
+| 24 | A conflict is found only after the CK models were updated, because the preview could not read the type yet | The entity is kept in every mode, counted as skipped, and the result names it in a warning |
+| 25 | Uninstall of a tenant-owned, unlocked entity stored under a type derived from the one in the seed | Kept, reported in `TenantOwnedKept` with the reason `NotComparable` |
 
 - **conflict**: nothing is written or deleted, see [Conflict Resolution](#conflict-resolution). Rows 4, 6, 8 and 10 raise
   `UserModified`, row 14 `DeleteModified`.
 - **deleted**: under the type the entity is stored with, once, together with its associations.
-- **written**: the seed replaces the entity, with the exceptions of the next chapter. A new name or type is named in the `Note`
-  of the preview entry. After a change of the type (row 7) values are not carried over from the old type; its associations,
-  also those of other entities to it, get the new type before the seed is written.
+- **written**: the seed replaces the entity, with the exceptions of the next chapter. A new name or type is named in the
+  `Note` of the preview entry. After a change of the type (row 7) the exceptions apply only when the new type is a base type
+  of the old one; otherwise no value is carried over. Its associations, also those of other entities to it, get the new type
+  before the seed is written.
 - Row 17: the install and the update take such an entity over. A well-known name alone never does that.
 - Mode `Migration` runs the script of the blueprint instead. A step that names a target by its well-known name follows the same
   rule: an entity stored under exactly the named type goes before entities of derived types.
@@ -1194,7 +1205,8 @@ tenant-owned seed entity (the seed sets `rtBlueprintLocked: false`) that the ten
   removes first) do not count. When an erase fails (reported as a warning, the entity stays and a tenant-owned one is listed
   with the reason `EraseFailed`), the rules are applied again before the next erase; entities erased before the failure stay
   erased.
-- **Not comparable → kept**, reason `NotComparable`: the CK type is not in the cache or the comparison failed.
+- **Not comparable → kept**, reason `NotComparable`: the CK type is not in the cache, the entity is stored under another type than
+  the seed names, or the comparison failed.
 - Locked entities are erased as before; entities with another blueprint's `rtBlueprintSource` are not touched.
 
 Limits of the uninstall rules:

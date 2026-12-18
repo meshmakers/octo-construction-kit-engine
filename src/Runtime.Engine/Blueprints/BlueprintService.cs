@@ -3002,7 +3002,8 @@ internal partial class BlueprintService : IBlueprintService
                     result.Warnings.Add(
                         "No migration script found - applying seed data with Merge mode (ContinueOnError)");
                     await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, plan.Snapshot, cancellationToken)
+                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, plan.Snapshot, preview.Conflicts,
+                        cancellationToken)
                         .ConfigureAwait(false);
                 }
             }
@@ -3010,7 +3011,7 @@ internal partial class BlueprintService : IBlueprintService
             {
                 // Mode-specific apply against the diff
                 await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                    updateMode, options, result, currentInfo?.BlueprintId, plan.Snapshot, cancellationToken)
+                    updateMode, options, result, currentInfo?.BlueprintId, plan.Snapshot, preview.Conflicts, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -3191,6 +3192,7 @@ internal partial class BlueprintService : IBlueprintService
         BlueprintUpdateResult result,
         BlueprintId? previousVersion,
         SnapshotPlan? snapshot,
+        IReadOnlyCollection<BlueprintUpdateConflict> previewConflicts,
         CancellationToken cancellationToken)
     {
         var repository = await _runtimeRepositoryProvider
@@ -3219,6 +3221,13 @@ internal partial class BlueprintService : IBlueprintService
         // Apply user-supplied conflict resolutions to override the default Skip.
         var conflictOverrides = options.ConflictResolutions ?? new Dictionary<string, ConflictResolution>();
         ApplyConflictOverrides(diff, conflictOverrides, mode, result);
+
+        // The preview could not see these (their type was not installed yet, or changed since), so nobody decided on them.
+        var previewed = previewConflicts.Select(c => (c.EntityCkTypeId, c.EntityId, c.ConflictType)).ToHashSet();
+        result.Warnings.AddRange(diff.Conflicts
+            .Where(c => c.SuggestedResolution == ConflictResolution.Skip
+                        && !previewed.Contains((c.EntityCkTypeId, c.EntityId, c.ConflictType)))
+            .Select(c => $"Conflict found only after the CK models were updated, the entity is kept: {c.Description}"));
 
         // Bucket counts after overrides — mode-driven counts plus promoted
         // conflicts, which always apply regardless of mode (an explicit per-
@@ -3305,15 +3314,15 @@ internal partial class BlueprintService : IBlueprintService
                 result.Warnings.AddRange(archiveWarnings);
 
                 var confirmations = ToImportConfirmations(options, result);
-                await MoveAssociationsToNewTypeAsync(repository,
-                    diff.TypeChanges.Where(c => entitiesToImport.Contains(c.Seed)).ToList()).ConfigureAwait(false);
-                await importCommand.ImportModelAsync(
-                    repository,
-                    importRoot,
-                    ImportStrategy.Upsert,
-                    cancellationToken,
-                    options.AllowBlanking ? RtImportBlankingPolicy.Allow : RtImportBlankingPolicy.Keep,
-                    confirmations).ConfigureAwait(false);
+                await ImportWithTypeChangesAsync(repository, tenantId,
+                    diff.TypeChanges.Where(c => entitiesToImport.Contains(c.Seed)).ToList(),
+                    () => importCommand.ImportModelAsync(
+                        repository,
+                        importRoot,
+                        ImportStrategy.Upsert,
+                        cancellationToken,
+                        options.AllowBlanking ? RtImportBlankingPolicy.Allow : RtImportBlankingPolicy.Keep,
+                        confirmations)).ConfigureAwait(false);
 
                 ReportBlankedAttributes(importCommand, diff.Blanked, options, confirmations, result);
                 result.ArchiveColumnsAdded.AddRange(importCommand.ArchiveColumnAdditions);
@@ -3647,10 +3656,42 @@ internal partial class BlueprintService : IBlueprintService
     /// <summary>
     /// An association stores the type of both ends. Before the import gives entities another type, their associations (also
     /// those of other entities to them) get it: the import takes an association with the same ids and role for already there,
-    /// and replaces a to-one association only when it finds it under the new type.
+    /// and replaces a to-one association only when it finds it under the new type. An import can fail before or after its
+    /// commit, so after a failure the associations of the entities that still have the old type get that type back.
     /// </summary>
-    private static async Task MoveAssociationsToNewTypeAsync(IRuntimeRepository repository,
-        IReadOnlyCollection<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)> typeChanges)
+    private async Task ImportWithTypeChangesAsync(IRuntimeRepository repository, string tenantId,
+        IReadOnlyCollection<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)> typeChanges, Func<Task> import)
+    {
+        await MoveAssociationsAsync(repository,
+            typeChanges.Select(c => (c.Seed.RtId, c.StoredType, c.Seed.CkTypeId)).ToList()).ConfigureAwait(false);
+        try
+        {
+            await import().ConfigureAwait(false);
+        }
+        catch when (typeChanges.Count > 0)
+        {
+            try
+            {
+                var notImported = await FindTypeChangesAsync(repository, tenantId, typeChanges.Select(c => c.Seed))
+                    .ConfigureAwait(false);
+                await MoveAssociationsAsync(repository,
+                    notImported.Select(c => (c.Seed.RtId, c.Seed.CkTypeId, c.StoredType)).ToList()).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The failure of the import is the one to report.
+                _logger.LogError(ex,
+                    "The associations of {Count} entities of tenant {TenantId} could not be given their stored type back",
+                    typeChanges.Count, tenantId);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>Replaces the type of the named entities in all their associations, in one transaction.</summary>
+    private static async Task MoveAssociationsAsync(IRuntimeRepository repository,
+        IReadOnlyCollection<(OctoObjectId RtId, RtCkId<CkTypeId> From, RtCkId<CkTypeId> To)> typeChanges)
     {
         if (typeChanges.Count == 0)
         {
@@ -3662,11 +3703,11 @@ internal partial class BlueprintService : IBlueprintService
         try
         {
             var moved = new Dictionary<OctoObjectId, RtAssociation>();
-            foreach (var (seed, storedType) in typeChanges)
+            foreach (var (rtId, from, to) in typeChanges)
             {
                 foreach (var direction in new[] { GraphDirections.Outbound, GraphDirections.Inbound })
                 {
-                    var found = await repository.GetRtAssociationsAsync(session, new RtEntityId(storedType, seed.RtId),
+                    var found = await repository.GetRtAssociationsAsync(session, new RtEntityId(from, rtId),
                         RtAssociationExtendedQueryOptions.Create(direction)).ConfigureAwait(false);
                     foreach (var item in found.Items)
                     {
@@ -3678,11 +3719,11 @@ internal partial class BlueprintService : IBlueprintService
 
                         if (direction == GraphDirections.Outbound)
                         {
-                            association.OriginCkTypeId = seed.CkTypeId;
+                            association.OriginCkTypeId = to;
                         }
                         else
                         {
-                            association.TargetCkTypeId = seed.CkTypeId;
+                            association.TargetCkTypeId = to;
                         }
                     }
                 }
@@ -4298,7 +4339,8 @@ internal partial class BlueprintService : IBlueprintService
     private BlueprintTenantOwnedKeptReason? ClassifyTenantOwnedForUninstall(
         string tenantId, CkTypeGraph? ckType, RtCkId<CkTypeId> ckTypeId, string key, RtEntityTcDto seed, RtEntity held)
     {
-        if (ckType == null)
+        // The values of another type cannot be compared with the seed, and what only that type has would go unseen.
+        if (ckType == null || !IsStoredAs(held, ckTypeId))
         {
             return BlueprintTenantOwnedKeptReason.NotComparable;
         }
@@ -4932,14 +4974,12 @@ internal partial class BlueprintService : IBlueprintService
                 ToSnapshotInput(seedRoot.Entities, tenantOwnedStamps, blueprint.BlueprintId), cancellationToken)
                 .ConfigureAwait(false);
 
-            if (previousVersion != null)
-            {
-                await MoveAssociationsToNewTypeAsync(repository,
-                    await FindTypeChangesAsync(repository, tenantId, seedRoot.Entities).ConfigureAwait(false)).ConfigureAwait(false);
-            }
-
-            await importCommand.ImportModelAsync(
-                repository, seedRoot, ImportStrategy.Upsert, cancellationToken).ConfigureAwait(false);
+            var typeChanges = previousVersion == null
+                ? []
+                : await FindTypeChangesAsync(repository, tenantId, seedRoot.Entities).ConfigureAwait(false);
+            await ImportWithTypeChangesAsync(repository, tenantId, typeChanges,
+                () => importCommand.ImportModelAsync(
+                    repository, seedRoot, ImportStrategy.Upsert, cancellationToken)).ConfigureAwait(false);
             archiveCandidates.AddRange(seedArchives);
 
             // AB#9651: seed edges to entities the tenant does not hold yet are kept and written once both ends exist.

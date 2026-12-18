@@ -76,7 +76,7 @@ internal sealed class BlueprintReversibilityJudge(
     /// <summary>
     /// Judges again what <see cref="JudgeAsync" /> could not know: a service installs its own version of a CK model, which can
     /// be higher than the lowest one the blueprint accepts. Corrects <paramref name="ckModelsAfter" /> and returns the
-    /// reasons found for the corrected versions; null when nothing differs.
+    /// reasons found for the corrected versions, which replace earlier ones; null when nothing differs.
     /// </summary>
     public async Task<List<BlueprintIrreversibleReason>?> JudgeInstalledAsync(string tenantId, BlueprintId? previousVersion,
         Dictionary<string, string> ckModelsBefore, Dictionary<string, string> ckModelsAfter,
@@ -95,9 +95,9 @@ internal sealed class BlueprintReversibilityJudge(
 
             corrected = true;
             ckModelsAfter[name] = actual.ToString()!;
-            if (ckModelsBefore.ContainsKey(name))
+            if (Parse(ckModelsBefore.GetValueOrDefault(name)) is { } before)
             {
-                await JudgeMigrationAsync(judgement.Reasons, new CkModelId(name, actual.ToString()!), judged,
+                await JudgeMigrationAsync(judgement.Reasons, new CkModelId(name, actual.ToString()!), before,
                     cancellationToken).ConfigureAwait(false);
             }
         }
@@ -108,6 +108,28 @@ internal sealed class BlueprintReversibilityJudge(
         }
 
         return corrected ? judgement.Reasons : null;
+    }
+
+    /// <summary>
+    /// The migrations an unfinished operation already ran: it raised the models from <paramref name="ckModelsBefore" /> to
+    /// what is installed now and stopped, so the next attempt finds nothing left to migrate.
+    /// </summary>
+    public async Task<List<BlueprintIrreversibleReason>> JudgeUnfinishedAsync(string tenantId,
+        IReadOnlyDictionary<string, string> ckModelsBefore, CancellationToken cancellationToken)
+    {
+        var reasons = new List<BlueprintIrreversibleReason>();
+        var installed = await repositoryProvider.GetSchemaVersionsAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        foreach (var (name, version) in ckModelsBefore)
+        {
+            if (Parse(version) is { } before && Parse(installed.GetValueOrDefault(name)) is { } actual
+                                             && actual.CompareTo(before) > 0)
+            {
+                await JudgeMigrationAsync(reasons, new CkModelId(name, actual.ToString()!), before, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        return reasons;
     }
 
     private async Task JudgeMigrationAsync(List<BlueprintIrreversibleReason> reasons, CkModelId target, CkVersion from,

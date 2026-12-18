@@ -580,6 +580,11 @@ internal partial class BlueprintService : IBlueprintService
                 _logger.LogDebug("Created tenant {TenantId} (no storage repository)", tenantId);
             }
 
+            foreach (var snapshot in snapshots.Values)
+            {
+                await CorrectSnapshotVerdictAsync(tenantId, snapshot, cancellationToken).ConfigureAwait(false);
+            }
+
             // 4. Walk the topo-sorted install order. Each blueprint becomes its own
             //    installation row; dependencies are tagged IsDependency = true so
             //    uninstall can refcount.
@@ -2833,6 +2838,7 @@ internal partial class BlueprintService : IBlueprintService
 
             // 5. Apply update based on mode
             await RenewSnapshotLockAsync(tenantId, plan.Lock, cancellationToken).ConfigureAwait(false);
+            await CorrectSnapshotVerdictAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
             if (updateMode == BlueprintUpdateMode.Migration)
             {
                 // Execute migration script

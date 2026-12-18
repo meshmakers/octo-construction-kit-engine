@@ -431,8 +431,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         Dictionary<string, BlueprintSnapshotEntity> entities, CancellationToken cancellationToken)
     {
         // The import takes an association for stored when role and ids match, whatever CK types its ends are stored with. The
-        // query needs the type of the origin, so it asks for every type the tenant holds the id under.
+        // query needs the exact type of the origin, so it asks for every type the tenant holds the id under and for their
+        // base and derived types: an association keeps its type when a seed moves the entity to another one.
         var storedTypes = stored.Values.ToLookup(e => KeyOf(e.RtId), e => e.CkTypeId!);
+        var relatedTypes = new Dictionary<RtCkId<CkTypeId>, List<RtCkId<CkTypeId>>>();
         // One query per role over all origins, as the import does.
         var edges = imports.SelectMany(e => (e.Associations ?? []).Select(a => (Origin: e, Association: a)));
         foreach (var role in edges.GroupBy(e => e.Association.RoleId))
@@ -440,6 +442,7 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             cancellationToken.ThrowIfCancellationRequested();
             var origins = role.Where(e => storedTypes.Contains(KeyOf(e.Origin.RtId)))
                 .SelectMany(e => storedTypes[KeyOf(e.Origin.RtId)].Append(e.Origin.CkTypeId)
+                    .SelectMany(type => RelatedTypes(repository.TenantId, type, relatedTypes))
                     .Select(type => new RtEntityId(type, e.Origin.RtId))).Distinct().ToList();
             var existing = new List<RtAssociation>();
             if (origins.Count > 0)
@@ -475,6 +478,24 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 }
             }
         }
+    }
+
+    /// <summary>The type itself with its base and derived types.</summary>
+    private List<RtCkId<CkTypeId>> RelatedTypes(string tenantId, RtCkId<CkTypeId> type,
+        Dictionary<RtCkId<CkTypeId>, List<RtCkId<CkTypeId>>> known)
+    {
+        if (!known.TryGetValue(type, out var related))
+        {
+            related = [type];
+            if (ckCacheService.TryGetRtCkType(tenantId, type, out var graph) && graph != null)
+            {
+                related.AddRange(graph.GetBaseTypes(false).Concat(graph.GetAllDerivedTypes(false)).Select(t => t.ToRtCkId()));
+            }
+
+            known[type] = related;
+        }
+
+        return related;
     }
 
     private bool IsToOne(string tenantId, RtCkId<CkTypeId> originType, RtCkId<CkAssociationRoleId> roleId) =>

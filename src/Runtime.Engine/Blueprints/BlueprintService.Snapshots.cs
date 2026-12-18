@@ -270,8 +270,13 @@ internal partial class BlueprintService
                 snapshot.CkModelsBefore[model] = version;
             }
 
-            reasons.AddRange(pending.Reversibility.Reasons
-                .Where(old => reasons.All(r => r.Cause != old.Cause || r.Subject != old.Subject)).ToList());
+            var unfinished = await ReversibilityJudge.JudgeUnfinishedAsync(tenantId, pending.CkModelsBefore, cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var old in unfinished.Concat(pending.Reversibility.Reasons)
+                         .Where(old => reasons.All(r => r.Cause != old.Cause || r.Subject != old.Subject)))
+            {
+                reasons.Add(old);
+            }
         }
 
         var plan = new SnapshotPlan { Snapshot = snapshot, Pending = pending };
@@ -351,22 +356,51 @@ internal partial class BlueprintService
     /// operation brought and with edits made since it was taken. When that fails the operation stops; one that may run
     /// without a backup drops the incomplete one and goes on.
     /// </summary>
-    private async Task CompleteSnapshotAsync(IRuntimeRepository repository, SnapshotPlan? plan, BlueprintSnapshotInput input,
+    private Task CompleteSnapshotAsync(IRuntimeRepository repository, SnapshotPlan? plan, BlueprintSnapshotInput input,
+        CancellationToken cancellationToken) =>
+        ChangeSavedSnapshotAsync(repository.TenantId, plan, p => CompleteSnapshotCoreAsync(repository, p, input, cancellationToken),
+            cancellationToken);
+
+    /// <summary>
+    /// After the CK models are installed and migrated: corrects the versions and the verdict of a saved snapshot. A service
+    /// installs its own version of a CK model, which can be higher than the lowest one the blueprint accepts.
+    /// </summary>
+    private Task CorrectSnapshotVerdictAsync(string tenantId, SnapshotPlan? plan, CancellationToken cancellationToken) =>
+        ChangeSavedSnapshotAsync(tenantId, plan, async p =>
+        {
+            var snapshot = p.Snapshot;
+            var corrected = await ReversibilityJudge.JudgeInstalledAsync(tenantId,
+                snapshot.FromVersion == NoPreviousVersion ? null : new BlueprintId(snapshot.BlueprintName, snapshot.FromVersion),
+                snapshot.CkModelsBefore, snapshot.CkModelsAfter, cancellationToken).ConfigureAwait(false);
+            if (corrected == null)
+            {
+                return;
+            }
+
+            var reasons = snapshot.Reversibility.Reasons;
+            reasons.RemoveAll(r => corrected.Any(n => n.Cause == r.Cause && n.Subject == r.Subject));
+            reasons.AddRange(corrected);
+            await _snapshotStore!.SaveAsync(tenantId, snapshot, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    /// <summary>Runs a change of a saved snapshot; a failure stops the operation or drops the snapshot, as its mode says.</summary>
+    private async Task ChangeSavedSnapshotAsync(string tenantId, SnapshotPlan? plan, Func<SnapshotPlan, Task> change,
         CancellationToken cancellationToken)
     {
-        if (plan == null || plan.Snapshot.Id.Length == 0)
+        // With an error the snapshot was dropped already.
+        if (plan == null || plan.Snapshot.Id.Length == 0 || plan.Error != null)
         {
             return;
         }
 
         try
         {
-            await CompleteSnapshotCoreAsync(repository, plan, input, cancellationToken).ConfigureAwait(false);
+            await change(plan).ConfigureAwait(false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             _logger.LogError(e, "Could not complete the snapshot of {BlueprintName} for tenant {TenantId}",
-                plan.Snapshot.BlueprintName, repository.TenantId);
+                plan.Snapshot.BlueprintName, tenantId);
             (plan.ErrorCode, plan.Error) = e is BlueprintSnapshotTooLargeException
                 ? (BlueprintSnapshotErrorCodes.TooLarge, e.Message)
                 : (BlueprintSnapshotErrorCodes.Failed,
@@ -380,16 +414,16 @@ internal partial class BlueprintService
             }
 
             // An incomplete backup must not look like a way back: only its metadata and the verdict stay.
-            LogNoWayBack(repository.TenantId, plan);
+            LogNoWayBack(tenantId, plan);
             plan.Snapshot.Entities = [];
             try
             {
-                await _snapshotStore!.SaveAsync(repository.TenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+                await _snapshotStore!.SaveAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception again) when (again is not OperationCanceledException)
             {
                 _logger.LogError(again, "Could not replace the incomplete snapshot {SnapshotId} of tenant {TenantId}; it is tried again at the end",
-                    plan.Snapshot.Id, repository.TenantId);
+                    plan.Snapshot.Id, tenantId);
                 plan.SaveAtEnd = true;
             }
         }
@@ -398,18 +432,9 @@ internal partial class BlueprintService
     private async Task CompleteSnapshotCoreAsync(IRuntimeRepository repository, SnapshotPlan plan, BlueprintSnapshotInput input,
         CancellationToken cancellationToken)
     {
-        // Before the merge: it needs to know whether a migration changed data.
-        var snapshot = plan.Snapshot;
-        var installed = await ReversibilityJudge.JudgeInstalledAsync(repository.TenantId,
-            snapshot.FromVersion == NoPreviousVersion ? null : new BlueprintId(snapshot.BlueprintName, snapshot.FromVersion),
-            snapshot.CkModelsBefore, snapshot.CkModelsAfter, cancellationToken).ConfigureAwait(false);
-        snapshot.Reversibility.Reasons.AddRange((installed ?? []).Where(n => snapshot.Reversibility.Reasons
-            .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList());
-
         var capture = await SnapshotBuilder.CaptureAsync(repository, input, plan.Pending, cancellationToken)
             .ConfigureAwait(false);
-        var changed = installed != null;
-        changed |= BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
+        var changed = BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
         changed |= SnapshotBuilder.DropUnprotectedSecrets(repository.TenantId, plan.Snapshot.Entities);
         foreach (var reason in capture.ArchiveReasons.Where(n => plan.Snapshot.Reversibility.Reasons
                      .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList())

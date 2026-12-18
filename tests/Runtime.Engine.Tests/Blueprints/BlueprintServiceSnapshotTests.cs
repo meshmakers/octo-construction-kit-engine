@@ -117,9 +117,10 @@ public class BlueprintServiceSnapshotTests
                 A<RtAssociationExtendedQueryOptions>._))
             .ReturnsLazily((IOctoSession _, IEnumerable<RtEntityId> origins, RtAssociationExtendedQueryOptions options) =>
             {
-                var ids = origins.Select(o => o.RtId).ToList();
+                // The repository matches the CK type of the origin exactly.
+                var ids = origins.Select(o => (o.CkTypeId, o.RtId)).ToList();
                 var byOrigin = A.Fake<IMultipleOriginResultSet<RtAssociation>>();
-                A.CallTo(() => byOrigin.Values).Returns([EdgeSet(_edges.Where(e => ids.Contains(e.OriginRtId) && e.AssociationRoleId!.Equals(options.RoleId)))]);
+                A.CallTo(() => byOrigin.Values).Returns([EdgeSet(_edges.Where(e => ids.Contains((e.OriginCkTypeId, e.OriginRtId)) && e.AssociationRoleId!.Equals(options.RoleId)))]);
                 return Task.FromResult(byOrigin);
             });
         A.CallTo(() => _repository.GetRtAssociationsAsync(A<IOctoSession>._, A<RtEntityId>._,
@@ -363,7 +364,8 @@ public class BlueprintServiceSnapshotTests
             new CkTypeAssociationGraph("related", MultiplicitiesDto.N, RelatedRole, rule, rule, null)
         ], []);
         var graph = new CkTypeGraph(new CkId<CkTypeId>("Test-1.0.0/Rule"), isAbstract: false, isFinal: false,
-            isCollectionRoot: false, baseTypes: [], derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null,
+            isCollectionRoot: false, baseTypes: [new CkGraphTypeInheritance(new CkId<CkTypeId>("Test-1.0.0/Rule"), new CkId<CkTypeId>("Test-1.0.0/Other"), 0)],
+            derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null,
             derivedTypes: [], definedAttributes: [], allAttributes: attributes, indexes: [],
             associations: new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(), outbound), description: "test", enableChangeStreamPreAndPostImages: false);
         CkTypeGraph? ignored;
@@ -961,7 +963,8 @@ public class BlueprintServiceSnapshotTests
             var stored = Edge(role, "child", "a");
             if (otherOriginType)
             {
-                stored.OriginCkTypeId = OtherType;
+                // A base type of the entity, see GivenRuleTypeKnown.
+                stored.OriginCkTypeId = new CkId<CkTypeId>("Test-1.0.0/Other").ToRtCkId();
             }
             else
             {
@@ -1166,9 +1169,11 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal(5, entity.GetAttributeValueOrDefault<int>("Threshold"));
     }
 
+    private BlueprintMetaRootDto MetaWithoutSeed(BlueprintId id) =>
+        new() { BlueprintId = id, CkModelDependencies = _ckDependencies.GetValueOrDefault(id.FullName) };
+
     /// <summary>A service installs its own version of a CK model, not the lowest one the blueprint accepts.</summary>
-    [Fact]
-    public async Task CkModelInstalledInAHigherVersionThanAskedFor_IsJudgedAgainBeforeTheWrite()
+    private void GivenServiceInstalls120WithAMigration()
     {
         GivenCkModelUpdate(migratesData: false);
         var model = new CkCompiledModelRoot
@@ -1192,6 +1197,12 @@ public class BlueprintServiceSnapshotTests
         _seeds[V2.FullName] = [("changed", 5)];
         GivenTenantEntity("changed", 1);
         _onCkInstall = () => GivenInstalledCkModels(("Test", "1.2.0"));
+    }
+
+    [Fact]
+    public async Task CkModelInstalledInAHigherVersionThanAskedFor_IsJudgedAgainBeforeTheWrite()
+    {
+        GivenServiceInstalls120WithAMigration();
 
         var result = await Update();
 
@@ -1200,6 +1211,49 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal(("1.0.0", "1.2.0"), (snapshot.CkModelsBefore["Test"], snapshot.CkModelsAfter["Test"]));
         Assert.Equal(BlueprintIrreversibleCause.CkMigration, Assert.Single(snapshot.Reversibility.Reasons).Cause);
         Assert.False(result.Reversibility!.IsReversible);
+    }
+
+    /// <summary>The first attempt migrated data and stopped before the seed; the second one finds nothing left to migrate.</summary>
+    [Fact]
+    public async Task RepeatedUpdateAfterAMigrationThatWasNotForeseen_IsNotReversible()
+    {
+        GivenServiceInstalls120WithAMigration();
+        A.CallTo(() => _upgrade.UpgradeModelsAsync(A<string>._, A<IEnumerable<CkModelIdVersionRange>>._,
+                A<CkMigrationOptions?>._, A<IReadOnlyDictionary<string, string>?>._, A<CancellationToken>._))
+            .Returns(Task.FromResult(new CkModelUpgradeResult { Success = false })).Once()
+            .Then.Returns(Task.FromResult(new CkModelUpgradeResult { Success = true }));
+        Assert.False((await Update()).Success);
+        Assert.DoesNotContain("import", _order);
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Contains(result.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.CkMigration);
+        var stored = (await Store.GetAsync(TenantId, result.SnapshotId!, Ct))!;
+        Assert.False(stored.Reversibility.IsReversible);
+        Assert.Equal("1.0.0", stored.CkModelsBefore["Test"]);
+    }
+
+    [Fact]
+    public async Task InstallWithoutASeed_ThatMigratesMoreThanForeseen_IsNotReversible()
+    {
+        GivenServiceInstalls120WithAMigration();
+        A.CallTo(() => _catalog.GetAsync(V2, A<OperationResult>._, A<object?>._, A<CancellationToken?>._))
+            .ReturnsLazily(() => Task.FromResult(MetaWithoutSeed(V2)));
+        A.CallTo(() => _resolver.ResolveAsync(V2, A<CancellationToken>._))
+            .Returns(new BlueprintResolutionResult
+            {
+                RootBlueprintId = V2, Success = true, InstallOrder = [MetaWithoutSeed(V2)], Conflicts = [],
+                DependencyRanges = new Dictionary<string, List<BlueprintIdVersionRange>>()
+            });
+
+        var result = await CreateService().ApplyBlueprintAsync(TenantId, V2,
+            new BlueprintApplyOptions { Snapshot = BlueprintSnapshotMode.Required }, Ct);
+
+        Assert.True(result.IsSuccess, string.Join("; ", result.OperationResult.Messages.Select(m => m.MessageText)));
+        var snapshot = await SingleSnapshot();
+        Assert.Equal("1.2.0", snapshot.CkModelsAfter["Test"]);
+        Assert.Contains(snapshot.Reversibility.Reasons, r => r.Cause == BlueprintIrreversibleCause.CkMigration);
     }
 
     // ---- installs and scripts ------------------------------------------------------------------------------------------

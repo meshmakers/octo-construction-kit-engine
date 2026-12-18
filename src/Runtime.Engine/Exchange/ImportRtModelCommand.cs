@@ -64,6 +64,7 @@ internal class ImportRtModelCommand(
     // AB#8059: true while a user-initiated import (caller path of ImportRt) runs; identity-owned User attributes are then
     // preserved on Upsert like runtime state, independent of the blanking policy.
     private bool _callerImport;
+    private RtImportCallerContext? _caller;
     private int _associationsCount;
 
     // AB#7997: columns the seed adds to activated archives, taken out of the import and added through the archive
@@ -125,6 +126,7 @@ internal class ImportRtModelCommand(
         _lockEnforcer = null;
         _dataPolicyEnforcer = null;
         _callerImport = false;
+        _caller = null;
         _blueprintLockSummary = RtImportBlueprintLockSummary.Empty;
     }
 
@@ -248,6 +250,7 @@ internal class ImportRtModelCommand(
         _blankingPolicy = blankingPolicy;
         _confirmedBlankings = confirmedBlankings;
         _callerImport = caller != null;
+        _caller = caller;
         logger.LogInformation("Importing RT entities using file started");
 
         if (!cacheService.IsTenantLoaded(runtimeRepository.TenantId))
@@ -1320,7 +1323,7 @@ internal class ImportRtModelCommand(
             logger.LogInformation("Add to database completed");
         }
         catch (Exception e) when (e is not (ReleasedDocumentLockedException or StornoRefusedException
-                                       or DocumentAuditEntryAppendOnlyException))
+                                       or DocumentAuditEntryAppendOnlyException or ExchangeException))
         {
             // A refusal of the released-document lock reaches the caller as it is: the same error as on every API.
             throw ExchangeException.BulkImportError(e);
@@ -1487,6 +1490,10 @@ internal class ImportRtModelCommand(
             "Replacing {ReplacedCount} existing to-one association edge(s) in '{TenantId}' because the import " +
             "points the role at a different target. Sample: {Sample}",
             stale.Count, runtimeRepository.TenantId, string.Join("; ", samples));
+
+        var unlinkedTargets = stale.Select(edge => new TypeWriteTarget(edge.TargetCkTypeId, edge.TargetRtId,
+            TypeWriteAccessGuard.OperationAssociation));
+        await PreflightDefaultWritersAsync(runtimeRepository, _caller, unlinkedTargets).ConfigureAwait(false);
 
         await runtimeRepository.DeleteRtAssociationsByIdAsync(session, stale.Select(e => e.AssociationId))
             .ConfigureAwait(false);

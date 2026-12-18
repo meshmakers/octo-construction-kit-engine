@@ -14,7 +14,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   settings cannot relax these three entries, every rule carries them, and a configured writer set for them only narrows
   that pair. A holder of `Development` or `DataModelManagement` alone can no longer create, change or delete them, and
   no association to them is written for such a caller, whatever its role or origin (a pipeline's `Uses`, an adapter's
-  `PipelineServiceAccount`, an AI agent's `UsesAiConfiguration`, ...): both ends of an edge are judged. Grant one of the
+  `PipelineServiceAccount`, an AI agent's `UsesAiConfiguration`, ...): both ends of an edge are judged. Unlinking is
+  judged like linking: an RT import that re-points such a to-one role away from one of them is refused before the stored
+  edge is deleted. Grant one of the
   two roles where such configurations are maintained. Details: `docs/data-permissions.md`.
 
 ### Added

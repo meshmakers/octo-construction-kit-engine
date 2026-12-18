@@ -26,8 +26,9 @@ public enum RtDefaultReadMode
 ///     <see cref="Roles" /> plus the roles of the CK models of the type and its base types in <see cref="RolesByModel" />.
 ///     A model in <see cref="ReplacementRolesByModel" /> (by default System.Identity) replaces that set for its types and
 ///     every type derived from them: only a role of the replacement set reads them, whatever the broad set, the model
-///     roles or an AuditOnly grant. Types with an enforced data policy keep their policy; system sessions are never
-///     judged.
+///     roles or an AuditOnly grant. <see cref="RolesByType" /> admits further roles for exactly one type each (not its
+///     derived types, and not where a replacement set applies), for service accounts whose whole job is one or two
+///     types (AB#11295). Types with an enforced data policy keep their policy; system sessions are never judged.
 /// </summary>
 public sealed class RtDefaultReadPolicy
 {
@@ -54,16 +55,28 @@ public sealed class RtDefaultReadPolicy
             ["System.Identity"] = ["UserManagement", "TenantManagement"]
         };
 
+    /// <summary>
+    ///     The roles single types admit in addition, by default (AB#11295): the knowledge lint service account of
+    ///     System.Ai.Knowledge (role <c>KnowledgeLinter</c>) reads the knowledge pages it checks and no other type.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> DefaultRolesByType =
+        new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+        {
+            ["System.Ai/KnowledgePage"] = ["KnowledgeLinter"],
+            ["System.Ai/KnowledgePageVersion"] = ["KnowledgeLinter"]
+        };
+
     /// <summary>The rule with the default roles in <see cref="RtDefaultReadMode.AuditOnly" />.</summary>
     public static readonly RtDefaultReadPolicy Default = new(RtDefaultReadMode.AuditOnly, DefaultRoles,
-        DefaultRolesByModel, DefaultReplacementRolesByModel);
+        DefaultRolesByModel, DefaultReplacementRolesByModel, DefaultRolesByType);
 
     /// <summary>The rule switched off.</summary>
     public static readonly RtDefaultReadPolicy Off = new(RtDefaultReadMode.Off, DefaultRoles, DefaultRolesByModel,
-        DefaultReplacementRolesByModel);
+        DefaultReplacementRolesByModel, DefaultRolesByType);
 
     private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _rolesByModel;
     private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _replacementRolesByModel;
+    private readonly IReadOnlyDictionary<string, IReadOnlySet<string>> _rolesByType;
 
     /// <summary>Creates a rule.</summary>
     /// <param name="mode">Off, AuditOnly or Enforce; an undefined value is taken as Enforce (fail closed)</param>
@@ -73,9 +86,14 @@ public sealed class RtDefaultReadPolicy
     ///     Replacement reader sets of CK models (key: model id without version): the types of the model and every type
     ///     derived from them are read only with a role of the set; none when null
     /// </param>
+    /// <param name="rolesByType">
+    ///     The roles single types (key: <c>&lt;model&gt;/&lt;type&gt;</c> without version) admit in addition, for exactly
+    ///     that type; none when null
+    /// </param>
     public RtDefaultReadPolicy(RtDefaultReadMode mode, IEnumerable<string> roles,
         IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByModel = null,
-        IReadOnlyDictionary<string, IReadOnlyList<string>>? replacementRolesByModel = null)
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? replacementRolesByModel = null,
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? rolesByType = null)
     {
         if (Enum.IsDefined(mode))
         {
@@ -91,6 +109,7 @@ public sealed class RtDefaultReadPolicy
         Roles = ToRoleSet(roles);
         _rolesByModel = ToModelMap(rolesByModel);
         _replacementRolesByModel = ToModelMap(replacementRolesByModel);
+        _rolesByType = ToTypeMap(rolesByType);
     }
 
     /// <summary>The mode.</summary>
@@ -110,6 +129,24 @@ public sealed class RtDefaultReadPolicy
 
     /// <summary>The replacement reader sets, by model id without version.</summary>
     public IReadOnlyDictionary<string, IReadOnlySet<string>> ReplacementRolesByModel => _replacementRolesByModel;
+
+    /// <summary>
+    ///     The roles single types admit in addition, by type id <c>&lt;model&gt;/&lt;type&gt;</c> without version: for
+    ///     exactly that type, not its derived types, and not where a replacement set applies.
+    /// </summary>
+    public IReadOnlyDictionary<string, IReadOnlySet<string>> RolesByType => _rolesByType;
+
+    /// <summary>
+    ///     True when a role of <paramref name="callerRoles" /> is in the <see cref="RolesByType" /> entry of exactly
+    ///     <paramref name="ckTypeId" /> (<c>&lt;model&gt;/&lt;type&gt;</c>; versions are ignored, as in
+    ///     <see cref="RtDefaultWritePolicy.TryParseTypeKey" />). A replacement set along the type's chain still decides
+    ///     alone; the filter factory checks it first.
+    /// </summary>
+    /// <param name="ckTypeId">The type the row is stored as, e.g. <c>System.Ai/KnowledgePage</c></param>
+    /// <param name="callerRoles">The role names of the caller</param>
+    public bool AdmitsType(string ckTypeId, IEnumerable<string> callerRoles) =>
+        _rolesByType.Count > 0 && TypeKey(ckTypeId) is { } key && _rolesByType.TryGetValue(key, out var typeRoles) &&
+        callerRoles.Any(typeRoles.Contains);
 
     /// <summary>True when a role of <paramref name="callerRoles" /> is in <see cref="Roles" />.</summary>
     public bool AdmitsBroadly(IEnumerable<string> callerRoles) => callerRoles.Any(Roles.Contains);
@@ -207,6 +244,31 @@ public sealed class RtDefaultReadPolicy
         new HashSet<string>((roles ?? []).Where(r => !string.IsNullOrWhiteSpace(r)).Select(r => r.Trim()),
             StringComparer.Ordinal);
 
+    /// <summary>
+    ///     The type key <c>&lt;model&gt;/&lt;type&gt;</c> of a type id or a configuration key (<c>Model/Type</c>, or
+    ///     <c>Model_Type</c> in an environment variable; versions dropped), parsed as the default writer rule parses its
+    ///     <c>RolesByType</c> keys; null when the id names no model or no type.
+    /// </summary>
+    internal static string? TypeKey(string? ckTypeId) =>
+        RtDefaultWritePolicy.TryParseTypeKey(ckTypeId, out var key) ? key.ModelId + "/" + key.TypeName : null;
+
+    private static IReadOnlyDictionary<string, IReadOnlySet<string>> ToTypeMap(
+        IReadOnlyDictionary<string, IReadOnlyList<string>>? map)
+    {
+        var result = new Dictionary<string, IReadOnlySet<string>>(StringComparer.Ordinal);
+        foreach (var (key, roles) in map ?? new Dictionary<string, IReadOnlyList<string>>())
+        {
+            // Same key grammar as the default writer rule; a key that is not Model/Type throws when the rule is built
+            // (fail closed: every read fails), so a typo never looks like a configured admission.
+            var typeKey = TypeKey(key) ?? throw new ArgumentException(
+                $"Invalid key '{key}' in DataPermissions:DefaultReaders:RolesByType: expected 'Model/Type' (or " +
+                "'Model_Type' in an environment variable).");
+            result[typeKey] = ToRoleSet(roles);
+        }
+
+        return result;
+    }
+
     private static IReadOnlyDictionary<string, IReadOnlySet<string>> ToModelMap(
         IReadOnlyDictionary<string, IReadOnlyList<string>>? map) =>
         (map ?? new Dictionary<string, IReadOnlyList<string>>())
@@ -218,8 +280,8 @@ public sealed class RtDefaultReadPolicy
 ///     Configuration of the default reader rule (<see cref="RtDefaultReadPolicy" />), section <see cref="SectionName" />.
 ///     A host sets the mode per cluster, e.g. with the environment variable
 ///     <c>DataPermissions__DefaultReaders__Mode=Enforce</c>. A list left unset keeps its default; a list that is set
-///     replaces the default, except <see cref="ReplacementRolesByModel" />, which is merged onto its default (an entry is
-///     never removed by leaving it out).
+///     replaces the default, except <see cref="ReplacementRolesByModel" /> and <see cref="RolesByType" />, which are merged
+///     onto their defaults (an entry is never removed by leaving it out).
 /// </summary>
 public sealed class RtDefaultReadOptions
 {
@@ -245,6 +307,13 @@ public sealed class RtDefaultReadOptions
     /// </summary>
     public Dictionary<string, string[]>? ReplacementRolesByModel { get; set; }
 
+    /// <summary>
+    ///     Roles single types admit in addition, by type id <c>&lt;model&gt;/&lt;type&gt;</c> without version, merged onto
+    ///     <see cref="RtDefaultReadPolicy.DefaultRolesByType" />: an entry for a default type replaces that entry, every
+    ///     other entry is added; an entry with an empty list admits no further role for that type.
+    /// </summary>
+    public Dictionary<string, string[]>? RolesByType { get; set; }
+
     /// <summary>The rule these options describe.</summary>
     public RtDefaultReadPolicy ToPolicy()
     {
@@ -259,7 +328,16 @@ public sealed class RtDefaultReadOptions
             replacements[model.Split('@', 2)[0].Trim()] = roles ?? [];
         }
 
+        var rolesByType = new Dictionary<string, IReadOnlyList<string>>(
+            RtDefaultReadPolicy.DefaultRolesByType, StringComparer.Ordinal);
+        foreach (var (type, roles) in RolesByType ?? [])
+        {
+            // An entry for a default type, in any spelling, replaces the default entry; an invalid key is refused by
+            // the policy.
+            rolesByType[RtDefaultReadPolicy.TypeKey(type) ?? type] = roles ?? [];
+        }
+
         return new RtDefaultReadPolicy(Mode, Roles ?? (IEnumerable<string>)RtDefaultReadPolicy.DefaultRoles,
-            rolesByModel, replacements);
+            rolesByModel, replacements, rolesByType);
     }
 }

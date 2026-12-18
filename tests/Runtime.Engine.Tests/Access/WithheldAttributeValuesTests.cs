@@ -56,6 +56,7 @@ public class WithheldAttributeValuesTests
     [InlineData("System.Identity-2.14.0/Value")]
     [InlineData("System.Identity-3.0.0/Value")]
     [InlineData("System.Identity-4.0.0/Value")]
+    [InlineData("System-2.11.0/BlueprintBackup.SnapshotJson")]
     public void Matching_IgnoresTheModelVersion(string id)
     {
         Assert.True(WithheldAttributeValues.IsWithheld(new CkId<CkAttributeId>(id)));
@@ -72,7 +73,7 @@ public class WithheldAttributeValuesTests
             Assert.True(WithheldAttributeValues.IsWithheld(new CkId<CkAttributeId>(versioned)), id);
         }
 
-        Assert.Equal(["System.Identity/Value"], WithheldAttributeValues.AttributeIds);
+        Assert.Equal(["System.Identity/Value", "System/BlueprintBackup.SnapshotJson"], WithheldAttributeValues.AttributeIds);
     }
 
     [Fact]

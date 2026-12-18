@@ -651,6 +651,79 @@ tenant create with a blueprint does this). Tests: `BlueprintIdentityEdgeGuardTes
 | `Full`      | Like Merge, plus delete entities that exist in the tenant but no longer in the seed. Unlocked → conflict.    |
 | `Migration` | Execute the migration script from the installed version to the target. Required for any non-additive change. Fails the update when the target ships no script for the installed version (see below). |
 
+### What an update does with each entity
+
+The seed and the tenant are compared by identity. A seed entity and a stored entity are **the same entity** when
+
+1. they have the same `rtId` in the same collection (a type and its derived types share one), whatever the name and the type;
+   the import writes exactly that document. Or
+2. no stored entity has the `rtId` of the seed entity, and the stored one has the same well-known name under exactly the same
+   type, unless another seed entity names its `rtId`.
+
+"Stored" means: in the tenant with the source of this blueprint; for tenant-owned seed entities, with any source. "Locked" is
+`rtBlueprintLocked` of the stored entity. Whether a user changed a locked entity makes no difference: the lock says that the
+blueprint owns it. `BlueprintServiceDerivedTypeTests.EveryRowOfTheTable` has test cases for every row and mode.
+
+**Product-owned seed entities**
+
+| # | Old seed | New seed | Stored entity | Type | Identity | Changed by the user | Locked | `Safe` | `Merge` | `Full` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | no | yes | none | - | - | - | - | added | added | added |
+| 2 | yes | yes | none, the user deleted it | - | - | - | - | added | added | added |
+| 3 | yes | yes | yes | same | same `rtId` and name | yes or no | yes | kept | written | written |
+| 4 | yes | yes | yes | same | same `rtId` and name | yes or no | no | conflict | conflict | conflict |
+| 5 | yes | yes | yes | same | same `rtId`, other name | yes or no | yes | kept | written | written |
+| 6 | yes | yes | yes | same | same `rtId`, other name | yes or no | no | conflict | conflict | conflict |
+| 7 | yes | yes | yes | other, same collection | same `rtId`, same or other name | yes or no | yes | kept | written | written |
+| 8 | yes | yes | yes | other, same collection | same `rtId`, same or other name | yes or no | no | conflict | conflict | conflict |
+| 9 | yes | yes | yes | same | other `rtId`, same name | yes or no | yes | kept | kept, the seed entity is added next to it | like `Merge` |
+| 10 | yes | yes | yes | same | other `rtId`, same name | yes or no | no | conflict | conflict | conflict |
+| 11 | yes | yes | yes | other | other `rtId`, same name | yes or no | any | two entities: the seed entity follows row 1, the stored one row 13 or 14 | same | same |
+| 12 | yes | yes | yes | in another collection | same `rtId` | yes or no | any | like row 11 | same | same |
+| 13 | yes | no | yes | - | - | yes or no | yes | kept | kept | deleted |
+| 14 | yes | no | yes | - | - | yes or no | no | kept | kept | conflict |
+| 15 | yes | no, and no entity of its type or a base type either | yes | - | - | yes or no | any | kept | kept | kept |
+| 16 | no | no | yes, of the tenant or another blueprint | - | - | - | any | kept | kept | kept |
+| 17 | any | yes | yes, of the tenant or another blueprint | any | same `rtId` | yes or no | any | written | written | written |
+
+**Tenant-owned seed entities** (`rtBlueprintLocked: false` in the new seed)
+
+| # | Old seed | New seed | Stored entity | Type | Identity | Changed by the user | Locked | `Safe` | `Merge` | `Full` |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 18 | no | yes | none | - | - | - | - | added | added | added |
+| 19 | yes, also under another name or type | yes | none, the user deleted it | - | - | - | - | stays deleted | stays deleted | stays deleted |
+| 20 | yes | yes | yes | same | same `rtId` and name | no | any | kept | written | written |
+| 21 | yes | yes | yes | same | same `rtId` and name | yes | any | kept | kept | kept |
+| 22 | yes | yes | yes | same, or other in the same collection | same `rtId` with another name or type, or another `rtId` with the same name and type | yes or no | any | kept | kept | kept |
+
+A stored entity with another `rtId` and another type is another entity: the seed entity then follows row 18 or 19.
+
+**When something goes wrong, and uninstall**
+
+| # | Situation | Result |
+|---|---|---|
+| 23 | The import fails for an entity that gets another type (row 7, also on an install) | The update fails. The associations of the entity have the type it is stored with: the old one, or the new one when the import had already committed |
+| 24 | A conflict is found only after the CK models were updated, because the preview could not read the type yet | The entity is kept in every mode, counted as skipped, and the result names it in a warning |
+| 25 | Uninstall of a tenant-owned, unlocked entity stored under a type derived from the one in the seed | Kept, reported in `TenantOwnedKept` with the reason `NotComparable` |
+
+- **conflict**: nothing is written or deleted, see [Conflict Resolution](#conflict-resolution). Rows 4, 6, 8 and 10 raise
+  `UserModified`, row 14 `DeleteModified`.
+- **deleted**: under the type the entity is stored with, once, together with its associations.
+- **written**: the seed replaces the entity, with the exceptions of the next chapter. A new name or type is named in the
+  `Note` of the preview entry. After a change of the type (row 7) the exceptions apply only when the new type is a base type
+  of the old one; otherwise no value is carried over. Its associations, also those of other entities to it, get the new type
+  before the seed is written.
+- Row 17: the install and the update take such an entity over. A well-known name alone never does that.
+- Mode `Migration` runs the script of the blueprint instead. A step that names a target by its well-known name follows the same
+  rule: an entity stored under exactly the named type goes before entities of derived types.
+
+> **Engine versions from r3.3.97 up to the release of this rule lose data.** When a seed has entities of a type and of a type
+> derived from it (for example `Basic/TreeNode` and `Basic/Country`), `Full` deletes the entities of the derived type although
+> the new seed contains them. Do not use `Full` for such a blueprint with an older engine; use `Merge`. Check beforehand: run
+> `PreviewBlueprintUpdate` with mode `Full` and compare `EntitiesToDelete` with the entities the new seed really drops. Older
+> engines also delete an entity the new seed renames in mode `Full`, and overwrite an unlocked one without a conflict in the
+> other modes.
+
 ## Seed values never blank tenant values
 
 Every `Upsert` import (blueprint apply and update, `ImportRt -r`, CK-migration entity writes) is a
@@ -818,7 +891,8 @@ the bare element name), `FindAttributes` returns every attribute of an entity th
 accept exactly the same ids, so a value the guard overlooks cannot be one the comparison acts on; an entity with a
 duplicate attribute is refused by both (which value the import keeps is not defined).
 
-Updates do not create a tenant backup — take an external snapshot (e.g. the platform's tenant dump/backup jobs) beforehand if you need a safety net.
+An update can save the values it overwrites before its first change. This is off by default, and preview and result then say that
+there is no way back, see [Backup of an update](#backup-of-an-update).
 
 ### Archive columns a seed adds
 
@@ -1131,7 +1205,8 @@ tenant-owned seed entity (the seed sets `rtBlueprintLocked: false`) that the ten
   removes first) do not count. When an erase fails (reported as a warning, the entity stays and a tenant-owned one is listed
   with the reason `EraseFailed`), the rules are applied again before the next erase; entities erased before the failure stay
   erased.
-- **Not comparable → kept**, reason `NotComparable`: the CK type is not in the cache or the comparison failed.
+- **Not comparable → kept**, reason `NotComparable`: the CK type is not in the cache, the entity is stored under another type than
+  the seed names, or the comparison failed.
 - Locked entities are erased as before; entities with another blueprint's `rtBlueprintSource` are not touched.
 
 Limits of the uninstall rules:
@@ -1199,9 +1274,75 @@ the last-applied blueprint, the overload taking a `blueprintName` describes the 
 On the API surface both `blueprints.updateInfo` / `blueprints.current` (GraphQL) and
 `GET blueprints/updates` / `GET blueprints/current` (REST) accept an optional `blueprintName`.
 
-## Backup and Rollback
+## Backup of an update
 
-The blueprint-level backup/rollback feature was removed: updates never create tenant snapshots, and there is no `RollbackAsync`. Tenant-level safety nets are the infrastructure layer's job — use the platform's tenant dump/restore jobs (bot services) or database-level snapshots instead.
+**Off by default.** `ApplyUpdateAsync` can save what it overwrites before its first change, as `System/BlueprintBackup` in the
+tenant. It does so only when the host sets `BlueprintUpdateOptions.Snapshot`. Until then no backup is written, two updates do
+not exclude each other, and preview, dry run and result name the cause `NoSnapshot` ("No backup, no way back" in the warnings of
+preview and dry run). A host switches it on only when every service of the installation runs this engine, see **Protection**
+below. There is no rollback command yet; the only way back today is a restore of the whole tenant.
+
+A host that switches it on passes the same options to the preview (`PreviewUpdateAsync` with `BlueprintUpdateOptions`). The
+overload without options previews an update with default options, so it says that no backup is taken.
+
+**Saved** are the versions (blueprint and CK models), the mode and, per entity the update writes or deletes: each changed
+attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
+deleted entity is saved with all its attributes and associations, but not with its files: they are erased with it, and
+`NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
+Each entity is saved with the CK type it is stored with. When the new seed gives an entity another type, the import replaces
+it under the same `rtId`: the backup lists the old entity as deleted and the new one as added, so going back removes the added
+one first.
+
+**`BlueprintUpdateOptions.Snapshot`:**
+
+- `Off`, the default: no backup is tried.
+- `AllowWithout`: the backup is tried, and the update runs without one when it cannot be saved. Result and warnings then say "No
+  backup, no way back" (cause `NoSnapshot`), the log has one warning with that text, blueprint and tenant. The preview says it
+  before if the reason is known by then.
+- `Required`: without a backup nothing is changed and `SnapshotErrorCode` is `BLUEPRINT_SNAPSHOT_FAILED` or
+  `BLUEPRINT_SNAPSHOT_TOO_LARGE`. Only for hosts that offer the operator the option to update without a backup.
+
+The backup is a transaction of its own: CK import, migration and seed import cannot share one with it. Before the seed is
+written the backup is completed with the types and attributes of the new CK models. If that fails, `Required` writes no
+entity, but CK models the update raised stay installed; `AllowWithout` drops the incomplete backup and goes on.
+
+**One update at a time.** An update that saves a backup reserves its blueprint on the tenant. A second one of the same blueprint
+is refused with `BLUEPRINT_UPDATE_RUNNING`, so two updates never mix their backups. The reservation of an update that crashed
+ends after `LockMinutes`. It is renewed once, right before the seed is written; an update that lost it by then stops. Updates with
+`Off` and installs without a backup do not take part.
+
+**Installs** (`ApplyBlueprintAsync`) save a backup for every installed blueprint they change only when
+`BlueprintApplyOptions.Snapshot` is set. The default is `Off`, so blueprints that services apply at start are unaffected.
+
+**Verdict.** Preview, dry run and result carry `Reversibility` with one reason per cause: a CK migration with steps (judged
+without counting the entities it finds), Migration mode, a column added to an archive that has a table, a previous blueprint
+version that does not accept the new CK models or cannot be read, a backup that is too large, an update without a backup. An
+update that cannot be undone still runs; it needs no confirmation. The preview judges the lowest CK version the blueprint
+accepts. A service installs its own, possibly higher version of a model it manages; once the CK models are installed the
+operation judges that version, so result and backup can name a migration the preview did not.
+
+**Associations** are compared like the import does it, by role and ids. One that is stored with another CK type at an end than
+the seed names (for the origin: a base or derived type) counts as already there. When the seed gives an entity another type,
+its associations are saved with the old entity, and `ExistsAfter` says which of them the update keeps.
+
+**Format.** Every backup has a `FormatVersion` (`BlueprintSnapshot.CurrentFormatVersion`, now 1), also in the list of the
+store. A reader refuses versions it does not know; the store ignores newer ones.
+
+**Repeated update.** The backup of a failed update stays `Pending`. The next attempt takes its original values over where the
+tenant still holds what the failed one wrote, and names the migrations the failed one ran.
+
+**Retention and limits** (configuration section `BlueprintSnapshots`): `KeepPerBlueprint` (5), `MaxDocumentBytes`
+(15,000,000; a larger backup is split into several documents), `MaxTotalBytes` (150,000,000), `LockMinutes` (30).
+Uninstalling the blueprint deletes its backups.
+
+**Protection.** A backup can hold personal data and secrets. `SnapshotJson` is on the list `WithheldAttributeValues`: GraphQL,
+queries, filters and exports do not return it, and its content is never logged, also not in the MongoDB command log of level
+Debug. **The withholding is part of the engine of the reading service:** a service with an older engine (bot or MCP service)
+returns the content to a tenant administrator, so every service of an installation needs this engine before the first backup is
+written. An encrypted Secret is kept in its encrypted
+form; after its key was removed from the key ring it cannot be read any more. A Secret still stored as plain text is not
+saved and is listed in `NotRestorable`. If the update itself turns an attribute into a Secret, the completed backup drops its
+old plain text. A backup of an earlier update, or of one that stopped in between, still holds it until it is deleted. A **tenant dump contains the backups** like the entities themselves.
 
 ## Blueprint History
 
@@ -1225,10 +1366,10 @@ services.AddBlueprintCatalogs(options =>
 });
 
 services.AddRuntimeEngine();             // pulls in IBlueprintService et al.
-services.AddMongoBlueprintSupport();     // wires MongoDB-backed history + installations + backups
+services.AddMongoBlueprintSupport();     // wires MongoDB-backed history + installations
 ```
 
-The blueprint service ships in `Runtime.Engine`. The MongoDB-backed history / installations / backup persistence ships in `Runtime.Engine.MongoDb` and is registered with `AddMongoBlueprintSupport()`. For in-memory-only setups (unit tests), `AddRuntimeEngine()` registers in-memory defaults.
+The blueprint service ships in `Runtime.Engine`. The backups of updates are stored through the runtime repository (`EntityBlueprintSnapshotStore`, registered by `AddRuntimeEngine()`). The MongoDB-backed history / installations persistence ships in `Runtime.Engine.MongoDb` and is registered with `AddMongoBlueprintSupport()`. For in-memory-only setups (unit tests), `AddRuntimeEngine()` registers in-memory defaults.
 
 ## Service-Managed Blueprints (`System.*`)
 
@@ -1364,4 +1505,4 @@ See `octo-cli/docs/cli-usage-examples.md`, "Blueprints", for the exact argument 
 4. **Lock managed entities.** Default `rtBlueprintLocked` is `true`; only override to `false` when you genuinely intend the user to take ownership immediately. An unlocked seed entity is created once and then belongs to the tenant: no update changes it and none brings it back after a delete. Keep entities the product needs (the rules a feature depends on) locked and unlock only defaults the tenant is meant to edit or remove.
 5. **Migration scripts for breaking changes.** Schema renames, deletes, and value transformations need an explicit script. Additive changes work via Merge alone.
 6. **Test with `-dr`.** Use `UpdateBlueprint -dr` (dry-run) before applying to production tenants.
-7. **Keep backups.** Blueprint updates do not snapshot the tenant — rely on the infrastructure-level tenant dump/restore jobs or database snapshots before risky updates.
+7. **Keep backups.** By default an update saves nothing of what it overwrites. Take a tenant dump before an update that the preview calls not reversible.

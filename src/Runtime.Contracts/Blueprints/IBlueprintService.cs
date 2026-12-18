@@ -134,6 +134,23 @@ public interface IBlueprintService
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Previews an update with the options it will run with. The other overload previews an update with default options, which
+    /// saves no backup.
+    /// </summary>
+    /// <param name="tenantId">Tenant identifier</param>
+    /// <param name="targetVersion">Target blueprint version</param>
+    /// <param name="updateMode">How to apply the update</param>
+    /// <param name="options">The options of the update; <see cref="BlueprintUpdateOptions.Snapshot" /> decides about the backup</param>
+    /// <param name="cancellationToken">Cancellation token</param>
+    /// <returns>Preview of changes including conflicts</returns>
+    Task<BlueprintUpdatePreview> PreviewUpdateAsync(
+        string tenantId,
+        BlueprintId targetVersion,
+        BlueprintUpdateMode updateMode,
+        BlueprintUpdateOptions options,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Applies an update to a tenant's blueprint
     /// </summary>
     /// <param name="tenantId">Tenant identifier</param>

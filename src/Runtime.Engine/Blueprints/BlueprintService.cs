@@ -17,6 +17,7 @@ using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Meshmakers.Octo.Runtime.Engine.Exchange;
 using Meshmakers.Octo.Runtime.Engine.StreamData;
 
@@ -25,7 +26,7 @@ namespace Meshmakers.Octo.Runtime.Engine.Blueprints;
 /// <summary>
 /// Implements blueprint application to tenants.
 /// </summary>
-internal class BlueprintService : IBlueprintService
+internal partial class BlueprintService : IBlueprintService
 {
     private readonly ICkCacheService _ckCacheService;
     private readonly IBlueprintCatalogManager _blueprintCatalogManager;
@@ -47,6 +48,10 @@ internal class BlueprintService : IBlueprintService
     private readonly IBlueprintCkUpgradeGuard? _ckUpgradeGuard;
     private readonly IReadOnlyList<IBlueprintSeedGuard> _seedGuards;
     private readonly BlueprintArchiveActivator _archiveActivator;
+    private readonly IBlueprintSnapshotStore? _snapshotStore;
+    private readonly BlueprintSnapshotOptions _snapshotOptions;
+    private readonly ICatalogService? _ckCatalogService;
+    private readonly ICkMigrationContentProvider? _migrationContentProvider;
     private readonly ILogger<BlueprintService> _logger;
 
     // System CK attribute identifiers for blueprint tracking.
@@ -84,8 +89,16 @@ internal class BlueprintService : IBlueprintService
         IBlueprintCkUpgradeGuard? ckUpgradeGuard = null,
         IStreamDataTenantServicesProvider? streamDataServices = null,
         IBlueprintDraftValidator? draftValidator = null,
-        IEnumerable<IBlueprintSeedGuard>? seedGuards = null)
+        IEnumerable<IBlueprintSeedGuard>? seedGuards = null,
+        IBlueprintSnapshotStore? snapshotStore = null,
+        IOptions<BlueprintSnapshotOptions>? snapshotOptions = null,
+        ICatalogService? ckCatalogService = null,
+        ICkMigrationContentProvider? migrationContentProvider = null)
     {
+        _snapshotStore = snapshotStore;
+        _snapshotOptions = snapshotOptions?.Value ?? new BlueprintSnapshotOptions();
+        _ckCatalogService = ckCatalogService;
+        _migrationContentProvider = migrationContentProvider;
         _ckCacheService = ckCacheService;
         _blueprintCatalogManager = blueprintCatalogManager;
         _blueprintHistory = blueprintHistory;
@@ -260,6 +273,8 @@ internal class BlueprintService : IBlueprintService
         var entitiesCreated = 0;
         var correlationId = Guid.NewGuid();
         var applicationMode = force ? BlueprintApplicationMode.ReApply : BlueprintApplicationMode.Initial;
+        var snapshotLocks = new List<SnapshotLock>();
+        var snapshots = new Dictionary<string, SnapshotPlan>();
         var archiveCandidates = new List<BlueprintArchiveCandidate>();
 
         try
@@ -459,6 +474,16 @@ internal class BlueprintService : IBlueprintService
                 }
             }
 
+            // 2d. AB#11302: save what the install overwrites in blueprints that are installed already, before the first
+            //     change. Off unless the caller asks for it, so service-managed applies at start stay as they are.
+            snapshots = await SaveInstallSnapshotsAsync(tenantId, blueprintId, options, resolution, keptDependencies,
+                variables, aggregatedCkDeps, operationResult, snapshotLocks, cancellationToken).ConfigureAwait(false);
+            if (operationResult.HasErrors)
+            {
+                await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
+                return BlueprintApplicationResult.Failed(operationResult);
+            }
+
             // 3. Install missing CK model schemas into the tenant. The blueprint contract
             //    promises that ckModelDependencies are auto-imported on apply
             //    (docs/blueprints.md); UpgradeModelsAsync only runs in-place version
@@ -555,6 +580,11 @@ internal class BlueprintService : IBlueprintService
                 _logger.LogDebug("Created tenant {TenantId} (no storage repository)", tenantId);
             }
 
+            foreach (var snapshot in snapshots.Values)
+            {
+                await CorrectSnapshotVerdictAsync(tenantId, snapshot, cancellationToken).ConfigureAwait(false);
+            }
+
             // 4. Walk the topo-sorted install order. Each blueprint becomes its own
             //    installation row; dependencies are tagged IsDependency = true so
             //    uninstall can refcount.
@@ -602,9 +632,13 @@ internal class BlueprintService : IBlueprintService
 
                 if (willImportSeed)
                 {
+                    await RenewSnapshotLockAsync(tenantId,
+                        snapshotLocks.Find(l => l.BlueprintName == blueprint.BlueprintId.Name), cancellationToken)
+                        .ConfigureAwait(false);
                     var perBlueprintEntities = await ApplySeedDataForBlueprintAsync(
                         tenantId, blueprint, variables, operationResult, appliedSeedDataFiles,
-                        existing?.BlueprintId, archiveCandidates, cancellationToken)
+                        existing?.BlueprintId, archiveCandidates,
+                        snapshots.GetValueOrDefault(blueprint.BlueprintId.Name), cancellationToken)
                         .ConfigureAwait(false);
 
                     if (operationResult.HasErrors)
@@ -683,7 +717,20 @@ internal class BlueprintService : IBlueprintService
                 },
                 cancellationToken).ConfigureAwait(false);
 
-            return BlueprintApplicationResult.Success(
+            foreach (var snapshot in snapshots.Values)
+            {
+                await FinishSnapshotAsync(tenantId, snapshot,
+                    warning => operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, null,
+                        SnapshotMessageNumber, warning)), cancellationToken).ConfigureAwait(false);
+                foreach (var line in DescribeReversibility(snapshot.Snapshot.Reversibility,
+                             NotRestorable(snapshot.Snapshot).ToList()))
+                {
+                    operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, snapshot.Snapshot.BlueprintName,
+                        NotReversibleMessageNumber, line));
+                }
+            }
+
+            var applied = BlueprintApplicationResult.Success(
                 tenantId,
                 blueprintId,
                 loadedCkModels,
@@ -693,6 +740,13 @@ internal class BlueprintService : IBlueprintService
                 forcedCkBlockers,
                 judgedCkUpdateSet,
                 archiveActivations);
+            applied.Snapshots = snapshots.Values.Select(s => s.Snapshot).Select(s => new BlueprintSnapshotReference
+            {
+                SnapshotId = s.Id.Length == 0 ? null : s.Id,
+                BlueprintName = s.BlueprintName,
+                Reversibility = s.Reversibility
+            }).ToList();
+            return applied;
         }
         catch (Exception ex)
         {
@@ -707,6 +761,18 @@ internal class BlueprintService : IBlueprintService
 
             await NotifyApplyFailedAsync(tenantId, blueprintId, operationResult, correlationId).ConfigureAwait(false);
             return BlueprintApplicationResult.Failed(operationResult);
+        }
+        finally
+        {
+            foreach (var snapshot in snapshots.Values)
+            {
+                await ReplaceIncompleteSnapshotAsync(tenantId, snapshot).ConfigureAwait(false);
+            }
+
+            foreach (var held in snapshotLocks)
+            {
+                await ReleaseSnapshotLockAsync(tenantId, held).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1217,11 +1283,35 @@ internal class BlueprintService : IBlueprintService
     }
 
     /// <inheritdoc />
-    public async Task<BlueprintUpdatePreview> PreviewUpdateAsync(
+    public Task<BlueprintUpdatePreview> PreviewUpdateAsync(
         string tenantId,
         BlueprintId targetVersion,
         BlueprintUpdateMode updateMode = BlueprintUpdateMode.Merge,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        PreviewUpdateAsync(tenantId, targetVersion, updateMode, new BlueprintUpdateOptions(), cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<BlueprintUpdatePreview> PreviewUpdateAsync(
+        string tenantId,
+        BlueprintId targetVersion,
+        BlueprintUpdateMode updateMode,
+        BlueprintUpdateOptions options,
+        CancellationToken cancellationToken)
+    {
+        var plan = new UpdatePlan();
+        var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
+            .ConfigureAwait(false);
+        await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, options, plan, preview,
+            cancellationToken).ConfigureAwait(false);
+        return preview;
+    }
+
+    private async Task<BlueprintUpdatePreview> PreviewUpdateCoreAsync(
+        string tenantId,
+        BlueprintId targetVersion,
+        BlueprintUpdateMode updateMode,
+        UpdatePlan plan,
+        CancellationToken cancellationToken)
     {
         _logger.LogDebug("Previewing update for tenant {TenantId} to version {TargetVersion} with mode {UpdateMode}",
             tenantId, targetVersion, updateMode);
@@ -1234,6 +1324,7 @@ internal class BlueprintService : IBlueprintService
         var currentInfo = await _blueprintHistory
             .GetCurrentByBlueprintNameAsync(tenantId, targetVersion.Name, cancellationToken)
             .ConfigureAwait(false);
+        plan.PreviousVersion = currentInfo?.BlueprintId;
 
         if (currentInfo == null)
         {
@@ -1294,6 +1385,8 @@ internal class BlueprintService : IBlueprintService
             }
             return preview;
         }
+
+        plan.TargetBlueprint = targetBlueprint;
 
         // 3b. AB#6871: tenant upgrade guard - which installed models would the CK models of the target break?
         //     Read-only; reported for every mode, enforced only by ApplyUpdateAsync.
@@ -1371,6 +1464,7 @@ internal class BlueprintService : IBlueprintService
                 tenantId, targetVersion, targetBlueprint, updateMode, currentInfo?.BlueprintId, cancellationToken)
                 .ConfigureAwait(false);
 
+            plan.Diff = diff;
             preview.EntitiesToAdd = diff.ToAdd;
             preview.TenantOwnedSkipped.AddRange(diff.TenantOwnedSkipped);
             preview.TenantOwnedStaysDeleted.AddRange(diff.TenantOwnedStaysDeleted);
@@ -1593,6 +1687,8 @@ internal class BlueprintService : IBlueprintService
         var adoptedCount = 0;
         var adoptedFromOtherBlueprints = new List<string>();
         var wellKnownNameClashes = new List<string>();
+        var seedIdentities = new SeedIdentities(seedRoot.Entities, (a, b) => ShareACollection(tenantId, a, b));
+        var orphans = new HashSet<(RtCkId<CkTypeId>, OctoObjectId)>();
 
         foreach (var typeGroup in seedRoot.Entities.GroupBy(e => e.CkTypeId))
         {
@@ -1603,11 +1699,12 @@ internal class BlueprintService : IBlueprintService
             // type (the import would fail on it anyway, and the compare then over-reports).
             _ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var ckTypeGraph);
 
-            IResultSet<RtEntity> tenantEntities;
+            List<RtEntity> tenantEntities;
+            HashSet<OctoObjectId> outsideOfType;
             try
             {
-                tenantEntities = await repository.GetRtEntitiesByTypeAsync(
-                    session, ckTypeId, RtEntityQueryOptions.Create()).ConfigureAwait(false);
+                (tenantEntities, outsideOfType) = await ReadStoredEntitiesAsync(repository, session, tenantId, ckTypeId,
+                    seedEntitiesOfType).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1617,35 +1714,22 @@ internal class BlueprintService : IBlueprintService
                 continue;
             }
 
-            var tenantOfBlueprintByKey = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
-            var tenantAnyByKey = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
-            foreach (var t in tenantEntities.Items)
+            // The tenant-owned check needs every entity, whatever its source (the user may have created or adopted it).
+            var tenantAnyByKey = IndexByKey(tenantEntities, ckTypeId, seedIdentities);
+            var tenantOfBlueprint = tenantEntities
+                .Where(t => t.GetAttributeStringValueOrDefault("RtBlueprintSource") is { } source
+                            && IsSameBlueprintName(source, targetVersion))
+                .ToList();
+            var tenantOfBlueprintByKey = IndexByKey(tenantOfBlueprint, ckTypeId, seedIdentities);
+            foreach (var seed in seedEntitiesOfType)
             {
-                // AB#6383: the tenant-owned check needs every entity of the type, whatever its source
-                // (the user may have created or adopted it), by well-known name and by id.
-                if (!string.IsNullOrEmpty(t.RtWellKnownName))
+                if (!seed.RtId.Equals(OctoObjectId.Empty)
+                    && tenantAnyByKey.TryGetValue(seed.RtId.ToString(), out var sameId) && !IsStoredAs(sameId, ckTypeId))
                 {
-                    tenantAnyByKey[t.RtWellKnownName] = t;
-                }
-                if (t.RtId.ToString() is { Length: > 0 } tenantRtId)
-                {
-                    tenantAnyByKey[tenantRtId] = t;
-                }
-
-                var source = t.GetAttributeStringValueOrDefault("RtBlueprintSource");
-                if (source == null || !IsSameBlueprintName(source, targetVersion))
-                {
-                    continue;
-                }
-
-                var key = t.RtWellKnownName ?? t.RtId.ToString();
-                if (!string.IsNullOrEmpty(key))
-                {
-                    tenantOfBlueprintByKey[key] = t;
+                    diff.TypeChanges.Add((seed, sameId.CkTypeId!));
                 }
             }
 
-            var seedKeys = new HashSet<string>(StringComparer.Ordinal);
             foreach (var seed in seedEntitiesOfType)
             {
                 var key = seed.RtWellKnownName
@@ -1657,7 +1741,6 @@ internal class BlueprintService : IBlueprintService
                     diff.EntitiesToAdd.Add(seed);
                     continue;
                 }
-                seedKeys.Add(key!);
 
                 // AB#6383: the seed flag decides - the tenant's stored stamp is irrelevant.
                 if (IsTenantOwnedSeed(seed))
@@ -1701,12 +1784,13 @@ internal class BlueprintService : IBlueprintService
                         if (updateMode != BlueprintUpdateMode.Safe &&
                             heldSource != null && IsSameBlueprintName(heldSource, targetVersion))
                         {
-                            diff.TenantOwnedStamps.Add((ckTypeId, held));
+                            diff.TenantOwnedStamps.Add((held.CkTypeId ?? ckTypeId, held));
                         }
                         continue;
                     }
 
-                    switch (await previousSeed.ContainsAsync(ckTypeId.ToString(), key!).ConfigureAwait(false))
+                    switch (await previousSeed.ContainsAsync(seed, key!, (a, b) => ShareACollection(tenantId, a, b))
+                                .ConfigureAwait(false))
                     {
                         case true:
                             diff.TenantOwnedStaysDeleted.Add(ToTenantOwnedEntity(key!, ckTypeId, null));
@@ -1722,9 +1806,9 @@ internal class BlueprintService : IBlueprintService
                     continue;
                 }
 
-                var tenant = tenantOfBlueprintByKey.TryGetValue(key!, out var ofBlueprint)
-                    ? ofBlueprint
-                    : adoption ? FindAdoptedEntity(tenantAnyByKey, seed, ckTypeId, wellKnownNameClashes) : null;
+                var ofBlueprint = FindTenantEntity(tenantOfBlueprintByKey, key!, seed);
+                var tenant = ofBlueprint
+                    ?? (adoption ? FindAdoptedEntity(tenantAnyByKey, seed, ckTypeId, wellKnownNameClashes) : null);
                 if (tenant != null)
                 {
                     if (adoption && !ReferenceEquals(tenant, ofBlueprint))
@@ -1751,7 +1835,8 @@ internal class BlueprintService : IBlueprintService
                         // AB#6315: the same guard the apply runs (SeedBlankingDetector), so the
                         // preview announces exactly the attributes the import will keep or blank.
                         var blankedNames = new HashSet<string>(StringComparer.Ordinal);
-                        if (ckTypeGraph != null && updateMode != BlueprintUpdateMode.Safe)
+                        if (ckTypeGraph != null && updateMode != BlueprintUpdateMode.Safe
+                            && !outsideOfType.Contains(tenant.RtId)) // the guard of the import does not see it either
                         {
                             foreach (var finding in SeedBlankingDetector.Detect(seed, tenant,
                                          ImportRtModelCommand.SelectGuardedAttributes(ckTypeGraph)))
@@ -1794,7 +1879,7 @@ internal class BlueprintService : IBlueprintService
                                 Note = "CK type not cached; could not compare attributes - reported as an update"
                             });
                         }
-                        else if (attributeChanges.Count > 0)
+                        else if (attributeChanges.Count > 0 || DescribeNewIdentity(seed, tenant) != null)
                         {
                             diff.ToUpdate++;
                             diff.ChangedEntities.Add(new BlueprintEntityChange
@@ -1803,7 +1888,8 @@ internal class BlueprintService : IBlueprintService
                                 EntityWellKnownName = tenant.RtWellKnownName,
                                 EntityDisplayName = tenant.RtDisplayName,
                                 EntityCkTypeId = ckTypeId.ToString(),
-                                Attributes = attributeChanges
+                                Attributes = attributeChanges,
+                                Note = DescribeNewIdentity(seed, tenant)
                             });
                         }
                         else
@@ -1814,16 +1900,18 @@ internal class BlueprintService : IBlueprintService
                     else
                     {
                         var entityId = tenant.RtId.ToString() ?? string.Empty;
+                        var storedType = (tenant.CkTypeId ?? ckTypeId).ToString();
+                        var newIdentity = DescribeNewIdentity(seed, tenant) is { } text ? $" ({text})" : string.Empty;
                         diff.Conflicts.Add(new BlueprintUpdateConflict
                         {
                             EntityId = entityId,
                             EntityWellKnownName = tenant.RtWellKnownName,
-                            EntityCkTypeId = ckTypeId.ToString(),
-                            Description = $"Entity '{key}' is unlocked (rtBlueprintLocked=false); skipping in {updateMode} mode",
+                            EntityCkTypeId = storedType,
+                            Description = $"Entity '{key}'{newIdentity} is unlocked (rtBlueprintLocked=false); skipping in {updateMode} mode",
                             ConflictType = ConflictType.UserModified,
                             SuggestedResolution = ConflictResolution.Skip
                         });
-                        diff.ConflictSeedEntities[entityId] = seed;
+                        diff.ConflictSeedEntities[SeedIdentity(storedType, entityId)] = seed;
                     }
                 }
                 else
@@ -1837,24 +1925,24 @@ internal class BlueprintService : IBlueprintService
             // over from an uninstall that kept the data) are not orphans of a version in effect.
             if (updateMode == BlueprintUpdateMode.Full && !adoption)
             {
-                foreach (var kvp in tenantOfBlueprintByKey)
+                foreach (var tenantEntity in tenantOfBlueprint)
                 {
-                    if (seedKeys.Contains(kvp.Key))
+                    // AB#11340: the query of a base type returns the entities of its derived types as well. They are judged
+                    // by the whole seed and under the type they are stored with, and only once.
+                    var storedType = tenantEntity.CkTypeId ?? ckTypeId;
+                    if (seedIdentities.Contains(storedType, tenantEntity) || !orphans.Add((storedType, tenantEntity.RtId)))
                     {
                         continue;
                     }
 
-                    var tenantEntity = kvp.Value;
+                    var key = tenantEntity.RtWellKnownName ?? tenantEntity.RtId.ToString() ?? string.Empty;
+                    var target = new DeletionTarget(storedType, tenantEntity.RtId, key, tenantEntity.RtWellKnownName);
                     var locked = tenantEntity.GetAttributeValueOrDefault<bool>("RtBlueprintLocked")
                         ?? true;
                     if (locked)
                     {
                         diff.ToDelete++;
-                        diff.EntitiesToDelete.Add(new DeletionTarget(
-                            ckTypeId,
-                            tenantEntity.RtId,
-                            kvp.Key,
-                            tenantEntity.RtWellKnownName));
+                        diff.EntitiesToDelete.Add(target);
                     }
                     else
                     {
@@ -1863,13 +1951,12 @@ internal class BlueprintService : IBlueprintService
                         {
                             EntityId = entityId,
                             EntityWellKnownName = tenantEntity.RtWellKnownName,
-                            EntityCkTypeId = ckTypeId.ToString(),
-                            Description = $"Entity '{kvp.Key}' is no longer in seed data but is unlocked; user modifications would block delete",
+                            EntityCkTypeId = storedType.ToString(),
+                            Description = $"Entity '{key}' is no longer in seed data but is unlocked; user modifications would block delete",
                             ConflictType = ConflictType.DeleteModified,
                             SuggestedResolution = ConflictResolution.Skip
                         });
-                        diff.ConflictDeletionTargets[entityId] = new DeletionTarget(
-                            ckTypeId, tenantEntity.RtId, kvp.Key, tenantEntity.RtWellKnownName);
+                        diff.ConflictDeletionTargets[SeedIdentity(storedType.ToString(), entityId)] = target;
                     }
                 }
             }
@@ -1999,6 +2086,11 @@ internal class BlueprintService : IBlueprintService
             return TenantOwnedOutcome.Kept; // not comparable: never overwrite
         }
 
+        if (!IsStoredAs(held, ckTypeId))
+        {
+            return TenantOwnedOutcome.UpdateAvailable; // the seed gives it another type
+        }
+
         try
         {
             if (CompareWithTenant(tenantId, seed, held, ckType).Count == 0)
@@ -2049,20 +2141,121 @@ internal class BlueprintService : IBlueprintService
             recordId => _ckCacheService.TryGetRtCkRecord(tenantId, recordId, out var r) ? r : null,
             maskedAttributeNames);
 
-    private static RtEntity? FindTenantEntity(
-        IReadOnlyDictionary<string, RtEntity> tenantByKey, string key, RtEntityTcDto seed)
+    /// <summary>
+    /// The stored entities of a type and its derived types, and those of the whole collection that have the rtId of one of
+    /// <paramref name="seeds" />: the import writes by rtId, whatever type the document has.
+    /// </summary>
+    /// <returns>The entities, and the rtIds of those outside of <paramref name="ckTypeId" />.</returns>
+    private async Task<(List<RtEntity> Entities, HashSet<OctoObjectId> OutsideOfType)> ReadStoredEntitiesAsync(
+        IRuntimeRepository repository, IOctoSession session, string tenantId, RtCkId<CkTypeId> ckTypeId,
+        IEnumerable<RtEntityTcDto> seeds)
     {
-        if (tenantByKey.TryGetValue(key, out var byKey))
+        var entities = (await repository.GetRtEntitiesByTypeAsync(session, ckTypeId, RtEntityQueryOptions.Create())
+            .ConfigureAwait(false)).Items.ToList();
+        var collection = CollectionOf(tenantId, ckTypeId);
+        if (collection == null || collection.Equals(ckTypeId))
         {
-            return byKey;
+            return (entities, []);
         }
 
-        // The seed names the entity by well-known name; the tenant may have renamed it, but the id
-        // still identifies it - an Upsert would overwrite exactly that entity.
-        return !seed.RtId.Equals(OctoObjectId.Empty) && tenantByKey.TryGetValue(seed.RtId.ToString(), out var byId)
-            ? byId
-            : null;
+        var known = entities.Select(e => e.RtId).ToHashSet();
+        var missing = seeds.Select(s => s.RtId).Where(id => !id.Equals(OctoObjectId.Empty) && !known.Contains(id)).Distinct()
+            .ToList();
+        if (missing.Count == 0)
+        {
+            return (entities, []);
+        }
+
+        var others = (await repository.GetRtEntitiesByIdAsync(session, collection, missing, RtEntityQueryOptions.Create())
+            .ConfigureAwait(false)).Items.ToList();
+        entities.AddRange(others);
+        return (entities, others.Select(e => e.RtId).ToHashSet());
     }
+
+    /// <summary>
+    /// Stored entities by rtId and by well-known name. A name identifies an entity only within exactly its own type, and only
+    /// when no seed entity names its rtId.
+    /// </summary>
+    private static Dictionary<string, RtEntity> IndexByKey(IEnumerable<RtEntity> tenantEntities, RtCkId<CkTypeId> ckTypeId,
+        SeedIdentities seeds)
+    {
+        var byKey = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
+        foreach (var entity in tenantEntities)
+        {
+            if (!string.IsNullOrEmpty(entity.RtWellKnownName) && IsStoredAs(entity, ckTypeId)
+                && !seeds.NamesRtId(ckTypeId, entity.RtId))
+            {
+                byKey[entity.RtWellKnownName] = entity;
+            }
+
+            if (entity.RtId.ToString() is { Length: > 0 } rtId)
+            {
+                byKey[rtId] = entity;
+            }
+        }
+
+        return byKey;
+    }
+
+    private static bool IsStoredAs(RtEntity entity, RtCkId<CkTypeId> ckTypeId) =>
+        entity.CkTypeId == null || entity.CkTypeId.Equals(ckTypeId);
+
+    /// <summary>The new name or type the seed gives a stored entity, or null.</summary>
+    private static string? DescribeNewIdentity(RtEntityTcDto seed, RtEntity tenant)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(seed.RtWellKnownName)
+            && !string.Equals(seed.RtWellKnownName, tenant.RtWellKnownName, StringComparison.Ordinal))
+        {
+            parts.Add($"new well-known name '{seed.RtWellKnownName}' instead of '{tenant.RtWellKnownName}'");
+        }
+
+        if (!IsStoredAs(tenant, seed.CkTypeId))
+        {
+            parts.Add($"new type {seed.CkTypeId} instead of {tenant.CkTypeId}");
+        }
+
+        return parts.Count == 0 ? null : string.Join(", ", parts);
+    }
+
+    /// <summary>The type at the root of the collection; null when the CK cache cannot tell.</summary>
+    private RtCkId<CkTypeId>? CollectionOf(string tenantId, RtCkId<CkTypeId> type) =>
+        _ckCacheService.TryGetRtCkType(tenantId, type, out var graph) && graph != null
+            ? (graph.IsCollectionRoot ? graph.CkTypeId : graph.DefiningCollectionRootCkTypeId)?.ToRtCkId()
+            : null;
+
+    /// <summary>An rtId is unique within a collection only. What cannot be resolved counts as shared: nothing is deleted.</summary>
+    private bool ShareACollection(string tenantId, RtCkId<CkTypeId> a, RtCkId<CkTypeId> b) =>
+        a.Equals(b) || CollectionOf(tenantId, a) is not { } x || CollectionOf(tenantId, b) is not { } y || x.Equals(y);
+
+    /// <summary>
+    /// Whether a seed still contains a tenant entity. It does when it names the rtId under a type of the same collection (the
+    /// import then writes that very document, also when the seed renames the entity or gives it another type), or the well-known
+    /// name under exactly the stored type.
+    /// </summary>
+    private sealed class SeedIdentities(IEnumerable<RtEntityTcDto> seeds,
+        Func<RtCkId<CkTypeId>, RtCkId<CkTypeId>, bool> shareACollection)
+    {
+        private readonly ILookup<OctoObjectId, RtCkId<CkTypeId>> _typesByRtId = seeds
+            .Where(s => !s.RtId.Equals(OctoObjectId.Empty)).ToLookup(s => s.RtId, s => s.CkTypeId);
+
+        private readonly HashSet<(RtCkId<CkTypeId>, string)> _names = seeds
+            .Where(s => !string.IsNullOrEmpty(s.RtWellKnownName)).Select(s => (s.CkTypeId, s.RtWellKnownName!)).ToHashSet();
+
+        public bool NamesRtId(RtCkId<CkTypeId> storedType, OctoObjectId rtId) =>
+            _typesByRtId[rtId].Any(seedType => shareACollection(seedType, storedType));
+
+        public bool Contains(RtCkId<CkTypeId> storedType, RtEntity entity) =>
+            NamesRtId(storedType, entity.RtId)
+            || (!string.IsNullOrEmpty(entity.RtWellKnownName) && _names.Contains((storedType, entity.RtWellKnownName!)));
+    }
+
+    /// <summary>The stored entity a seed entity stands for: by rtId, else by its key.</summary>
+    private static RtEntity? FindTenantEntity(
+        IReadOnlyDictionary<string, RtEntity> tenantByKey, string key, RtEntityTcDto seed) =>
+        !seed.RtId.Equals(OctoObjectId.Empty) && tenantByKey.TryGetValue(seed.RtId.ToString(), out var byId)
+            ? byId
+            : tenantByKey.GetValueOrDefault(key);
 
     /// <summary>
     /// AB#8256: the tenant entity a seed entity of a blueprint that is not installed would overwrite. The install upserts by
@@ -2120,7 +2313,8 @@ internal class BlueprintService : IBlueprintService
         public string? Failure => _loaded?.Failure;
 
         /// <returns><c>true</c>/<c>false</c>, or <c>null</c> when the previous seed cannot be read.</returns>
-        public async Task<bool?> ContainsAsync(string ckTypeId, string key)
+        public async Task<bool?> ContainsAsync(RtEntityTcDto seed, string key,
+            Func<RtCkId<CkTypeId>, RtCkId<CkTypeId>, bool> shareACollection)
         {
             if (_load == null)
             {
@@ -2128,7 +2322,12 @@ internal class BlueprintService : IBlueprintService
             }
 
             _loaded ??= await _load().ConfigureAwait(false);
-            return _loaded.Value.Entities?.ContainsKey(SeedIdentity(ckTypeId, key));
+            return _loaded.Value.Entities is { } entities
+                ? entities.ContainsKey(SeedIdentity(seed.CkTypeId.ToString(), key))
+                  // The target version may have renamed the entity or given it another type.
+                  || (!seed.RtId.Equals(OctoObjectId.Empty) && entities.Values.Any(p =>
+                      p.RtId.Equals(seed.RtId) && shareACollection(p.CkTypeId, seed.CkTypeId)))
+                : null;
         }
 
         /// <summary>
@@ -2375,9 +2574,12 @@ internal class BlueprintService : IBlueprintService
         public List<RtEntityTcDto> EntitiesToUpdate { get; } = [];
         public List<DeletionTarget> EntitiesToDelete { get; } = [];
 
+        /// <summary>Seed entities whose rtId is stored under another type of the collection, with that type.</summary>
+        public List<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)> TypeChanges { get; } = [];
+
         /// <summary>
-        /// Seed entity for a UserModified conflict, keyed by the conflict's
-        /// <see cref="BlueprintUpdateConflict.EntityId"/>. Lets
+        /// Seed entity for a UserModified conflict, keyed by the conflict's stored type and
+        /// <see cref="BlueprintUpdateConflict.EntityId"/> (an rtId is unique within a collection only). Lets
         /// <c>ApplyConflictOverrides</c> promote a KeepBlueprint resolution
         /// by routing the original seed into <see cref="PromotedConflictUpserts"/>.
         /// </summary>
@@ -2385,8 +2587,8 @@ internal class BlueprintService : IBlueprintService
             new(StringComparer.Ordinal);
 
         /// <summary>
-        /// Deletion target for a DeleteModified conflict, keyed by the
-        /// conflict's <see cref="BlueprintUpdateConflict.EntityId"/>. Used to
+        /// Deletion target for a DeleteModified conflict, keyed by the conflict's stored type and
+        /// <see cref="BlueprintUpdateConflict.EntityId"/>. Used to
         /// resurrect the deletion when a KeepBlueprint resolution is
         /// applied (Full mode only).
         /// </summary>
@@ -2431,9 +2633,17 @@ internal class BlueprintService : IBlueprintService
 
         var result = new BlueprintUpdateResult();
         var correlationId = Guid.NewGuid();
+        var plan = new UpdatePlan();
 
         try
         {
+            // 0. AB#11302: one update of a blueprint at a time, so two never mix their backups.
+            if (!options.DryRun)
+            {
+                plan.Lock = await LockSnapshotsAsync(tenantId, targetVersion.Name, options.Snapshot, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             // 1. Get the version of *this* blueprint currently in effect on the tenant. Looked
             //    up by name: the tenant may carry other blueprints that were applied more
             //    recently, and the name-less lookup used to hand a foreign blueprint to the
@@ -2443,8 +2653,12 @@ internal class BlueprintService : IBlueprintService
                 .ConfigureAwait(false);
 
             // 2. Preview the update first
-            var preview = await PreviewUpdateAsync(tenantId, targetVersion, updateMode, cancellationToken)
+            var preview = await PreviewUpdateCoreAsync(tenantId, targetVersion, updateMode, plan, cancellationToken)
                 .ConfigureAwait(false);
+            await PlanUpdateSnapshotAsync(tenantId, targetVersion, updateMode, options, plan, preview, cancellationToken)
+                .ConfigureAwait(false);
+            result.Reversibility = preview.Reversibility;
+            result.NotRestorable.AddRange(preview.NotRestorable);
 
             // 3. Check for blocking conflicts. A conflict that the caller has
             // pre-resolved (anything other than Skip in ConflictResolutions) is
@@ -2614,6 +2828,23 @@ internal class BlueprintService : IBlueprintService
                 }
             }
 
+            // 4a'. AB#11302: save what the update overwrites before its first change. No backup, no update - unless the
+            //      caller accepts that explicitly.
+            if (plan.Snapshot != null)
+            {
+                if (await SaveSnapshotAsync(tenantId, plan.Snapshot, options.Snapshot, cancellationToken)
+                        .ConfigureAwait(false) is { } snapshotError)
+                {
+                    result.Success = false;
+                    result.SnapshotErrorCode = snapshotError.Code;
+                    result.Errors.Add(snapshotError.Message);
+                    await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+                    return result;
+                }
+
+                result.SnapshotId = plan.Snapshot.Snapshot.Id.Length == 0 ? null : plan.Snapshot.Snapshot.Id;
+            }
+
             // 4b. Install missing CK model schemas. A blueprint update may introduce
             //     new ckModelDependencies that the tenant has never seen — auto-import
             //     those before the upgrade step, mirroring ApplyBlueprintAsync. Skipped
@@ -2712,6 +2943,8 @@ internal class BlueprintService : IBlueprintService
             }
 
             // 5. Apply update based on mode
+            await RenewSnapshotLockAsync(tenantId, plan.Lock, cancellationToken).ConfigureAwait(false);
+            await CorrectSnapshotVerdictAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
             if (updateMode == BlueprintUpdateMode.Migration)
             {
                 // Execute migration script
@@ -2769,7 +3002,8 @@ internal class BlueprintService : IBlueprintService
                     result.Warnings.Add(
                         "No migration script found - applying seed data with Merge mode (ContinueOnError)");
                     await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, cancellationToken)
+                        BlueprintUpdateMode.Merge, options, result, currentInfo?.BlueprintId, plan.Snapshot, preview.Conflicts,
+                        cancellationToken)
                         .ConfigureAwait(false);
                 }
             }
@@ -2777,7 +3011,7 @@ internal class BlueprintService : IBlueprintService
             {
                 // Mode-specific apply against the diff
                 await ApplyDiffAsync(tenantId, targetVersion, targetBlueprint,
-                    updateMode, options, result, currentInfo?.BlueprintId, cancellationToken)
+                    updateMode, options, result, currentInfo?.BlueprintId, plan.Snapshot, preview.Conflicts, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -2852,6 +3086,16 @@ internal class BlueprintService : IBlueprintService
                     .ConfigureAwait(false);
 
                 result.NewBlueprintInfo = blueprintInfo;
+                if (plan.Snapshot != null)
+                {
+                    // Described at the end: the second capture may have added to it.
+                    result.NotRestorable.Clear();
+                    result.NotRestorable.AddRange(NotRestorable(plan.Snapshot.Snapshot));
+                    result.Warnings.AddRange(DescribeReversibility(result.Reversibility, result.NotRestorable));
+                }
+
+                await FinishSnapshotAsync(tenantId, plan.Snapshot, result.Warnings.Add, cancellationToken)
+                    .ConfigureAwait(false);
 
                 _logger.LogInformation(
                     "Update applied successfully: {Added} added, {Updated} updated, {Deleted} deleted",
@@ -2879,12 +3123,26 @@ internal class BlueprintService : IBlueprintService
                 await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
             }
         }
+        catch (SnapshotException ex)
+        {
+            _logger.LogWarning("Update of tenant {TenantId} to {TargetVersion} stopped: {ErrorCode}", tenantId, targetVersion,
+                ex.Code);
+            result.Success = false;
+            result.SnapshotErrorCode = ex.Code;
+            result.Errors.Add(ex.Message);
+            await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error applying update to tenant {TenantId}", tenantId);
             result.Success = false;
             result.Errors.Add($"Failed to apply update: {ex.Message}");
             await NotifyUpdateFailedAsync(tenantId, targetVersion, result.Errors, correlationId).ConfigureAwait(false);
+        }
+        finally
+        {
+            await ReplaceIncompleteSnapshotAsync(tenantId, plan.Snapshot).ConfigureAwait(false);
+            await ReleaseSnapshotLockAsync(tenantId, plan.Lock).ConfigureAwait(false);
         }
 
         return result;
@@ -2933,6 +3191,8 @@ internal class BlueprintService : IBlueprintService
         BlueprintUpdateOptions options,
         BlueprintUpdateResult result,
         BlueprintId? previousVersion,
+        SnapshotPlan? snapshot,
+        IReadOnlyCollection<BlueprintUpdateConflict> previewConflicts,
         CancellationToken cancellationToken)
     {
         var repository = await _runtimeRepositoryProvider
@@ -2962,6 +3222,13 @@ internal class BlueprintService : IBlueprintService
         var conflictOverrides = options.ConflictResolutions ?? new Dictionary<string, ConflictResolution>();
         ApplyConflictOverrides(diff, conflictOverrides, mode, result);
 
+        // The preview could not see these (their type was not installed yet, or changed since), so nobody decided on them.
+        var previewed = previewConflicts.Select(c => (c.EntityCkTypeId, c.EntityId, c.ConflictType)).ToHashSet();
+        result.Warnings.AddRange(diff.Conflicts
+            .Where(c => c.SuggestedResolution == ConflictResolution.Skip
+                        && !previewed.Contains((c.EntityCkTypeId, c.EntityId, c.ConflictType)))
+            .Select(c => $"Conflict found only after the CK models were updated, the entity is kept: {c.Description}"));
+
         // Bucket counts after overrides — mode-driven counts plus promoted
         // conflicts, which always apply regardless of mode (an explicit per-
         // entity override beats the mode default).
@@ -2979,12 +3246,7 @@ internal class BlueprintService : IBlueprintService
 
         // Build the import set: Safe = Add only; Merge/Full = Add + Update.
         // Promoted KeepBlueprint upserts apply on top regardless of mode.
-        var entitiesToImport = new List<RtEntityTcDto>(diff.EntitiesToAdd);
-        if (mode != BlueprintUpdateMode.Safe)
-        {
-            entitiesToImport.AddRange(diff.EntitiesToUpdate);
-        }
-        entitiesToImport.AddRange(diff.PromotedConflictUpserts);
+        var entitiesToImport = SelectImports(diff, mode);
 
         // AB#7991: stream data off - the archives of the System.StreamData model cannot be imported; report and skip them.
         var skippedStreamDataArchives = new List<BlueprintArchiveCandidate>();
@@ -2995,6 +3257,10 @@ internal class BlueprintService : IBlueprintService
             skippedStreamDataArchives = BlueprintStreamDataGate.RemoveStreamDataEntities(
                 entitiesToImport, targetVersion);
         }
+
+        // AB#11302: the CK models are installed now; complete the backup before the first entity is written.
+        await CompleteSnapshotAsync(repository, snapshot,
+            ToSnapshotInput(diff, entitiesToImport, mode, options, targetVersion), cancellationToken).ConfigureAwait(false);
 
         if (entitiesToImport.Count > 0)
         {
@@ -3048,13 +3314,15 @@ internal class BlueprintService : IBlueprintService
                 result.Warnings.AddRange(archiveWarnings);
 
                 var confirmations = ToImportConfirmations(options, result);
-                await importCommand.ImportModelAsync(
-                    repository,
-                    importRoot,
-                    ImportStrategy.Upsert,
-                    cancellationToken,
-                    options.AllowBlanking ? RtImportBlankingPolicy.Allow : RtImportBlankingPolicy.Keep,
-                    confirmations).ConfigureAwait(false);
+                await ImportWithTypeChangesAsync(repository, tenantId,
+                    diff.TypeChanges.Where(c => entitiesToImport.Contains(c.Seed)).ToList(),
+                    () => importCommand.ImportModelAsync(
+                        repository,
+                        importRoot,
+                        ImportStrategy.Upsert,
+                        cancellationToken,
+                        options.AllowBlanking ? RtImportBlankingPolicy.Allow : RtImportBlankingPolicy.Keep,
+                        confirmations)).ConfigureAwait(false);
 
                 ReportBlankedAttributes(importCommand, diff.Blanked, options, confirmations, result);
                 result.ArchiveColumnsAdded.AddRange(importCommand.ArchiveColumnAdditions);
@@ -3126,12 +3394,7 @@ internal class BlueprintService : IBlueprintService
 
         // Deletions: Full-mode orphan deletes plus any DeleteModified
         // conflicts the caller explicitly promoted via KeepBlueprint.
-        var deletions = new List<DeletionTarget>();
-        if (mode == BlueprintUpdateMode.Full)
-        {
-            deletions.AddRange(diff.EntitiesToDelete);
-        }
-        deletions.AddRange(diff.PromotedConflictDeletions);
+        var deletions = SelectDeletions(diff, mode);
 
         if (deletions.Count > 0)
         {
@@ -3277,10 +3540,11 @@ internal class BlueprintService : IBlueprintService
             // Promote: an unlocked update/delete now goes through.
             conflict.SuggestedResolution = ConflictResolution.KeepBlueprint;
 
+            var identity = SeedIdentity(conflict.EntityCkTypeId ?? string.Empty, conflict.EntityId);
             switch (conflict.ConflictType)
             {
                 case ConflictType.UserModified:
-                    if (diff.ConflictSeedEntities.TryGetValue(conflict.EntityId, out var seed))
+                    if (diff.ConflictSeedEntities.TryGetValue(identity, out var seed))
                     {
                         // Re-lock so the next diff sees this as a normal locked update
                         // instead of conflicting again, then push into the apply set.
@@ -3297,7 +3561,7 @@ internal class BlueprintService : IBlueprintService
                     }
                     break;
                 case ConflictType.DeleteModified when mode == BlueprintUpdateMode.Full:
-                    if (diff.ConflictDeletionTargets.TryGetValue(conflict.EntityId, out var target))
+                    if (diff.ConflictDeletionTargets.TryGetValue(identity, out var target))
                     {
                         diff.PromotedConflictDeletions.Add(target);
                     }
@@ -3358,6 +3622,127 @@ internal class BlueprintService : IBlueprintService
         }
 
         return errors;
+    }
+
+    /// <summary>The seed entities whose rtId is stored under another type of the collection, with that type.</summary>
+    private async Task<List<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)>> FindTypeChangesAsync(
+        IRuntimeRepository repository, string tenantId, IEnumerable<RtEntityTcDto> seeds)
+    {
+        var changes = new List<(RtEntityTcDto, RtCkId<CkTypeId>)>();
+        using var session = await repository.GetSessionAsync().ConfigureAwait(false);
+        foreach (var collection in seeds.Where(s => !s.RtId.Equals(OctoObjectId.Empty))
+                     .GroupBy(s => CollectionOf(tenantId, s.CkTypeId)))
+        {
+            if (collection.Key == null)
+            {
+                continue;
+            }
+
+            var stored = (await repository.GetRtEntitiesByIdAsync(session, collection.Key,
+                    collection.Select(s => s.RtId).Distinct().ToList(), RtEntityQueryOptions.Create()).ConfigureAwait(false))
+                .Items.ToDictionary(e => e.RtId);
+            foreach (var seed in collection)
+            {
+                if (stored.TryGetValue(seed.RtId, out var entity) && !IsStoredAs(entity, seed.CkTypeId))
+                {
+                    changes.Add((seed, entity.CkTypeId!));
+                }
+            }
+        }
+
+        return changes;
+    }
+
+    /// <summary>
+    /// An association stores the type of both ends. Before the import gives entities another type, their associations (also
+    /// those of other entities to them) get it: the import takes an association with the same ids and role for already there,
+    /// and replaces a to-one association only when it finds it under the new type. An import can fail before or after its
+    /// commit, so after a failure the associations of the entities that still have the old type get that type back.
+    /// </summary>
+    private async Task ImportWithTypeChangesAsync(IRuntimeRepository repository, string tenantId,
+        IReadOnlyCollection<(RtEntityTcDto Seed, RtCkId<CkTypeId> StoredType)> typeChanges, Func<Task> import)
+    {
+        await MoveAssociationsAsync(repository,
+            typeChanges.Select(c => (c.Seed.RtId, c.StoredType, c.Seed.CkTypeId)).ToList()).ConfigureAwait(false);
+        try
+        {
+            await import().ConfigureAwait(false);
+        }
+        catch when (typeChanges.Count > 0)
+        {
+            try
+            {
+                var notImported = await FindTypeChangesAsync(repository, tenantId, typeChanges.Select(c => c.Seed))
+                    .ConfigureAwait(false);
+                await MoveAssociationsAsync(repository,
+                    notImported.Select(c => (c.Seed.RtId, c.Seed.CkTypeId, c.StoredType)).ToList()).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // The failure of the import is the one to report.
+                _logger.LogError(ex,
+                    "The associations of {Count} entities of tenant {TenantId} could not be given their stored type back",
+                    typeChanges.Count, tenantId);
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>Replaces the type of the named entities in all their associations, in one transaction.</summary>
+    private static async Task MoveAssociationsAsync(IRuntimeRepository repository,
+        IReadOnlyCollection<(OctoObjectId RtId, RtCkId<CkTypeId> From, RtCkId<CkTypeId> To)> typeChanges)
+    {
+        if (typeChanges.Count == 0)
+        {
+            return;
+        }
+
+        var session = await repository.GetSessionAsync().ConfigureAwait(false);
+        session.StartTransaction();
+        try
+        {
+            var moved = new Dictionary<OctoObjectId, RtAssociation>();
+            foreach (var (rtId, from, to) in typeChanges)
+            {
+                foreach (var direction in new[] { GraphDirections.Outbound, GraphDirections.Inbound })
+                {
+                    var found = await repository.GetRtAssociationsAsync(session, new RtEntityId(from, rtId),
+                        RtAssociationExtendedQueryOptions.Create(direction)).ConfigureAwait(false);
+                    foreach (var item in found.Items)
+                    {
+                        // An association between two of them is found twice: both ends change in one object.
+                        if (!moved.TryGetValue(item.AssociationId, out var association))
+                        {
+                            moved[item.AssociationId] = association = item;
+                        }
+
+                        if (direction == GraphDirections.Outbound)
+                        {
+                            association.OriginCkTypeId = to;
+                        }
+                        else
+                        {
+                            association.TargetCkTypeId = to;
+                        }
+                    }
+                }
+            }
+
+            if (moved.Count > 0)
+            {
+                await repository.DeleteRtAssociationsByIdAsync(session, moved.Keys).ConfigureAwait(false);
+                await repository.BulkRtAssociationsAsync(session, moved.Values,
+                    new BulkOperationOptions { InsertStrategy = BulkInsertStrategies.InsertOnly }).ConfigureAwait(false);
+            }
+
+            await session.CommitTransactionAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            await session.AbortTransactionAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     private async Task DeleteOrphanEntitiesAsync(
@@ -3574,6 +3959,7 @@ internal class BlueprintService : IBlueprintService
         {
             await _installations.RemoveAsync(tenantId, blueprintName, cancellationToken).ConfigureAwait(false);
             await RemoveDeferredSeedAssociationsAsync(tenantId, blueprintName, cancellationToken).ConfigureAwait(false);
+            await RemoveSnapshotsAsync(tenantId, blueprintName, result.Warnings, cancellationToken).ConfigureAwait(false);
         }
         run.RemovedBlueprints.Add(blueprintName);
 
@@ -3775,6 +4161,7 @@ internal class BlueprintService : IBlueprintService
         var lockedTargets = new List<UninstallCandidate>();
         var candidates = new Dictionary<UninstallEntityKey, UninstallCandidate>();
         var kept = new List<BlueprintTenantOwnedKeptEntity>();
+        var namedBySeed = new SeedIdentities(seedRoot.Entities, (a, b) => ShareACollection(tenantId, a, b));
         // Seed entities the tenant holds under another blueprint's source: they stay and belong to that blueprint.
         var adoptedIdentities = new HashSet<UninstallEntityKey>();
         // Every entity of this blueprint's seed: the seed identities and the tenant entities held for them. A seed-declared
@@ -3810,18 +4197,7 @@ internal class BlueprintService : IBlueprintService
                 }
             }
 
-            var tenantAnyByKey = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
-            foreach (var t in tenantEntities.Items)
-            {
-                if (!string.IsNullOrEmpty(t.RtWellKnownName))
-                {
-                    tenantAnyByKey[t.RtWellKnownName] = t;
-                }
-                if (t.RtId.ToString() is { Length: > 0 } tenantRtId)
-                {
-                    tenantAnyByKey[tenantRtId] = t;
-                }
-            }
+            var tenantAnyByKey = IndexByKey(tenantEntities.Items, ckTypeId, namedBySeed);
 
             // Locked entities and unlocked copies of product-owned seed entities: as before AB#8966, matched by key.
             foreach (var entity in tenantEntities.Items)
@@ -3829,9 +4205,10 @@ internal class BlueprintService : IBlueprintService
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var key = entity.RtWellKnownName ?? entity.RtId.ToString();
-                if (string.IsNullOrEmpty(key) || !seedByKey.TryGetValue(key!, out var seed))
+                if (string.IsNullOrEmpty(key) || !seedByKey.TryGetValue(key!, out var seed)
+                                              || (!IsStoredAs(entity, ckTypeId) && !entity.RtId.Equals(seed.RtId)))
                 {
-                    continue;
+                    continue; // also an entity of a derived type that only shares the well-known name (AB#11340)
                 }
 
                 var source = entity.GetAttributeStringValueOrDefault("RtBlueprintSource");
@@ -3962,7 +4339,8 @@ internal class BlueprintService : IBlueprintService
     private BlueprintTenantOwnedKeptReason? ClassifyTenantOwnedForUninstall(
         string tenantId, CkTypeGraph? ckType, RtCkId<CkTypeId> ckTypeId, string key, RtEntityTcDto seed, RtEntity held)
     {
-        if (ckType == null)
+        // The values of another type cannot be compared with the seed, and what only that type has would go unseen.
+        if (ckType == null || !IsStoredAs(held, ckTypeId))
         {
             return BlueprintTenantOwnedKeptReason.NotComparable;
         }
@@ -4248,7 +4626,8 @@ internal class BlueprintService : IBlueprintService
             try
             {
                 await repository.DeleteOneRtEntityByRtIdAsync(
-                    session, target.CkTypeId, target.Entity.RtId, DeleteOptions.Erase).ConfigureAwait(false);
+                    session, target.Entity.CkTypeId ?? target.CkTypeId, target.Entity.RtId, DeleteOptions.Erase)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -4478,6 +4857,7 @@ internal class BlueprintService : IBlueprintService
         List<string> appliedSeedDataFiles,
         BlueprintId? previousVersion,
         List<BlueprintArchiveCandidate> archiveCandidates,
+        SnapshotPlan? snapshot,
         CancellationToken cancellationToken)
     {
         var seedDataPaths = BlueprintSeedData.ResolvePaths(blueprint);
@@ -4590,8 +4970,16 @@ internal class BlueprintService : IBlueprintService
                     warning));
             }
 
-            await importCommand.ImportModelAsync(
-                repository, seedRoot, ImportStrategy.Upsert, cancellationToken).ConfigureAwait(false);
+            await CompleteSnapshotAsync(repository, snapshot,
+                ToSnapshotInput(seedRoot.Entities, tenantOwnedStamps, blueprint.BlueprintId), cancellationToken)
+                .ConfigureAwait(false);
+
+            var typeChanges = previousVersion == null
+                ? []
+                : await FindTypeChangesAsync(repository, tenantId, seedRoot.Entities).ConfigureAwait(false);
+            await ImportWithTypeChangesAsync(repository, tenantId, typeChanges,
+                () => importCommand.ImportModelAsync(
+                    repository, seedRoot, ImportStrategy.Upsert, cancellationToken)).ConfigureAwait(false);
             archiveCandidates.AddRange(seedArchives);
 
             // AB#9651: seed edges to entities the tenant does not hold yet are kept and written once both ends exist.
@@ -4669,6 +5057,7 @@ internal class BlueprintService : IBlueprintService
 
         var previous = PreviousSeedKeys.For(previousVersion,
             () => LoadPreviousSeedKeysAsync(previousVersion!, variables, cancellationToken));
+        var seedIdentities = new SeedIdentities(seedRoot.Entities, (a, b) => ShareACollection(tenantId, a, b));
         var session = await repository.GetSessionAsync().ConfigureAwait(false);
         var held = new List<string>();
         var deleted = new List<string>();
@@ -4680,23 +5069,13 @@ internal class BlueprintService : IBlueprintService
         {
             var ckTypeId = typeGroup.Key;
             _ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var ckTypeGraph);
-            var tenantByKey = new Dictionary<string, RtEntity>(StringComparer.Ordinal);
+            Dictionary<string, RtEntity> tenantByKey = [];
             var tenantReadable = true;
             try
             {
-                var tenantEntities = await repository.GetRtEntitiesByTypeAsync(
-                    session, ckTypeId, RtEntityQueryOptions.Create()).ConfigureAwait(false);
-                foreach (var t in tenantEntities.Items)
-                {
-                    if (!string.IsNullOrEmpty(t.RtWellKnownName))
-                    {
-                        tenantByKey[t.RtWellKnownName] = t;
-                    }
-                    if (t.RtId.ToString() is { Length: > 0 } tenantRtId)
-                    {
-                        tenantByKey[tenantRtId] = t;
-                    }
-                }
+                var (tenantEntities, _) = await ReadStoredEntitiesAsync(repository, session, tenantId, ckTypeId, typeGroup)
+                    .ConfigureAwait(false);
+                tenantByKey = IndexByKey(tenantEntities, ckTypeId, seedIdentities);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -4743,12 +5122,13 @@ internal class BlueprintService : IBlueprintService
                     var source = heldEntity.GetAttributeStringValueOrDefault("RtBlueprintSource");
                     if (source != null && IsSameBlueprintName(source, blueprintId))
                     {
-                        stamps.Add((ckTypeId, heldEntity));
+                        stamps.Add((heldEntity.CkTypeId ?? ckTypeId, heldEntity));
                     }
                     continue;
                 }
 
-                switch (await previous.ContainsAsync(ckTypeId.ToString(), key).ConfigureAwait(false))
+                switch (await previous.ContainsAsync(seed, key, (a, b) => ShareACollection(tenantId, a, b))
+                            .ConfigureAwait(false))
                 {
                     case true:
                         seedRoot.Entities.Remove(seed);

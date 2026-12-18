@@ -11,6 +11,11 @@ namespace Meshmakers.Octo.ConstructionKit.Contracts;
 /// </summary>
 /// <remarks>
 ///     <para>
+///         <c>System/BlueprintBackup.SnapshotJson</c> (AB#11302) holds the values a blueprint update overwrote, of entities
+///         the reader may have no right to. It is read through the blueprint snapshot API only and stays on this list until
+///         a System version declares it <c>access: Hidden</c>.
+///     </para>
+///     <para>
 ///         <b>Read projection only.</b> A withheld attribute answers <c>false</c> to
 ///         <see cref="CkTypeAttributeGraph.IsReadableOutsideMethod" /> and <see cref="CkTypeAttributeGraph.IsExposedInOutput" />,
 ///         so every consumer that asks the graph treats it like a Hidden attribute when it reads: the GraphQL schema of
@@ -33,7 +38,7 @@ public static class WithheldAttributeValues
     private const string IdentityModelName = "System.Identity";
 
     /// <summary>The attribute names (<c>Model/Attribute</c>, version-less) whose values are withheld.</summary>
-    public static IReadOnlyList<string> AttributeIds { get; } = [$"{IdentityModelName}/Value"];
+    public static IReadOnlyList<string> AttributeIds { get; } = [$"{IdentityModelName}/Value", "System/BlueprintBackup.SnapshotJson"];
 
     /// <summary>
     ///     <c>true</c> when the value of this attribute never leaves the platform through a generic read path.

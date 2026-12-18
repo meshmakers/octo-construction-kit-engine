@@ -9,6 +9,18 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Added
 
+- **AB#11302** - a blueprint update can save the values it overwrites before its first change (`System/BlueprintBackup`, no CK
+  model change) and say whether it can be undone (`Reversibility`, one reason per cause). **Off by default**
+  (`BlueprintUpdateOptions.Snapshot`): no backup is written and updates run as before; preview, dry run and result say "No
+  backup, no way back" (`NoSnapshot`). Switch it on only when every service of the installation runs this engine, because an
+  older one hands out the content of a backup. With `AllowWithout` an update whose backup cannot be saved or is larger than
+  150 MB runs and says so; with `Required` it is refused (`BLUEPRINT_SNAPSHOT_FAILED`, `BLUEPRINT_SNAPSHOT_TOO_LARGE`). Switched
+  on, a second update of the same blueprint and tenant while one runs is refused (`BLUEPRINT_UPDATE_RUNNING`).
+  `ApplyBlueprintAsync` saves a backup only when `BlueprintApplyOptions.Snapshot` is set. New public API:
+  `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`, `IBlueprintService.PreviewUpdateAsync` with
+  `BlueprintUpdateOptions`. `BlueprintBackup.SnapshotJson` is withheld from every generic read path. Settings: section
+  `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".
+
 - **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
   (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further
   roles for exactly one type - not its derived types, never past a replacement set such as `System.Identity`. Keys use
@@ -70,6 +82,16 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11340** - a blueprint update in mode `Full` no longer deletes entities of a derived type that the new seed still
+  contains, nor entities the new seed renames or gives another type (data loss since r3.3.97). Dropped entities are deleted
+  once and under their stored type, so their associations go with them. Seed and tenant are compared by one rule: the `rtId`
+  within the collection, then the well-known name within exactly the stored type. **Behaviour change:** an unlocked entity
+  the seed renames or gives another type raises `UserModified` in every mode instead of being overwritten, `Safe` no longer
+  overwrites a locked one, and a tenant-owned entity the tenant deleted stays deleted when the seed renames it. Associations
+  follow an entity to its new type, and keep the stored type when the import fails. A conflict found only after the CK models
+  were updated is named in the result. An uninstall keeps a tenant-owned entity stored under another type than the seed
+  names. Migration steps that name a target prefer the named type over derived types. The rule is the table "What an update
+  does with each entity" in `docs/blueprints.md`.
 - **AB#11250** - the minimum, maximum and average of a result aggregation over an empty set are `null`
   (`StatisticsResult.Value`, already nullable) instead of an `InvalidOperationException` ("Sequence contains no
   elements"); count and sum stay 0. One origin without targets no longer fails the nested aggregation of every other

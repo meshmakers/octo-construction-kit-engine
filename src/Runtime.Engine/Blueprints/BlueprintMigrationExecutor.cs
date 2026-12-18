@@ -863,7 +863,16 @@ internal class BlueprintMigrationExecutor : IBlueprintMigrationExecutor
                 e.GetAttributeStringValueOrDefault(RtBlueprintSourceAttrId.ElementId.Name) == blueprintSource);
         }
 
-        return candidates.Select(e => new TargetMatch(ckTypeId, e)).ToList();
+        // The query also returns the entities of derived types. A well-known name identifies an entity within its own type, so
+        // one stored under exactly the named type goes first. Every entity is written and deleted under its stored type.
+        var matches = candidates.Select(e => new TargetMatch(e.CkTypeId ?? ckTypeId, e)).ToList();
+        if (string.IsNullOrEmpty(target.RtId) && !string.IsNullOrEmpty(target.RtWellKnownName)
+                                              && matches.Any(m => m.CkTypeId.Equals(ckTypeId)))
+        {
+            matches.RemoveAll(m => !m.CkTypeId.Equals(ckTypeId));
+        }
+
+        return matches;
     }
 
     private static bool EvaluateFilter(RtEntity entity, FilterExpressionDto filter)

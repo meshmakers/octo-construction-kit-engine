@@ -445,7 +445,6 @@ public class MigrationExample
         // 3. Execute migration
         var options = new CkMigrationOptions
         {
-            CreateBackup = true,
             DryRun = false,
             ContinueOnError = false
         };
@@ -587,14 +586,13 @@ behavior for every snapshot below the history.
 | Option            | Default | Description                                    |
 |-------------------|---------|------------------------------------------------|
 | `DryRun`          | `false` | Simulate migration without making changes      |
-| `CreateBackup`    | `false` | Create a tenant backup before migrating        |
 | `ContinueOnError` | `false` | Continue with next step if a step fails        |
 | `SchemaSnapshotCapturedAtUtc` | `null` | When the caller read the schema snapshot; tells a concurrent upgrade from a manual downgrade |
 
 ## Best Practices
 
 1. **Incremental migrations**: Small steps instead of large jumps
-2. **Enable backups**: Always use `CreateBackup = true` in production
+2. **Take a tenant dump first**: a migration creates no backup and cannot be undone
 3. **Test with dry-run**: First validate with `DryRun = true`
 4. **Mark breaking changes**: Use `breaking: true` for critical changes
 5. **No empty migration entries needed**: The engine auto-bridges version gaps — only create migration scripts for steps that actually transform data
@@ -611,11 +609,7 @@ var result = await _migrationService.MigrateAsync(
 
 if (!result.Success)
 {
-    // Rollback via backup
-    if (result.BackupId != null)
-    {
-        await _backupService.RestoreAsync(tenantId, result.BackupId);
-    }
+    // There is no rollback: restore the tenant dump taken before the migration, or fix the cause and run it again.
 
     // Log errors
     foreach (var error in result.Errors)
@@ -636,12 +630,12 @@ if (!result.Success)
 │    Direct → Multi-Hop → Auto-Bridge → Partial → No Path    │
 └─────────────────────────────────────────────────────────────┘
                               │
-         ┌────────────────────┼────────────────────┐
-         ▼                    ▼                    ▼
-┌─────────────────┐  ┌───────────────────┐  ┌─────────────────┐
-│ICkMigration-    │  │IRuntimeRepository │  │ITenantBackup-   │
-│ContentProvider  │  │Provider           │  │Service          │
-└─────────────────┘  └───────────────────┘  └─────────────────┘
+         ┌────────────────────┤
+         ▼                    ▼
+┌─────────────────┐  ┌───────────────────┐
+│ICkMigration-    │  │IRuntimeRepository │
+│ContentProvider  │  │Provider           │
+└─────────────────┘  └───────────────────┘
          │                    │
          ▼                    ▼
 ┌─────────────────┐  ┌───────────────────┐

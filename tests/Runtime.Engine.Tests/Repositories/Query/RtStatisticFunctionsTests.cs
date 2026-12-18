@@ -1,8 +1,9 @@
-using FakeItEasy;
-using Meshmakers.Octo.ConstructionKit.Contracts.Services;
+using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Engine.Repositories.Query;
+using Meshmakers.Octo.Runtime.Engine.Tests.Fixtures;
+using TestCkModel.Generated.Test.v1;
 
 namespace Meshmakers.Octo.Runtime.Engine.Tests.Repositories.Query;
 
@@ -10,15 +11,15 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Repositories.Query;
 ///     AB#11250: statistics over an empty set have no minimum, maximum and average (null) instead of failing with
 ///     "Sequence contains no elements"; count and sum are 0. Missing values count as 0, as before.
 /// </summary>
-public class RtStatisticFunctionsTests
+public class RtStatisticFunctionsTests(CacheServiceFixture fixture) : IClassFixture<CacheServiceFixture>
 {
-    private const string Amount = "Amount";
-    private const string Group = "Group";
+    private const string Amount = "DataCount";
+    private const string Group = "Designation";
 
     [Fact]
-    public void ResultAggregation_OfAnEmptySet_HasNoMinimumMaximumAndAverage()
+    public async Task ResultAggregation_OfAnEmptySet_HasNoMinimumMaximumAndAverage()
     {
-        var result = Functions(AllStatistics(new AggregationInput())).CalculateResultAggregation([])!;
+        var result = (await FunctionsAsync(AllStatistics(new AggregationInput()))).CalculateResultAggregation([])!;
 
         Assert.Equal(0, result.Count);
         Assert.Equal(0, Assert.Single(result.CountStatistics).Value);
@@ -30,9 +31,9 @@ public class RtStatisticFunctionsTests
     }
 
     [Fact]
-    public void ResultAggregation_OfASetWithValues_IsUnchanged()
+    public async Task ResultAggregation_OfASetWithValues_IsUnchanged()
     {
-        var result = Functions(AllStatistics(new AggregationInput()))
+        var result = (await FunctionsAsync(AllStatistics(new AggregationInput())))
             .CalculateResultAggregation([Entity(10, "a"), Entity(-4, "a"), Entity(3, "a")])!;
 
         Assert.Equal(3, result.Count);
@@ -44,11 +45,11 @@ public class RtStatisticFunctionsTests
     }
 
     [Fact]
-    public void ResultAggregation_OfEntitiesWithoutAValue_CountsThemAsZero()
+    public async Task ResultAggregation_OfEntitiesWithoutAValue_CountsThemAsZero()
     {
         // Unchanged behaviour: the set is not empty, so nothing fails; a null or missing value enters as 0.
-        var result = Functions(AllStatistics(new AggregationInput()))
-            .CalculateResultAggregation([Entity(null, "a"), new RtEntity()])!;
+        var result = (await FunctionsAsync(AllStatistics(new AggregationInput())))
+            .CalculateResultAggregation([Entity(null, "a"), new RtEntity(TestCkIds.RtCkSensorTypeId, OctoObjectId.GenerateNewId())])!;
 
         Assert.Equal(2, result.Count);
         Assert.Equal(0, Assert.Single(result.CountStatistics).Value);
@@ -59,15 +60,15 @@ public class RtStatisticFunctionsTests
     }
 
     [Fact]
-    public void FieldAggregation_OfAnEmptySet_HasNoGroup()
+    public async Task FieldAggregation_OfAnEmptySet_HasNoGroup()
     {
-        Assert.Empty(GroupFunctions().CalculateFieldAggregation([]));
+        Assert.Empty((await GroupFunctionsAsync()).CalculateFieldAggregation([]));
     }
 
     [Fact]
-    public void FieldAggregation_WithAGroupWithoutValues_CountsThemAsZero()
+    public async Task FieldAggregation_WithAGroupWithoutValues_CountsThemAsZero()
     {
-        var groups = GroupFunctions()
+        var groups = (await GroupFunctionsAsync())
             .CalculateFieldAggregation([Entity(5, "a"), Entity(7, "a"), Entity(null, "b")])
             .ToDictionary(g => (string)g.Keys.Single()!);
 
@@ -90,18 +91,14 @@ public class RtStatisticFunctionsTests
         return input;
     }
 
-    private static RtStatisticFunctions<RtEntity> Functions(AggregationInput input) =>
-        new(A.Fake<ICkCacheService>(), "tenant", input, null);
+    private async Task<RtStatisticFunctions<RtEntity>> FunctionsAsync(AggregationInput input) =>
+        new(await fixture.GetCacheServiceAsync(), fixture.TenantId, input, null);
 
-    private static RtStatisticFunctions<RtEntity> GroupFunctions() =>
-        new(A.Fake<ICkCacheService>(), "tenant", null,
+    private async Task<RtStatisticFunctions<RtEntity>> GroupFunctionsAsync() =>
+        new(await fixture.GetCacheServiceAsync(), fixture.TenantId, null,
             AllStatistics(new FieldAggregationInput([Group]) { ResolveEnumValuesToNames = false }));
 
-    private static RtEntity Entity(int? amount, string group)
-    {
-        var entity = new RtEntity();
-        entity.SetAttributeRawValue(Amount, amount);
-        entity.SetAttributeRawValue(Group, group);
-        return entity;
-    }
+    private static RtEntity Entity(int? amount, string group) =>
+        new(TestCkIds.RtCkSensorTypeId, OctoObjectId.GenerateNewId(),
+            new Dictionary<string, object?> { [Amount] = amount, [Group] = group });
 }

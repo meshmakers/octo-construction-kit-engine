@@ -73,6 +73,43 @@ internal sealed class BlueprintReversibilityJudge(
         return judgement;
     }
 
+    /// <summary>
+    /// Judges again what <see cref="JudgeAsync" /> could not know: a service installs its own version of a CK model, which can
+    /// be higher than the lowest one the blueprint accepts. Corrects <paramref name="ckModelsAfter" /> and returns the
+    /// reasons found for the corrected versions; null when nothing differs.
+    /// </summary>
+    public async Task<List<BlueprintIrreversibleReason>?> JudgeInstalledAsync(string tenantId, BlueprintId? previousVersion,
+        Dictionary<string, string> ckModelsBefore, Dictionary<string, string> ckModelsAfter,
+        CancellationToken cancellationToken)
+    {
+        var installed = await repositoryProvider.GetSchemaVersionsAsync(tenantId, cancellationToken).ConfigureAwait(false);
+        var judgement = new BlueprintReversibilityJudgement([], ckModelsBefore, ckModelsAfter);
+        var corrected = false;
+        foreach (var (name, expected) in ckModelsAfter.ToList())
+        {
+            if (Parse(expected) is not { } judged || Parse(installed.GetValueOrDefault(name)) is not { } actual
+                                                  || actual.CompareTo(judged) <= 0)
+            {
+                continue;
+            }
+
+            corrected = true;
+            ckModelsAfter[name] = actual.ToString()!;
+            if (ckModelsBefore.ContainsKey(name))
+            {
+                await JudgeMigrationAsync(judgement.Reasons, new CkModelId(name, actual.ToString()!), judged,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        if (corrected && previousVersion != null)
+        {
+            await JudgePreviousVersionAsync(judgement, previousVersion, installed).ConfigureAwait(false);
+        }
+
+        return corrected ? judgement.Reasons : null;
+    }
+
     private async Task JudgeMigrationAsync(List<BlueprintIrreversibleReason> reasons, CkModelId target, CkVersion from,
         CancellationToken cancellationToken)
     {

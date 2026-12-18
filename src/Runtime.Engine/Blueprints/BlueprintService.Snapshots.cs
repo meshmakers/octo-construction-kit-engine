@@ -72,6 +72,9 @@ internal partial class BlueprintService
 
     private BlueprintSnapshotBuilder SnapshotBuilder => new(_ckCacheService);
 
+    private BlueprintReversibilityJudge ReversibilityJudge => new(_blueprintCatalogManager, _runtimeRepositoryProvider,
+        _ckModelUpgradeService, _ckCatalogService, _migrationContentProvider);
+
     /// <summary>Prepares the snapshot of an update from the diff of its preview. Read-only.</summary>
     private async Task PlanUpdateSnapshotAsync(string tenantId, BlueprintId targetVersion, BlueprintUpdateMode mode,
         BlueprintUpdateOptions options, UpdatePlan plan, BlueprintUpdatePreview preview, CancellationToken cancellationToken)
@@ -238,9 +241,7 @@ internal partial class BlueprintService
             ckDependencies = BlueprintStreamDataGate.WithoutStreamDataModel(ckDependencies);
         }
 
-        var judge = new BlueprintReversibilityJudge(_blueprintCatalogManager, _runtimeRepositoryProvider,
-            _ckModelUpgradeService, _ckCatalogService, _migrationContentProvider);
-        var judgement = await judge.JudgeAsync(tenantId, previousVersion, ckDependencies, cancellationToken)
+        var judgement = await ReversibilityJudge.JudgeAsync(tenantId, previousVersion, ckDependencies, cancellationToken)
             .ConfigureAwait(false);
         snapshot.CkModelsBefore = judgement.CkModelsBefore;
         snapshot.CkModelsAfter = judgement.CkModelsAfter;
@@ -397,9 +398,18 @@ internal partial class BlueprintService
     private async Task CompleteSnapshotCoreAsync(IRuntimeRepository repository, SnapshotPlan plan, BlueprintSnapshotInput input,
         CancellationToken cancellationToken)
     {
+        // Before the merge: it needs to know whether a migration changed data.
+        var snapshot = plan.Snapshot;
+        var installed = await ReversibilityJudge.JudgeInstalledAsync(repository.TenantId,
+            snapshot.FromVersion == NoPreviousVersion ? null : new BlueprintId(snapshot.BlueprintName, snapshot.FromVersion),
+            snapshot.CkModelsBefore, snapshot.CkModelsAfter, cancellationToken).ConfigureAwait(false);
+        snapshot.Reversibility.Reasons.AddRange((installed ?? []).Where(n => snapshot.Reversibility.Reasons
+            .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList());
+
         var capture = await SnapshotBuilder.CaptureAsync(repository, input, plan.Pending, cancellationToken)
             .ConfigureAwait(false);
-        var changed = BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
+        var changed = installed != null;
+        changed |= BlueprintSnapshotBuilder.Merge(plan.Snapshot.Entities, capture.Entities, !plan.MigratesData);
         changed |= SnapshotBuilder.DropUnprotectedSecrets(repository.TenantId, plan.Snapshot.Entities);
         foreach (var reason in capture.ArchiveReasons.Where(n => plan.Snapshot.Reversibility.Reasons
                      .All(r => r.Cause != n.Cause || r.Subject != n.Subject)).ToList())
@@ -428,6 +438,7 @@ internal partial class BlueprintService
             if (plan.SaveAtEnd)
             {
                 await _snapshotStore!.SaveAsync(tenantId, plan.Snapshot, cancellationToken).ConfigureAwait(false);
+                plan.SaveAtEnd = false;
             }
 
             await _snapshotStore!.MarkCompletedAsync(tenantId, plan.Snapshot.Id, cancellationToken).ConfigureAwait(false);
@@ -441,6 +452,29 @@ internal partial class BlueprintService
                 ? $"The stored backup '{plan.Snapshot.Id}' is incomplete and could not be replaced; do not use it."
                 : $"The backup '{plan.Snapshot.Id}' is saved, but it could not be marked as completed or old backups could " +
                   $"not be deleted: {e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// The last attempt to replace an incomplete snapshot, also after a failed operation: the next one would take it over
+    /// and call itself reversible.
+    /// </summary>
+    private async Task ReplaceIncompleteSnapshotAsync(string tenantId, SnapshotPlan? plan)
+    {
+        if (plan is not { SaveAtEnd: true })
+        {
+            return;
+        }
+
+        try
+        {
+            await _snapshotStore!.SaveAsync(tenantId, plan.Snapshot, CancellationToken.None).ConfigureAwait(false);
+            plan.SaveAtEnd = false;
+        }
+        catch (Exception e)
+        {
+            _logger.LogError(e, "The snapshot {SnapshotId} of tenant {TenantId} is incomplete and could not be replaced; do not use it",
+                plan.Snapshot.Id, tenantId);
         }
     }
 

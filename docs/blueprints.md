@@ -1234,7 +1234,15 @@ Updates with `Off` and installs without a backup do not take part.
 **Verdict.** Preview, dry run and result carry `Reversibility` with one reason per cause: a CK migration with steps (judged
 without counting the entities it finds), Migration mode, a column added to an archive that has a table, a previous blueprint
 version that does not accept the new CK models or cannot be read, a backup that is too large, an update without a backup. An
-update that cannot be undone still runs; it needs no confirmation.
+update that cannot be undone still runs; it needs no confirmation. The preview judges the lowest CK version the blueprint
+accepts. A service installs its own, possibly higher version of a model it manages; the update judges that version again
+before it writes the seed, so result and backup can name a migration the preview did not.
+
+**Associations** are compared like the import does it, by role and ids. One that is stored with another CK type at an end than
+the seed names counts as already there.
+
+**Format.** Every backup has a `FormatVersion` (`BlueprintSnapshot.CurrentFormatVersion`, now 1), also in the list of the
+store. A reader refuses versions it does not know; the store ignores newer ones.
 
 **Repeated update.** The backup of a failed update stays `Pending`. The next attempt takes its original values over where the
 tenant still holds what the failed one wrote.

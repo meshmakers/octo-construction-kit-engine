@@ -347,6 +347,18 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 BlueprintEntityComparer.EffectiveSeedValue(attribute,
                     seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)))));
         }
+
+        // The import keeps a value the tenant owns, but where the entity has none the one of the seed lands.
+        foreach (var attribute in ImportRtModelCommand.SelectPreservedAttributes(ckType)
+                     .Where(a => !existing.Attributes.ContainsKey(a.AttributeName)))
+        {
+            var value = BlueprintEntityComparer.EffectiveSeedValue(attribute,
+                seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)));
+            if (value is not (null or ""))
+            {
+                entity.Attributes.Add(CreateAttribute(tenantId, attribute, false, null, true, value));
+            }
+        }
     }
 
     /// <summary>The time of the update is not known yet, so the written value of the applied-at stamp stays empty.</summary>
@@ -418,13 +430,17 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         IReadOnlyList<RtEntityTcDto> imports, Dictionary<string, RtEntity> stored,
         Dictionary<string, BlueprintSnapshotEntity> entities, CancellationToken cancellationToken)
     {
+        // The import takes an association for stored when role and ids match, whatever CK types its ends are stored with. The
+        // query needs the type of the origin, so it asks for every type the tenant holds the id under.
+        var storedTypes = stored.Values.ToLookup(e => KeyOf(e.RtId), e => e.CkTypeId!);
         // One query per role over all origins, as the import does.
         var edges = imports.SelectMany(e => (e.Associations ?? []).Select(a => (Origin: e, Association: a)));
         foreach (var role in edges.GroupBy(e => e.Association.RoleId))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var origins = role.Where(e => stored.ContainsKey(KeyOf(e.Origin.CkTypeId, e.Origin.RtId)))
-                .Select(e => new RtEntityId(e.Origin.CkTypeId, e.Origin.RtId)).Distinct().ToList();
+            var origins = role.Where(e => storedTypes.Contains(KeyOf(e.Origin.RtId)))
+                .SelectMany(e => storedTypes[KeyOf(e.Origin.RtId)].Append(e.Origin.CkTypeId)
+                    .Select(type => new RtEntityId(type, e.Origin.RtId))).Distinct().ToList();
             var existing = new List<RtAssociation>();
             if (origins.Count > 0)
             {
@@ -435,27 +451,27 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
             foreach (var (origin, association) in role)
             {
-                var current = existing.Where(e => e.OriginRtId.Equals(origin.RtId) && e.OriginCkTypeId.Equals(origin.CkTypeId))
-                    .ToList();
-                if (current.Any(e => e.TargetRtId.Equals(association.TargetRtId)
-                                     && e.TargetCkTypeId.Equals(association.TargetCkTypeId)))
+                var current = existing.Where(e => e.OriginRtId.Equals(origin.RtId)).ToList();
+                var target = entities[KeyOf(origin.CkTypeId, origin.RtId)].Associations;
+                if (!current.Any(e => e.TargetRtId.Equals(association.TargetRtId)))
                 {
-                    continue;
+                    target.Add(new BlueprintSnapshotAssociation
+                    {
+                        RoleId = role.Key.ToString(),
+                        OriginCkTypeId = origin.CkTypeId.ToString(),
+                        OriginRtId = KeyOf(origin.RtId),
+                        TargetCkTypeId = association.TargetCkTypeId.ToString(),
+                        TargetRtId = KeyOf(association.TargetRtId),
+                        ExistsAfter = true
+                    });
                 }
 
-                var target = entities[KeyOf(origin.CkTypeId, origin.RtId)].Associations;
-                target.Add(new BlueprintSnapshotAssociation
-                {
-                    RoleId = role.Key.ToString(),
-                    OriginCkTypeId = origin.CkTypeId.ToString(),
-                    OriginRtId = KeyOf(origin.RtId),
-                    TargetCkTypeId = association.TargetCkTypeId.ToString(),
-                    TargetRtId = KeyOf(association.TargetRtId),
-                    ExistsAfter = true
-                });
                 if (IsToOne(repository.TenantId, origin.CkTypeId, role.Key))
                 {
-                    target.AddRange(current.Select(e => ToSnapshot(e, existsAfter: false)));
+                    // Replaced are the associations the import finds under the type of the seed that have another target.
+                    target.AddRange(current.Where(e => e.OriginCkTypeId.Equals(origin.CkTypeId)
+                                                       && !e.TargetRtId.Equals(association.TargetRtId))
+                        .Select(e => ToSnapshot(e, existsAfter: false)));
                 }
             }
         }
@@ -574,8 +590,12 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         }
     }
 
+    /// <summary>A null of the seed for a list of records is stored as an empty list, so both count as the same.</summary>
     private static bool SameValue(JsonElement? a, JsonElement? b) =>
-        a == null || b == null ? a == null && b == null : JsonElement.DeepEquals(a.Value, b.Value);
+        IsEmpty(a) || IsEmpty(b) ? IsEmpty(a) && IsEmpty(b) : JsonElement.DeepEquals(a!.Value, b!.Value);
+
+    private static bool IsEmpty(JsonElement? value) =>
+        value is not { } element || (element.ValueKind == JsonValueKind.Array && element.GetArrayLength() == 0);
 
     private BlueprintSnapshotAttribute CreateAttribute(string tenantId, CkTypeAttributeGraph? attribute, bool hadValue,
         object? before, bool isWritten, object? written, string? name = null)

@@ -274,6 +274,7 @@ internal partial class BlueprintService : IBlueprintService
         var correlationId = Guid.NewGuid();
         var applicationMode = force ? BlueprintApplicationMode.ReApply : BlueprintApplicationMode.Initial;
         var snapshotLocks = new List<SnapshotLock>();
+        var snapshots = new Dictionary<string, SnapshotPlan>();
         var archiveCandidates = new List<BlueprintArchiveCandidate>();
 
         try
@@ -475,7 +476,7 @@ internal partial class BlueprintService : IBlueprintService
 
             // 2d. AB#11302: save what the install overwrites in blueprints that are installed already, before the first
             //     change. Off unless the caller asks for it, so service-managed applies at start stay as they are.
-            var snapshots = await SaveInstallSnapshotsAsync(tenantId, blueprintId, options, resolution, keptDependencies,
+            snapshots = await SaveInstallSnapshotsAsync(tenantId, blueprintId, options, resolution, keptDependencies,
                 variables, aggregatedCkDeps, operationResult, snapshotLocks, cancellationToken).ConfigureAwait(false);
             if (operationResult.HasErrors)
             {
@@ -758,6 +759,11 @@ internal partial class BlueprintService : IBlueprintService
         }
         finally
         {
+            foreach (var snapshot in snapshots.Values)
+            {
+                await ReplaceIncompleteSnapshotAsync(tenantId, snapshot).ConfigureAwait(false);
+            }
+
             foreach (var held in snapshotLocks)
             {
                 await ReleaseSnapshotLockAsync(tenantId, held).ConfigureAwait(false);
@@ -3022,6 +3028,7 @@ internal partial class BlueprintService : IBlueprintService
         }
         finally
         {
+            await ReplaceIncompleteSnapshotAsync(tenantId, plan.Snapshot).ConfigureAwait(false);
             await ReleaseSnapshotLockAsync(tenantId, plan.Lock).ConfigureAwait(false);
         }
 

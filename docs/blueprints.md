@@ -651,6 +651,18 @@ tenant create with a blueprint does this). Tests: `BlueprintIdentityEdgeGuardTes
 | `Full`      | Like Merge, plus delete entities that exist in the tenant but no longer in the seed. Unlocked → conflict.    |
 | `Migration` | Execute the migration script from the installed version to the target. Required for any non-additive change. Fails the update when the target ships no script for the installed version (see below). |
 
+**What `Full` deletes** (AB#11340): an entity with the source of this blueprint that the new seed no longer contains. The seed
+contains an entity when it names its `rtId` under a type of the same collection, or its well-known name under exactly the type
+the entity is stored with. So an entity the new seed renames or gives another type stays. Deleted entities are addressed by
+their stored type, so their associations go with them. Only types the new seed still has, with their derived types, are looked
+at: when the new seed has no entity of a type and of its base types any more, the old ones stay.
+
+> **Engine versions from r3.4.29 up to the release of AB#11340 lose data.** When a seed has entities of a type and of a type derived
+> from it (for example `Basic/TreeNode` and `Basic/Country`), `Full` deletes the entities of the derived type although the new
+> seed contains them. Do not use `Full` for such a blueprint with an older engine; use `Merge`. Check beforehand: run
+> `PreviewBlueprintUpdate` with mode `Full` and compare `EntitiesToDelete` with the entities the new seed really drops. It is also
+> too high when the same `rtId` got another well-known name in the new seed, which is deleted as well.
+
 ## Seed values never blank tenant values
 
 Every `Upsert` import (blueprint apply and update, `ImportRt -r`, CK-migration entity writes) is a

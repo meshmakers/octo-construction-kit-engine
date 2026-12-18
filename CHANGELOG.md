@@ -80,6 +80,10 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11340** - a blueprint update in mode `Full` no longer deletes entities of a derived type that the new seed still contains,
+  nor entities the new seed renames or gives another type (data loss since r3.4.29). Dropped entities are deleted once and under
+  their stored type, so their associations go with them. Update, install over existing data and uninstall no longer match an
+  entity of a derived type by a well-known name it only shares with a seed entity of the base type.
 - **AB#11250** - the minimum, maximum and average of a result aggregation over an empty set are `null`
   (`StatisticsResult.Value`, already nullable) instead of an `InvalidOperationException` ("Sequence contains no
   elements"); count and sum stay 0. One origin without targets no longer fails the nested aggregation of every other

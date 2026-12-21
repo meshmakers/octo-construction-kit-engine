@@ -31,7 +31,13 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   `ApplyBlueprintAsync` saves a backup only when `BlueprintApplyOptions.Snapshot` is set. New public API:
   `IBlueprintSnapshotStore`, `BlueprintSnapshot*`, `BlueprintReversibility`, `IBlueprintService.PreviewUpdateAsync` with
   `BlueprintUpdateOptions`. `BlueprintBackup.SnapshotJson` is withheld from every generic read path. Settings: section
-  `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup of an update".
+  `BlueprintSnapshots`. See `docs/blueprints.md`, "Backup and Rollback".
+
+- **AB#11302** - the backup of a blueprint update also reads the entities the tenant archived. The import writes over such a
+  seed entity and makes it active again; the backup listed it as added, without its old values. It is now saved as changed,
+  with its old values and `BlueprintSnapshotEntity.StateBefore` = `Archived` (new optional member, format version stays 1).
+  The error of an update refused without a backup names the real option, `Snapshot = AllowWithout` (it said
+  `AllowWithoutSnapshot`).
 
 - **AB#11295** - per-type entries of the default reader rule: `DataPermissions:DefaultReaders:RolesByType:<Model/Type>`
   (`RtDefaultReadOptions.RolesByType`, `RtDefaultReadPolicy.RolesByType`/`AdmitsType`/`DefaultRolesByType`) admit further

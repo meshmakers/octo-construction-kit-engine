@@ -15,6 +15,7 @@ using Meshmakers.Octo.Runtime.Contracts.Repositories;
 using Meshmakers.Octo.Runtime.Contracts.Repositories.Query;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 using Meshmakers.Octo.Runtime.Contracts.Serialization;
+using Meshmakers.Octo.Runtime.Contracts.StreamData;
 using Meshmakers.Octo.Runtime.Contracts.TransportContainer.DTOs;
 using Meshmakers.Octo.Runtime.Engine.Blueprints;
 using Microsoft.Extensions.Logging;
@@ -47,7 +48,11 @@ public class BlueprintServiceSnapshotTests
     private static readonly CkId<CkRecordId> Credential = new("Test-1.0.0/Credential");
     private static readonly CkId<CkAssociationRoleId> ParentRole = new("Test-1.0.0/Parent");
     private static readonly CkId<CkAssociationRoleId> RelatedRole = new("Test-1.0.0/Related");
-    private const string Envelope = "enc:v2:k1:AAECAwQFBgcICQoLce30XInwk1La5ADQECWjFW2r_6nUXsA";
+    private static readonly RtCkId<CkTypeId> ArchiveType = new("System.StreamData-1.0.0/Archive");
+    private static readonly CkId<CkAttributeId> ArchiveStatus = new("System.StreamData-1.0.0/Status");
+    private static readonly CkId<CkAttributeId> ArchiveColumns = new("System.StreamData-1.0.0/Columns");
+    private const string ColumnRecord = "System.StreamData-1.0.0/CkArchiveColumn";
+    private const string Envelope ="enc:v2:k1:AAECAwQFBgcICQoLce30XInwk1La5ADQECWjFW2r_6nUXsA";
 
     private readonly IBlueprintCatalogManager _catalog = A.Fake<IBlueprintCatalogManager>();
     private readonly ICatalogService _ckCatalog = A.Fake<ICatalogService>();
@@ -108,13 +113,13 @@ public class BlueprintServiceSnapshotTests
             .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, RtEntityQueryOptions options, int? _, int? _) =>
                 Task.FromResult(Set(type.Equals(BackupType)
                     ? _backups.Where(b => HasName(b, options))
-                    : _tenant.Where(t => IsOfType(t, type)))));
+                    : _tenant.Where(t => IsOfType(t, type) && IsVisible(t, options)))));
         A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, A<RtCkId<CkTypeId>>._,
                 A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
-            .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, IReadOnlyList<OctoObjectId> ids, RtEntityQueryOptions _,
+            .ReturnsLazily((IOctoSession _, RtCkId<CkTypeId> type, IReadOnlyList<OctoObjectId> ids, RtEntityQueryOptions options,
                 int? _, int? _) => Task.FromResult(Set((type.Equals(BackupType)
                     ? _backups
-                    : _tenant.Where(t => IsOfType(t, type))).Where(t => ids.Contains(t.RtId)))));
+                    : _tenant.Where(t => IsOfType(t, type) && IsVisible(t, options))).Where(t => ids.Contains(t.RtId)))));
         A.CallTo(() => _repository.GetRtAssociationsAsync(A<IOctoSession>._, A<IEnumerable<RtEntityId>>._,
                 A<RtAssociationExtendedQueryOptions>._))
             .ReturnsLazily((IOctoSession _, IEnumerable<RtEntityId> origins, RtAssociationExtendedQueryOptions options) =>
@@ -201,6 +206,10 @@ public class BlueprintServiceSnapshotTests
         // The collection root of the CK graph is named without the model version.
         || (type.Equals(new CkId<CkTypeId>("Test-1.0.0/Rule").ToRtCkId())
             && (entity.CkTypeId.Equals(RuleType) || entity.CkTypeId.Equals(DerivedType)));
+
+    /// <summary>As the repository: an archived entity is returned only when the query asks for archived ones.</summary>
+    private static bool IsVisible(RtEntity entity, RtEntityQueryOptions options) =>
+        entity.RtState != RtState.Archived || options.GlobalFilter?.IncludeArchived == true;
 
     private static string NameOf(RtEntity backup) => backup.GetAttributeStringValueOrDefault("BlueprintName")!;
 
@@ -290,6 +299,13 @@ public class BlueprintServiceSnapshotTests
             {
                 stored = new RtEntity(dto.CkTypeId, dto.RtId, new Dictionary<string, object?>()) { RtWellKnownName = dto.RtWellKnownName };
                 _tenant.Add(stored);
+            }
+
+            // The bulk import writes the state of the seed: an archived entity is active again afterwards.
+            stored.RtState = dto.RtState ?? RtState.Active;
+            if (!dto.CkTypeId.Equals(RuleType))
+            {
+                continue;
             }
 
             stored.SetAttributeValue("Threshold", AttributeValueTypesDto.Integer,
@@ -395,6 +411,31 @@ public class BlueprintServiceSnapshotTests
                 description: "test", enableChangeStreamPreAndPostImages: false));
     }
 
+    /// <summary>An archive type of the stream data model, so ArchiveDefinitionGuard treats its entities as archives.</summary>
+    private void GivenArchiveTypeKnown()
+    {
+        var attributes = new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>
+        {
+            [ArchiveStatus] = Attribute(ArchiveStatus, AttributeValueTypesDto.Integer),
+            [ArchiveColumns] = Attribute(ArchiveColumns, AttributeValueTypesDto.RecordArray)
+        };
+        var graph = new CkTypeGraph(new CkId<CkTypeId>("System.StreamData-1.0.0/Archive"), isAbstract: false, isFinal: false,
+            isCollectionRoot: true, baseTypes: [], derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null,
+            derivedTypes: [], definedAttributes: [], allAttributes: attributes, indexes: [],
+            associations: new CkGraphDirectedAssociations([], new CkGraphAssociationInheritance(), new CkGraphAssociationInheritance()),
+            description: "archive", enableChangeStreamPreAndPostImages: false);
+        CkTypeGraph? ignored;
+        A.CallTo(() => _cache.TryGetRtCkType(A<string>._, ArchiveType, out ignored)).Returns(true)
+            .AssignsOutAndRefParameters(graph);
+    }
+
+    /// <summary>A column of an archive that stores the value of <paramref name="path" />.</summary>
+    private static RtRecordTcDto Column(string path) => new()
+    {
+        CkRecordId = new CkId<CkRecordId>(ColumnRecord).ToRtCkId(),
+        Attributes = [new RtAttributeTcDto { Id = new CkId<CkAttributeId>($"{ColumnRecord}.Path").ToRtCkId(), Value = path }]
+    };
+
     private static CkTypeAttributeGraph Attribute(CkId<CkAttributeId> id, AttributeValueTypesDto type) =>
         new(id, new CkTypeAttributeDto { CkAttributeId = id, AttributeName = id.ElementId.Name, IsOptional = true },
             new CkAttributeGraph(id, new CkAttributeDto { AttributeId = id.ElementId.Name, ValueType = type }));
@@ -458,6 +499,49 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal(BlueprintSnapshotAction.Deleted, orphan.Action);
         Assert.Equal(Personal, orphan.Attributes.Single(a => a.Name == "Note").Before!.Value.GetString());
         Assert.Equal(3, orphan.Attributes.Single(a => a.Name == "Threshold").Before!.Value.GetInt32());
+    }
+
+    [Fact]
+    public async Task Update_OverAnEntityTheTenantArchived_SavesItsValuesAndState()
+    {
+        // The bulk import writes over an archived seed entity and makes it active again; the backup must hold what it was.
+        _seeds[V2.FullName] = [("archived", 5), ("active", 6)];
+        GivenTenantEntity("archived", 1, Personal).RtState = RtState.Archived;
+        GivenTenantEntity("active", 2);
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(RtState.Active, _tenant.Single(e => e.RtWellKnownName == "archived").RtState);
+        var snapshot = await SingleSnapshot();
+        var archived = snapshot.Entities.Single(e => e.WellKnownName == "archived");
+        Assert.Equal(BlueprintSnapshotAction.Changed, archived.Action);
+        var threshold = archived.Attributes.Single(a => a.Name == "Threshold");
+        Assert.Equal((1, 5), (threshold.Before!.Value.GetInt32(), threshold.Written!.Value.GetInt32()));
+        Assert.Equal(V1.FullName, archived.Attributes.Single(a => a.Name == "RtBlueprintSource").Before!.Value.GetString());
+        Assert.Equal(RtState.Archived, archived.StateBefore);
+        Assert.Null(snapshot.Entities.Single(e => e.WellKnownName == "active").StateBefore);
+    }
+
+    [Fact]
+    public async Task RepeatedUpdate_AfterAFailureOverAnArchivedEntity_KeepsTheStateFromBeforeTheFirstAttempt()
+    {
+        _seeds[V2.FullName] = [("archived", 5), ("second", 6)];
+        GivenTenantEntity("archived", 1).RtState = RtState.Archived;
+        GivenTenantEntity("second", 2);
+        _failImport = true;
+        Assert.False((await Update()).Success);
+        // The failed attempt wrote the first entity and made it active.
+        Assert.Equal(RtState.Active, _tenant.Single(e => e.RtWellKnownName == "archived").RtState);
+        _failImport = false;
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var snapshot = (await Store.GetAsync(TenantId, result.SnapshotId!, Ct))!;
+        var archived = snapshot.Entities.Single(e => e.WellKnownName == "archived");
+        Assert.Equal(RtState.Archived, archived.StateBefore);
+        Assert.Equal(1, archived.Attributes.Single(a => a.Name == "Threshold").Before!.Value.GetInt32());
     }
 
     [Fact]
@@ -535,7 +619,7 @@ public class BlueprintServiceSnapshotTests
         var refused = await Update();
         Assert.False(refused.Success);
         Assert.Equal(BlueprintSnapshotErrorCodes.TooLarge, refused.SnapshotErrorCode);
-        Assert.Contains("AllowWithoutSnapshot", Assert.Single(refused.Errors));
+        Assert.Contains("Snapshot = AllowWithout;", Assert.Single(refused.Errors));
         Assert.Equal(1, entity.GetAttributeValueOrDefault<int>("Threshold"));
 
         var accepted = await Update(snapshot: BlueprintSnapshotMode.AllowWithout);
@@ -669,6 +753,76 @@ public class BlueprintServiceSnapshotTests
         var preview = await Preview(BlueprintUpdateMode.Migration);
 
         Assert.Contains(preview.Reversibility!.Reasons, r => r.Cause == BlueprintIrreversibleCause.MigrationMode);
+    }
+
+    [Theory]
+    // An activated archive takes the new column into its table; it cannot be removed again.
+    [InlineData(CkArchiveStatus.Activated, "adds the column(s) b to archive 'meters'")]
+    // A disabled archive that had a table refuses the addition: the change cannot be applied either.
+    [InlineData(CkArchiveStatus.Disabled, "The change of archive 'meters' cannot be applied")]
+    public async Task ArchiveWithATable_GetsANewColumn_IsNotReversible_InPreviewAndResult(CkArchiveStatus status,
+        string message)
+    {
+        GivenArchiveTypeKnown();
+        _seeds[V2.FullName] = [("changed", 5)];
+        GivenTenantEntity("changed", 1);
+        var archive = new RtEntity(ArchiveType, IdOf("meters"), new Dictionary<string, object?>
+        {
+            ["RtBlueprintSource"] = V1.FullName, ["RtBlueprintLocked"] = true, ["Status"] = (int)status,
+            ["FirstActivatedAt"] = DateTime.UtcNow.AddDays(-1), ["Columns"] = new List<object?> { Column("a") }
+        }) { RtWellKnownName = "meters" };
+        _tenant.Add(archive);
+        _editSeed = root => root.Entities.Add(new RtEntityTcDto
+        {
+            RtId = archive.RtId, CkTypeId = ArchiveType, RtWellKnownName = "meters",
+            Attributes =
+            [
+                new RtAttributeTcDto { Id = ArchiveStatus.ToRtCkId(), Value = (int)status },
+                new RtAttributeTcDto { Id = ArchiveColumns.ToRtCkId(), Value = new List<object?> { Column("a"), Column("b") } }
+            ]
+        });
+
+        var preview = await Preview(BlueprintUpdateMode.Merge, BlueprintSnapshotMode.Required);
+        var result = await Update();
+
+        Assert.False(preview.Reversibility!.IsReversible);
+        var previewReason = Assert.Single(preview.Reversibility.Reasons);
+        Assert.Equal((BlueprintIrreversibleCause.ArchiveChange, "meters"), (previewReason.Cause, previewReason.Subject));
+        Assert.Contains(message, previewReason.Message);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.False(result.Reversibility!.IsReversible);
+        var resultReason = Assert.Single(result.Reversibility.Reasons);
+        Assert.Equal((BlueprintIrreversibleCause.ArchiveChange, "meters", previewReason.Message),
+            (resultReason.Cause, resultReason.Subject, resultReason.Message));
+        Assert.Equal(result.SnapshotId, (await SingleSnapshot()).Id);
+        Assert.False((await SingleSnapshot()).Reversibility.IsReversible);
+    }
+
+    [Fact]
+    public async Task ArchiveWithoutATable_GetsANewColumn_StaysReversible()
+    {
+        GivenArchiveTypeKnown();
+        _seeds[V2.FullName] = [];
+        var archive = new RtEntity(ArchiveType, IdOf("meters"), new Dictionary<string, object?>
+        {
+            ["RtBlueprintSource"] = V1.FullName, ["RtBlueprintLocked"] = true, ["Status"] = (int)CkArchiveStatus.Created,
+            ["Columns"] = new List<object?> { Column("a") }
+        }) { RtWellKnownName = "meters" };
+        _tenant.Add(archive);
+        _editSeed = root => root.Entities.Add(new RtEntityTcDto
+        {
+            RtId = archive.RtId, CkTypeId = ArchiveType, RtWellKnownName = "meters",
+            Attributes =
+            [
+                new RtAttributeTcDto { Id = ArchiveStatus.ToRtCkId(), Value = (int)CkArchiveStatus.Created },
+                new RtAttributeTcDto { Id = ArchiveColumns.ToRtCkId(), Value = new List<object?> { Column("a"), Column("b") } }
+            ]
+        });
+
+        var preview = await Preview(BlueprintUpdateMode.Merge, BlueprintSnapshotMode.Required);
+
+        Assert.True(preview.Reversibility!.IsReversible,
+            string.Join("; ", preview.Reversibility.Reasons.Select(r => r.Message)));
     }
 
     // ---- repeated updates, retention -----------------------------------------------------------------------
@@ -889,6 +1043,9 @@ public class BlueprintServiceSnapshotTests
         {
             Assert.False(result.Success);
             Assert.Equal(BlueprintSnapshotErrorCodes.TooLarge, result.SnapshotErrorCode);
+            // The error names the option as the API takes it.
+            Assert.Contains(result.Errors, e => e.Contains("option Snapshot = AllowWithout;", StringComparison.Ordinal));
+            Assert.DoesNotContain(result.Errors, e => e.Contains("AllowWithoutSnapshot", StringComparison.Ordinal));
             Assert.DoesNotContain("import", _order);
             Assert.Equal(BlueprintSnapshotState.Pending, snapshot.State);
             return;

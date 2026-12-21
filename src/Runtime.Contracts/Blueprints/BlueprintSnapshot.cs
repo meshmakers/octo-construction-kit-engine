@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
 
 namespace Meshmakers.Octo.Runtime.Contracts.Blueprints;
 
@@ -99,6 +100,12 @@ public sealed class BlueprintSnapshotEntity
 
     /// <summary>What the update does with the entity.</summary>
     public BlueprintSnapshotAction Action { get; set; }
+
+    /// <summary>
+    /// State of the entity before the update when it was not active (an entity the tenant archived). The import writes the
+    /// state of the seed, so such an entity is active afterwards. Null for an active or an added entity.
+    /// </summary>
+    public RtState? StateBefore { get; set; }
 
     /// <summary>Creation time of a deleted entity, so it can be created again as it was.</summary>
     public DateTime? CreatedAt { get; set; }

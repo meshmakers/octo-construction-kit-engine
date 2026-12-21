@@ -1788,8 +1788,12 @@ internal class ImportRtModelCommand(
                 IResultSet<RtEntity> existingEntities;
                 try
                 {
+                    // AB#11302: archived entities included - the upsert writes over an archived entity as well (and makes
+                    // it active), so it must keep its runtime state, tenant-owned values, secret record members and
+                    // creation stamp like any other stored entity.
                     existingEntities = await runtimeRepository.GetRtEntitiesByIdAsync(
-                        session, typeGroup.Key, rtIds, RtEntityQueryOptions.Create()).ConfigureAwait(false);
+                        session, typeGroup.Key, rtIds, RtEntityQueryOptions.Create().Global(includeArchived: true))
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

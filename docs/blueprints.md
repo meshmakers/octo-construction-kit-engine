@@ -1290,7 +1290,10 @@ attribute with the value before and the value written, the seed associations it 
 deleted entity is saved with all its attributes and associations, but not with its files: they are erased with it, and
 `NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
 An entity the tenant archived is saved like any other: the import writes over it (it is exempt from the write rule for archived
-entities) and makes it active again, so the backup reads archived entities too and keeps their old values. `StateBefore` holds
+entities) and makes it active again, so the backup reads archived entities too and keeps their old values. The import keeps
+the runtime state, tenant-owned values, secret record members, blueprint stamps and creation stamp of an archived entity as of
+any stored entity (it reads archived entities too; the blueprint lock is checked only on entities that are not archived), so
+these are not overwritten and need no old value in the backup. `StateBefore` holds
 the state of an entity that was not active (`Archived`); it is empty for an active or an added entity. Its archived
 associations are not read: one the seed writes again is listed as added.
 Each entity is saved with the CK type it is stored with. When the new seed gives an entity another type, the import replaces

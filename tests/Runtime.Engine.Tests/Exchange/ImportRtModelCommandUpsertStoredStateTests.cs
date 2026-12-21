@@ -43,12 +43,13 @@ public class ImportRtModelCommandUpsertStoredStateTests
     {
         var name = Attr("Name", AttributeOwnershipDto.SeedOwned);
         var state = Attr("State", AttributeOwnershipDto.RuntimeState);
+        var owned = Attr("Owned", AttributeOwnershipDto.TenantOwned);
         return new CkTypeGraph(new CkId<CkTypeId>($"{Model}/Item"),
             isAbstract: false, isFinal: false, isCollectionRoot: false, baseTypes: [],
             derivedFromCkTypeId: null, definingCollectionRootCkTypeId: null, derivedTypes: [], definedAttributes: [],
             allAttributes: new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>
             {
-                [name.CkAttributeId] = name, [state.CkAttributeId] = state
+                [name.CkAttributeId] = name, [state.CkAttributeId] = state, [owned.CkAttributeId] = owned
             },
             indexes: [], associations: new CkGraphDirectedAssociations([]), description: "test",
             enableChangeStreamPreAndPostImages: false);
@@ -113,6 +114,20 @@ public class ImportRtModelCommandUpsertStoredStateTests
                     new ResultSet<RtEntity>(entities.ToList(), entities.Length, null, null)));
         }
 
+        /// <summary>Like the repository: an archived entity is returned only when the read includes archived ones.</summary>
+        public void StoredHonouringArchive(params RtEntity[] entities)
+        {
+            A.CallTo(() => Repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, Rt(TypeId),
+                    A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+                .ReturnsLazily(call =>
+                {
+                    var includeArchived = call.GetArgument<RtEntityQueryOptions>(3)?.GlobalFilter?.IncludeArchived ?? false;
+                    var visible = entities.Where(e => includeArchived || e.RtState != RtState.Archived).ToList();
+                    return Task.FromResult<IResultSet<RtEntity>>(
+                        new ResultSet<RtEntity>(visible, visible.Count, null, null));
+                });
+        }
+
         public Task UpsertAsync(params RtEntityTcDto[] entities) =>
             Command.ImportModelAsync(Repository, new RtModelRootTcDto { Entities = entities.ToList() },
                 ImportStrategy.Upsert);
@@ -134,6 +149,31 @@ public class ImportRtModelCommandUpsertStoredStateTests
         Assert.Equal(StoredCreation, written.RtCreationDateTime);
         Assert.Equal("installer", written.RtCreatedBy);
         Assert.Equal("Deployed", written.GetAttributeStringValueOrDefault("State"));
+        Assert.Equal("seed", written.GetAttributeStringValueOrDefault("Name"));
+    }
+
+    [Fact]
+    public async Task Upsert_ArchivedEntity_KeepsRuntimeStateTenantOwnedValueAndCreationStamp()
+    {
+        // AB#11302: the upsert writes over an archived seed entity as well (and makes it active). The preserve pass must
+        // see it like any stored entity; before, it read without archived entities and the seed values replaced them.
+        var h = new Harness();
+        var rtId = OctoObjectId.GenerateNewId();
+        h.StoredHonouringArchive(new RtEntity(Rt(TypeId), rtId,
+            new Dictionary<string, object?> { ["Name"] = "old", ["State"] = "Deployed", ["Owned"] = "tenant" })
+        {
+            RtCreationDateTime = StoredCreation, RtCreatedBy = "installer", RtState = RtState.Archived
+        });
+        var dto = SeedDto(rtId);
+        dto.Attributes.Add(new RtAttributeTcDto { Id = AttrId("Owned"), Value = "seed" });
+
+        await h.UpsertAsync(dto);
+
+        var written = Assert.Single(h.Written);
+        Assert.Equal("Deployed", written.GetAttributeStringValueOrDefault("State"));
+        Assert.Equal("tenant", written.GetAttributeStringValueOrDefault("Owned"));
+        Assert.Equal(StoredCreation, written.RtCreationDateTime);
+        Assert.Equal("installer", written.RtCreatedBy);
         Assert.Equal("seed", written.GetAttributeStringValueOrDefault("Name"));
     }
 

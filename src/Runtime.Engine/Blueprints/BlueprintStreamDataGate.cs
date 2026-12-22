@@ -42,6 +42,11 @@ internal static class BlueprintStreamDataGate
     internal static List<CkModelIdVersionRange> WithoutStreamDataModel(IEnumerable<CkModelIdVersionRange> dependencies) =>
         dependencies.Where(d => !IsStreamDataModel(d.Name)).ToList();
 
+    /// <summary>The warning that the stream-data CK model is not part of the operation.</summary>
+    internal static string ModelSkippedWarning(string tenantId) =>
+        $"Stream data is not enabled on tenant '{tenantId}': the CK model {ModelName} is not installed and the " +
+        "stream-data part of the blueprint (archives) is skipped.";
+
     /// <summary>
     /// Removes the entities of the stream-data CK model from <paramref name="entities" /> and returns one candidate per
     /// removed entity that has an rtId, flagged <see cref="BlueprintArchiveCandidate.NotImported" />, so the result lists

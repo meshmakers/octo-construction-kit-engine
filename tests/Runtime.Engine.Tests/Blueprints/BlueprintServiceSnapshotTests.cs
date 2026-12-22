@@ -76,6 +76,7 @@ public class BlueprintServiceSnapshotTests
     private readonly List<string> _order = [];
     private readonly List<RtAssociation> _edges = [];
     private ICkMigrationContentProvider? _scripts;
+    private IStreamDataTenantServicesProvider? _streamData;
     private Action<RtModelRootTcDto> _editSeed = _ => { };
     private Action _onCkInstall = () => { };
     private Func<Task> _onImport = () => Task.CompletedTask;
@@ -197,8 +198,8 @@ public class BlueprintServiceSnapshotTests
     private BlueprintService CreateService() => new(_cache, _catalog, _history, A.Fake<IBlueprintMigrationExecutor>(),
         A.Fake<IBlueprintMigrationParser>(), _upgrade, _repositoryProvider, () => _import, _serializer,
         A.Fake<IBlueprintNotifications>(), _resolver, _installations, VariableProvider(), _serviceLog,
-        snapshotStore: Store, snapshotOptions: Options.Create(_options), ckCatalogService: _ckCatalog,
-        migrationContentProvider: _scripts);
+        streamDataServices: _streamData, snapshotStore: Store, snapshotOptions: Options.Create(_options),
+        ckCatalogService: _ckCatalog, migrationContentProvider: _scripts);
 
     /// <summary>A query for a type also returns the entities of its derived types.</summary>
     private static bool IsOfType(RtEntity entity, RtCkId<CkTypeId> type) =>
@@ -520,6 +521,41 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal(BlueprintSnapshotAction.Deleted, orphan.Action);
         Assert.Equal(Personal, orphan.Attributes.Single(a => a.Name == "Note").Before!.Value.GetString());
         Assert.Equal(3, orphan.Attributes.Single(a => a.Name == "Threshold").Before!.Value.GetInt32());
+    }
+
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task Update_TenantWithoutStreamData_SavesTheBackupWithoutTheLeftOutArchives(BlueprintUpdateMode mode)
+    {
+        _streamData = A.Fake<IStreamDataTenantServicesProvider>();
+        A.CallTo(() => _streamData.GetAsync(TenantId, A<CancellationToken>._))
+            .Returns(Task.FromResult<StreamDataTenantServices?>(new StreamDataTenantServices(false, null, null, null, null)));
+        _ckDependencies[V1.FullName] = [new("System.StreamData-[1.2,2.0)"), new("Test-[1.0,2.0)")];
+        _ckDependencies[V2.FullName] = [new("System.StreamData-[1.13,2.0)"), new("Test-[1.0,2.0)")];
+        A.CallTo(() => _repository.GetRtEntitiesByTypeAsync(A<IOctoSession>._, ArchiveType, A<RtEntityQueryOptions>._,
+            A<int?>._, A<int?>._)).Throws(() => new InvalidOperationException("unknown type"));
+        A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, ArchiveType, A<IReadOnlyList<OctoObjectId>>._,
+            A<RtEntityQueryOptions>._, A<int?>._, A<int?>._)).Throws(() => new InvalidOperationException("unknown type"));
+        _seeds[V2.FullName] = [("changed", 5)];
+        _editSeed = root => root.Entities.Add(new RtEntityTcDto
+        {
+            RtId = IdOf("archive"), CkTypeId = ArchiveType, RtWellKnownName = "archive"
+        });
+        GivenTenantEntity("changed", 1);
+
+        var preview = await Preview(mode, BlueprintSnapshotMode.Required);
+        var result = await Update(mode);
+
+        Assert.Null(preview.SnapshotError);
+        Assert.True(preview.Reversibility!.IsReversible);
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Reversibility!.IsReversible);
+        var snapshot = await SingleSnapshot();
+        Assert.Equal(BlueprintSnapshotState.Completed, snapshot.State);
+        Assert.Equal("changed", Assert.Single(snapshot.Entities).WellKnownName);
+        Assert.DoesNotContain("System.StreamData", snapshot.CkModelsAfter.Keys);
+        Assert.Equal(IdOf("archive").ToString(), Assert.Single(result.ArchiveActivations).ArchiveRtId);
     }
 
     [Fact]

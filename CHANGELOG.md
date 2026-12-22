@@ -104,6 +104,12 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ### Fixed
 
+- **AB#11360** - a blueprint update on a tenant that never had stream data no longer fails with "No models satisfying
+  'System.StreamData-...'" when the blueprint contains archives or depends on `System.StreamData`. It leaves the archives
+  out like the install does and names each of them in `ArchiveActivations`, also when nothing else is left to import.
+  Preview and dry run name them in a warning and no longer count them as additions. On a tenant whose stream data was
+  switched off later, the archives of the seed no longer count as added or updated, and an unlocked one no longer raises a
+  conflict, because the update does not write them. No change with stream data on.
 - **AB#11340** - a blueprint update in mode `Full` no longer deletes entities of a derived type that the new seed still
   contains, nor entities the new seed renames or gives another type (data loss since r3.3.97). Dropped entities are deleted
   once and under their stored type, so their associations go with them. Seed and tenant are compared by one rule: the `rtId`

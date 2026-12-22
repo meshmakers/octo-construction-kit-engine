@@ -381,8 +381,7 @@ internal partial class BlueprintService : IBlueprintService
             {
                 aggregatedCkDeps = BlueprintStreamDataGate.WithoutStreamDataModel(aggregatedCkDeps);
                 operationResult.AddMessage(new OperationMessage(MessageLevel.Warning, null, 72,
-                    $"Stream data is not enabled on tenant '{tenantId}': the CK model {BlueprintStreamDataGate.ModelName} " +
-                    "is not installed and the stream-data part of the blueprint (archives) is skipped."));
+                    BlueprintStreamDataGate.ModelSkippedWarning(tenantId)));
             }
 
             loadedCkModels.AddRange(aggregatedCkDeps);
@@ -1465,6 +1464,17 @@ internal partial class BlueprintService : IBlueprintService
                 .ConfigureAwait(false);
 
             plan.Diff = diff;
+            if (diff.IsStreamDataModelSkipped)
+            {
+                preview.Warnings.Add(BlueprintStreamDataGate.ModelSkippedWarning(tenantId));
+            }
+
+            if (diff.SkippedStreamDataArchives.Count > 0)
+            {
+                preview.Warnings.Add(BlueprintArchiveActivator.NotImportedWarning(
+                    tenantId, diff.SkippedStreamDataArchives, "will not be imported"));
+            }
+
             preview.EntitiesToAdd = diff.ToAdd;
             preview.TenantOwnedSkipped.AddRange(diff.TenantOwnedSkipped);
             preview.TenantOwnedStaysDeleted.AddRange(diff.TenantOwnedStaysDeleted);
@@ -1688,16 +1698,36 @@ internal partial class BlueprintService : IBlueprintService
         var adoptedFromOtherBlueprints = new List<string>();
         var wellKnownNameClashes = new List<string>();
         var seedIdentities = new SeedIdentities(seedRoot.Entities, (a, b) => ShareACollection(tenantId, a, b));
+
+        // Stream data off: the archives can not be imported. They leave the seed before the comparison, because a tenant
+        // that never had stream data does not know their types and they would end up in no bucket at all. The seed
+        // identities above keep them, so an archive the tenant still holds is no orphan.
+        var ckDependencies = targetBlueprint.CkModelDependencies ?? [];
+        var seedTypes = seedRoot.Entities.GroupBy(e => e.CkTypeId).ToList();
+        if (BlueprintStreamDataGate.ContainsStreamData(ckDependencies, seedRoot.Entities)
+            && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
+        {
+            diff.IsStreamDataOff = true;
+            diff.IsStreamDataModelSkipped = BlueprintStreamDataGate.ContainsStreamData(ckDependencies, []);
+            diff.SkippedStreamDataArchives.AddRange(
+                BlueprintStreamDataGate.RemoveStreamDataEntities(seedRoot.Entities, targetVersion));
+        }
+
         var orphans = new HashSet<(RtCkId<CkTypeId>, OctoObjectId)>();
 
-        foreach (var typeGroup in seedRoot.Entities.GroupBy(e => e.CkTypeId))
+        foreach (var typeGroup in seedTypes)
         {
             var ckTypeId = typeGroup.Key;
-            var seedEntitiesOfType = typeGroup.ToList();
+            var isLeftOut = diff.IsStreamDataOff && BlueprintStreamDataGate.IsStreamDataModel(ckTypeId.ModelId);
+            var seedEntitiesOfType = isLeftOut ? [] : typeGroup.ToList();
 
             // Needed by the attribute comparison below; null when the cache does not know the
             // type (the import would fail on it anyway, and the compare then over-reports).
             _ckCacheService.TryGetRtCkType(tenantId, ckTypeId, out var ckTypeGraph);
+            if (isLeftOut && ckTypeGraph == null)
+            {
+                continue; // never had stream data: nothing is stored under this type
+            }
 
             List<RtEntity> tenantEntities;
             HashSet<OctoObjectId> outsideOfType;
@@ -2560,6 +2590,15 @@ internal partial class BlueprintService : IBlueprintService
         /// </summary>
         public List<(RtCkId<CkTypeId> CkTypeId, RtEntity Entity)> TenantOwnedStamps { get; } = [];
 
+        /// <summary>Stream data is switched off on the tenant and the blueprint has a stream-data part, which is left out.</summary>
+        public bool IsStreamDataOff { get; set; }
+
+        /// <summary>The blueprint declares the stream-data CK model, which is not installed because stream data is off.</summary>
+        public bool IsStreamDataModelSkipped { get; set; }
+
+        /// <summary>The archives of the seed left out because stream data is off; they are in no other bucket.</summary>
+        public List<BlueprintArchiveCandidate> SkippedStreamDataArchives { get; } = [];
+
         public int ToAdd { get; set; }
         public int ToUpdate { get; set; }
         public int Unchanged { get; set; }
@@ -2807,9 +2846,7 @@ internal partial class BlueprintService : IBlueprintService
                 && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
             {
                 ckDependencies = BlueprintStreamDataGate.WithoutStreamDataModel(ckDependencies);
-                result.Warnings.Add(
-                    $"Stream data is not enabled on tenant '{tenantId}': the CK model {BlueprintStreamDataGate.ModelName} " +
-                    "is not installed and the stream-data part of the blueprint (archives) is skipped.");
+                result.Warnings.Add(BlueprintStreamDataGate.ModelSkippedWarning(tenantId));
             }
 
             // 4a. AB#6672: same pre-flight as the first install, before any CK model is installed.
@@ -3248,16 +3285,6 @@ internal partial class BlueprintService : IBlueprintService
         // Promoted KeepBlueprint upserts apply on top regardless of mode.
         var entitiesToImport = SelectImports(diff, mode);
 
-        // AB#7991: stream data off - the archives of the System.StreamData model cannot be imported; report and skip them.
-        var skippedStreamDataArchives = new List<BlueprintArchiveCandidate>();
-        var streamDataOff = BlueprintStreamDataGate.ContainsStreamData([], entitiesToImport)
-            && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false);
-        if (streamDataOff)
-        {
-            skippedStreamDataArchives = BlueprintStreamDataGate.RemoveStreamDataEntities(
-                entitiesToImport, targetVersion);
-        }
-
         // AB#11302: the CK models are installed now; complete the backup before the first entity is written.
         await CompleteSnapshotAsync(repository, snapshot,
             ToSnapshotInput(diff, entitiesToImport, mode, options, targetVersion), cancellationToken).ConfigureAwait(false);
@@ -3299,7 +3326,7 @@ internal partial class BlueprintService : IBlueprintService
             {
                 var importRoot = new RtModelRootTcDto
                 {
-                    Dependencies = streamDataOff
+                    Dependencies = diff.IsStreamDataOff
                         ? BlueprintStreamDataGate.WithoutStreamDataModel(targetBlueprint.CkModelDependencies ?? [])
                         : targetBlueprint.CkModelDependencies?.ToList() ?? [],
                     Entities = entitiesToImport
@@ -3342,8 +3369,8 @@ internal partial class BlueprintService : IBlueprintService
                     .ConfigureAwait(false);
                 ReportFormulaChanges(importCommand.ArchiveFormulaChanges, result);
 
-                // AB#7991: the import committed; activate the archives it created and queue the new rollups' backfill.
-                importedArchives.AddRange(skippedStreamDataArchives);
+                // The import committed; activate the archives it created and queue the new rollups' backfill.
+                importedArchives.AddRange(diff.SkippedStreamDataArchives);
                 result.ArchiveActivations.AddRange(await ActivateNewArchivesAsync(tenantId, importedArchives,
                         result.Warnings.Add, cancellationToken)
                     .ConfigureAwait(false));
@@ -3376,6 +3403,13 @@ internal partial class BlueprintService : IBlueprintService
                     return;
                 }
             }
+        }
+        else
+        {
+            // Nothing to import; the archives left out because stream data is off are reported all the same.
+            result.ArchiveActivations.AddRange(await ActivateNewArchivesAsync(tenantId, diff.SkippedStreamDataArchives,
+                    result.Warnings.Add, cancellationToken)
+                .ConfigureAwait(false));
         }
 
         // AB#6383: tenant-owned entities the tenant holds keep every attribute; only their blueprint

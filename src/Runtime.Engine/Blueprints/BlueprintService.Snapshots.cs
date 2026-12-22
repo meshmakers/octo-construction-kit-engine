@@ -116,14 +116,7 @@ internal partial class BlueprintService
             if (mode != BlueprintUpdateMode.Migration && plan.Diff != null)
             {
                 ApplyConflictOverrides(plan.Diff, options.ConflictResolutions ?? [], mode, new BlueprintUpdateResult());
-                var imports = SelectImports(plan.Diff, mode);
-                if (BlueprintStreamDataGate.ContainsStreamData([], imports)
-                    && await _archiveActivator.IsStreamDataOffAsync(tenantId, cancellationToken).ConfigureAwait(false))
-                {
-                    BlueprintStreamDataGate.RemoveStreamDataEntities(imports, targetVersion);
-                }
-
-                input = ToSnapshotInput(plan.Diff, imports, mode, options, targetVersion);
+                input = ToSnapshotInput(plan.Diff, SelectImports(plan.Diff, mode), mode, options, targetVersion);
             }
 
             plan.Snapshot = await PlanSnapshotAsync(repository, plan.PreviousVersion, targetVersion, mode.ToString(), input,

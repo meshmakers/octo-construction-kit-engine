@@ -972,7 +972,11 @@ Rules:
   does not import the seed entities of that model (the archives, `System.StreamData/RawArchive`, `RollupArchive`, ...) and applies the rest of
   the blueprint as usual (`BlueprintStreamDataGate`). Entities of other models that merely refer to an archive keep the reference; queries on
   it fail until the archive exists. The result lists every left-out archive as `SkippedStreamDataDisabled` ("not imported", they do not exist
-  yet) and carries warning 72 (the model is skipped) and warning 71 (the archives were not imported). After `EnableStreamData`, re-apply the
+  yet) and carries warning 72 (the model is skipped) and warning 71 (the archives were not imported); an update puts both texts into
+  `Warnings`. An update takes the archives out before it compares the seed with the tenant (`ComputeUpdateDiffAsync`), because a tenant that
+  never had stream data does not know their types. Preview, dry run, backup and apply therefore agree: the archives count neither as added nor
+  as updated and are not in the backup, and the preview and the dry run name them in a warning ("will not be imported"). An archive the tenant
+  still holds from the time its stream data was on is left alone while the seed contains it. After `EnableStreamData`, re-apply the
   blueprint with force: the archives are then new to the tenant and are created and activated as above. With no stream-data backend in the host
   (no `IStreamDataTenantServicesProvider` registered) nothing is known about the tenant: the blueprint is applied as before, new archives stay
   `Created` and one warning says so.

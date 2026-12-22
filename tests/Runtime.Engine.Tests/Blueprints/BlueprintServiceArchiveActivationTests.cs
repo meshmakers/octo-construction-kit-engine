@@ -217,6 +217,39 @@ public class BlueprintServiceArchiveActivationTests
             RtWellKnownName = $"e-{id}"
         });
 
+    /// <summary>
+    /// Stream data was never enabled: the CK cache does not know the archive types, a query for them throws, and an import
+    /// that names System.StreamData is refused.
+    /// </summary>
+    private void GivenTheTenantDoesNotKnowTheArchiveTypes()
+    {
+        GivenStreamDataOff();
+        _ckDependencies.AddRange(["System.StreamData-[1.2,2.0)", "Test-[1.0,2.0)"]);
+        CkTypeGraph? none = null;
+        A.CallTo(() => _cache.TryGetRtCkType(TenantId, RawType, out none)).Returns(false);
+        A.CallTo(() => _repository.GetRtEntitiesByTypeAsync(A<IOctoSession>._, RawType,
+                A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+            .Throws(() => new InvalidOperationException("unknown type"));
+        A.CallTo(() => _repository.GetRtEntitiesByIdAsync(A<IOctoSession>._, RawType,
+                A<IReadOnlyList<OctoObjectId>>._, A<RtEntityQueryOptions>._, A<int?>._, A<int?>._))
+            .Throws(() => new InvalidOperationException("unknown type"));
+        A.CallTo(() => _import.ImportModelAsync(A<IRuntimeRepository>._,
+                A<RtModelRootTcDto>.That.Matches(r => r.Dependencies.Any(d => d.Name == "System.StreamData")),
+                A<ImportStrategy>._, A<CancellationToken?>._, A<RtImportBlankingPolicy>._,
+                A<IReadOnlyCollection<RtImportBlankingConfirmation>?>._))
+            .Throws(() => new InvalidOperationException("No models satisfying 'System.StreamData-[1.2,2.0)' found"));
+    }
+
+    private void GivenTenantHoldsRule(BlueprintId source) =>
+        _tenant.Add(new RtEntity(RuleType, Rule, new Dictionary<string, object?>
+        {
+            ["RtBlueprintSource"] = source.FullName,
+            ["RtBlueprintLocked"] = true
+        })
+        {
+            RtWellKnownName = $"e-{Rule}"
+        });
+
     // ---- install -----------------------------------------------------------------------------
 
     [Fact]
@@ -396,6 +429,165 @@ public class BlueprintServiceArchiveActivationTests
         Assert.All(result.ArchiveActivations,
             a => Assert.Equal(BlueprintArchiveActivationOutcome.SkippedStreamDataDisabled, a.Outcome));
         Assert.Contains(result.Warnings, w => w.Contains("Stream data is not enabled"));
+    }
+
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Safe)]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task Update_ArchiveTypesUnknown_Succeeds_ImportsTheRest_AndNamesEveryArchive(BlueprintUpdateMode mode)
+    {
+        GivenTheTenantDoesNotKnowTheArchiveTypes();
+        GivenInstalled(V1);
+        _seeds[V1.FullName] = [Raw];
+        _seeds[V2.FullName] = [Raw, Raw2, Rule];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, mode,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var imported = Assert.Single(_imported);
+        Assert.Equal([Rule], imported.Entities.Select(e => e.RtId));
+        Assert.Equal(["Test"], imported.Dependencies.Select(d => d.Name));
+        Assert.Equal(1, result.EntitiesAdded);
+        AssertBothArchivesLeftOut(result);
+        Assert.Single(result.Warnings, w => w.Contains("System.StreamData is not installed"));
+        Assert.Single(result.Warnings,
+            w => w.Contains("were not imported") && w.Contains($"e-{Raw}") && w.Contains($"e-{Raw2}"));
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("Could not query"));
+    }
+
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task Update_ArchiveTypesUnknown_UpdatesTheOtherEntitiesTheTenantHolds(BlueprintUpdateMode mode)
+    {
+        GivenTheTenantDoesNotKnowTheArchiveTypes();
+        GivenInstalled(V1);
+        GivenTenantHoldsRule(V1);
+        _seeds[V1.FullName] = [Rule, Raw];
+        _seeds[V2.FullName] = [Rule, Raw, Raw2];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, mode,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal([Rule], Assert.Single(_imported).Entities.Select(e => e.RtId));
+        Assert.Equal(0, result.EntitiesAdded);
+        Assert.Equal(1, result.EntitiesUpdated);
+        AssertBothArchivesLeftOut(result);
+    }
+
+    [Fact]
+    public async Task Update_StreamDataOff_NothingLeftToImport_StillNamesTheArchives()
+    {
+        GivenTheTenantDoesNotKnowTheArchiveTypes();
+        GivenInstalled(V1);
+        _seeds[V1.FullName] = [Raw];
+        _seeds[V2.FullName] = [Raw, Raw2];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Empty(_imported);
+        AssertBothArchivesLeftOut(result);
+    }
+
+    [Fact]
+    public async Task Update_StreamDataOff_SeedWithoutArchives_DoesNotAskForTheStreamDataModel()
+    {
+        GivenTheTenantDoesNotKnowTheArchiveTypes();
+        GivenInstalled(V1);
+        _seeds[V1.FullName] = [Rule];
+        _seeds[V2.FullName] = [Rule];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal(["Test"], Assert.Single(_imported).Dependencies.Select(d => d.Name));
+        Assert.Empty(result.ArchiveActivations);
+    }
+
+    [Theory]
+    [InlineData(BlueprintUpdateMode.Merge)]
+    [InlineData(BlueprintUpdateMode.Full)]
+    public async Task PreviewAndDryRun_ArchiveTypesUnknown_SayWhatTheUpdateDoes(BlueprintUpdateMode mode)
+    {
+        GivenTheTenantDoesNotKnowTheArchiveTypes();
+        GivenInstalled(V1);
+        GivenTenantHoldsRule(V1);
+        _seeds[V1.FullName] = [Rule];
+        _seeds[V2.FullName] = [Rule, Raw, Raw2];
+
+        var preview = await CreateService().PreviewUpdateAsync(TenantId, V2, mode, TestContext.Current.CancellationToken);
+        var dryRun = await CreateService().ApplyUpdateAsync(TenantId, V2, mode,
+            new BlueprintUpdateOptions { DryRun = true }, TestContext.Current.CancellationToken);
+        Assert.Empty(_imported);
+        var update = await CreateService().ApplyUpdateAsync(TenantId, V2, mode,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(dryRun.Success, string.Join("; ", dryRun.Errors));
+        Assert.True(update.Success, string.Join("; ", update.Errors));
+        Assert.Equal((0, 1), (update.EntitiesAdded, update.EntitiesUpdated));
+        Assert.Equal((0, 1), (dryRun.EntitiesAdded, dryRun.EntitiesUpdated));
+        Assert.Equal((0, 1), (preview.EntitiesToAdd, preview.EntitiesToUpdate));
+        Assert.All([preview.Warnings, dryRun.Warnings], warnings =>
+        {
+            Assert.Single(warnings, w => w.Contains("System.StreamData is not installed"));
+            Assert.Single(warnings,
+                w => w.Contains("will not be imported") && w.Contains($"e-{Raw}") && w.Contains($"e-{Raw2}"));
+            Assert.DoesNotContain(warnings, w => w.Contains("Could not query"));
+        });
+    }
+
+    [Fact]
+    public async Task Update_StreamDataSwitchedOffLater_LeavesTheHeldArchiveAlone_AndDoesNotCountIt()
+    {
+        // The tenant had stream data once: it still knows the archive types and holds an archive the seed contains.
+        _ckDependencies.Add("System.StreamData-[1.2,2.0)");
+        GivenStreamDataOff();
+        GivenInstalled(V1);
+        GivenTenantHolds(Raw, V1);
+        _seeds[V1.FullName] = [Raw];
+        _seeds[V2.FullName] = [Raw, Raw2, Rule];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Full,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.Equal([Rule], Assert.Single(_imported).Entities.Select(e => e.RtId));
+        Assert.Equal((1, 0, 0), (result.EntitiesAdded, result.EntitiesUpdated, result.EntitiesDeleted));
+        AssertBothArchivesLeftOut(result);
+    }
+
+    [Fact]
+    public async Task Update_StreamDataOn_ImportsTheArchivesWithTheStreamDataModel()
+    {
+        _ckDependencies.Add("System.StreamData-[1.2,2.0)");
+        GivenInstalled(V1);
+        _seeds[V1.FullName] = [Rule];
+        _seeds[V2.FullName] = [Rule, Raw];
+
+        var result = await CreateService().ApplyUpdateAsync(TenantId, V2, BlueprintUpdateMode.Merge,
+            cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var imported = Assert.Single(_imported);
+        Assert.Contains(imported.Entities, e => e.RtId.Equals(Raw));
+        Assert.Contains(imported.Dependencies, d => d.Name == "System.StreamData");
+        Assert.Equal([Raw], _activated);
+        Assert.DoesNotContain(result.Warnings, w => w.Contains("Stream data is not enabled"));
+    }
+
+    private void AssertBothArchivesLeftOut(BlueprintUpdateResult result)
+    {
+        Assert.Empty(_activated);
+        Assert.False(EnsuredStreamDataModel());
+        Assert.Equal([Raw.ToString(), Raw2.ToString()], result.ArchiveActivations.Select(a => a.ArchiveRtId).Order());
+        Assert.All(result.ArchiveActivations,
+            a => Assert.Equal(BlueprintArchiveActivationOutcome.SkippedStreamDataDisabled, a.Outcome));
     }
 
     [Fact]

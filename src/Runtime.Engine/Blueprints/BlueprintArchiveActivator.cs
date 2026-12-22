@@ -220,9 +220,7 @@ internal sealed class BlueprintArchiveActivator(IStreamDataTenantServicesProvide
 
         if (notImported.Count > 0)
         {
-            warn($"Stream data is not enabled on tenant '{tenantId}': {notImported.Count} archive(s) of the blueprint were " +
-                 $"not imported ({Names(notImported)}). Enable stream data, then re-apply the blueprint (force) to create " +
-                 "and activate them.");
+            warn(NotImportedWarning(tenantId, notImported, "were not imported"));
         }
 
         if (toActivate.Count == 0)
@@ -505,6 +503,12 @@ internal sealed class BlueprintArchiveActivator(IStreamDataTenantServicesProvide
         IEnumerable<BlueprintArchiveCandidate> candidates,
         IReadOnlyDictionary<OctoObjectId, BlueprintArchiveActivation> results) =>
         candidates.Select(c => results[c.RtId]).ToList();
+
+    /// <summary>Names the archives an operation leaves out because stream data is off; a preview says what will happen.</summary>
+    internal static string NotImportedWarning(
+        string tenantId, IReadOnlyCollection<BlueprintArchiveCandidate> archives, string verb) =>
+        $"Stream data is not enabled on tenant '{tenantId}': {archives.Count} archive(s) of the blueprint {verb} " +
+        $"({Names(archives)}). Enable stream data, then re-apply the blueprint (force) to create and activate them.";
 
     private static string Names(IEnumerable<BlueprintArchiveCandidate> candidates) =>
         string.Join(", ", candidates.Select(c => c.WellKnownName ?? c.RtId.ToString()));

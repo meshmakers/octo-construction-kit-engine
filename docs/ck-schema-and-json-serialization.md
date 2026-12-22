@@ -32,6 +32,32 @@ So a new schema key (a new meta-model field) is usable in catalog models only af
 with an approved CD run. Until then the served schema rejects the key (`additionalProperties: false`). Before 2026-11-09 the CD trigger
 filtered `refs/tags/r*`, which no train run matches, so schemas.meshmakers.cloud stayed on the 2026-06-28 deployment.
 
+## Reading YAML within bounds
+
+Every YAML text the engines read goes through `YamlDocumentGuard` (`src/ConstructionKit.Contracts/Serialization/`) before it is
+loaded or deserialized. A document outside the bounds is refused with `YamlDocumentRefusedException`, a `YamlException`:
+
+| Rule | Bound |
+|------|-------|
+| Nesting | at most 99 sequences and mappings, every alias expanded where it stands; a scalar is no level. The counting of octo-sdk's `YamlToJsonConverter` |
+| Alias | refers to an anchored node that is complete where the alias stands |
+| Alias expansion | the aliases of a text, all its documents together, add at most 200,000 nodes and 20,000,000 characters to what it spells out. A text without aliases has no size limit here |
+| Mapping key | a scalar (or an alias of one) |
+
+The schema validators report the refusal as message 180 `YamlDocumentRefused` (error) of the construction kit catalog or 28
+`YamlDocumentRefused` (fatal) of the runtime catalog - the level at which the matching serializer stops. The parsers of
+migrations wrap it in their `InvalidOperationException`; a blueprint draft reports it as 150 (manifest) or 155 (seed).
+
+Rules for a new reader:
+
+- Load with `YamlDocumentGuard.Load(text)`, or call `EnsureWithinLimits(text)` right before `Deserialize(text)`. Never call
+  `YamlStream.Load` directly.
+- Decode once and pass **the same string** to the check and to the reader. Two decodings of one stream can differ.
+- Put the check into the reader, not in front of a caller.
+- A recursive walk over a `YamlNode` it did not load itself calls `EnsureWithinLimits(node)` first, as
+  `YamlConverter.ToJsonNode` and `BlueprintSeedSecretLint.Lint` do.
+- Add the reader to `YamlReaderBoundsTests` or `RtYamlReaderBoundsTests`.
+
 ## JSON Serialization & Newtonsoft Parity
 
 The Rt-model serialization rules are split across two canonical options bundles, both in

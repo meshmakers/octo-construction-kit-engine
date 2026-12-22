@@ -3,6 +3,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.Serialization;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using Meshmakers.Octo.ConstructionKit.Engine.Messages;
 using Meshmakers.Octo.ConstructionKit.Engine.ModelCatalogs;
 using Microsoft.Extensions.Logging;
@@ -136,11 +137,10 @@ internal class BlueprintDraftValidator : IBlueprintDraftValidator
                 continue;
             }
 
-            var yaml = new YamlStream();
+            YamlStream yaml;
             try
             {
-                using var reader = new StringReader(seedContent);
-                yaml.Load(reader);
+                yaml = YamlDocumentGuard.Load(seedContent);
             }
             catch (YamlDotNet.Core.YamlException ex)
             {

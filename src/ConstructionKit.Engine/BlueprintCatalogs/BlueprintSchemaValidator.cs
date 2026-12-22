@@ -3,6 +3,7 @@ using Json.Schema;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.Serialization;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.Serialization.Schema;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using Meshmakers.Octo.ConstructionKit.Engine.Messages;
 using Meshmakers.Octo.ConstructionKit.Engine.Serialization;
 using YamlDotNet.RepresentationModel;
@@ -61,8 +62,17 @@ public class BlueprintSchemaValidator : IBlueprintSchemaValidator
         memoryStream.Seek(0, SeekOrigin.Begin);
 
         using var streamReader = new StreamReader(memoryStream);
-        var yamlStream = new YamlStream();
-        yamlStream.Load(streamReader);
+        YamlStream yamlStream;
+        try
+        {
+            yamlStream = YamlDocumentGuard.Load(streamReader.ReadToEnd());
+        }
+        catch (YamlDocumentRefusedException e)
+        {
+            operationResult.AddMessage(MessageCodes.YamlDocumentRefused(locationReference, e.Message));
+            return false;
+        }
+
         if (yamlStream.Documents.Count == 0)
         {
             operationResult.AddMessage(MessageCodes.FileContainsNoModel(locationReference));
@@ -72,7 +82,7 @@ public class BlueprintSchemaValidator : IBlueprintSchemaValidator
 
         // Convert JsonNode to JsonElement for JsonSchema.Net 8.0
         var jsonString = singleNode?.ToJsonString() ?? "null";
-        using var document = System.Text.Json.JsonDocument.Parse(jsonString);
+        using var document = System.Text.Json.JsonDocument.Parse(jsonString, YamlConverter.JsonOptions);
         var jsonElement = document.RootElement;
 
         var evaluationResults = schema.Evaluate(jsonElement, new EvaluationOptions { OutputFormat = OutputFormat.List, IncludeApplicatorErrors = false });

@@ -1,4 +1,5 @@
 using Microsoft.Build.Framework;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -109,6 +110,7 @@ public class CkLintRuntimeStateMarkers : Microsoft.Build.Utilities.Task
                 try
                 {
                     var content = File.ReadAllText(yamlFile);
+                    YamlDocumentGuard.EnsureWithinLimits(content);
                     attributeFile = yamlDeserializer.Deserialize<AttributeFileShape>(content);
                 }
                 catch (Exception ex)

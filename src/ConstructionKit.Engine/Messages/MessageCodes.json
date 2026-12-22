@@ -971,6 +971,12 @@
       "number": 179,
       "level": "ERROR",
       "text": "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs one of the roles [{writerRoles}], the writer set the host configures for this type (DataPermissions:DefaultWriters:RolesByType); the caller (principal '{principalKind}') holds [{roles}]"
+    },
+    {
+      "key": "YamlDocumentRefused",
+      "number": 180,
+      "level": "ERROR",
+      "text": "The YAML document is refused: {detail}"
     }
   ]
 }

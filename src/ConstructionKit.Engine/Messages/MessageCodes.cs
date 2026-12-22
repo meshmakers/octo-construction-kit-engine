@@ -511,6 +511,9 @@ internal static class MessageCodes
     internal static OperationMessage RtTypeWriterRoleDenied(string? location, object operation, object rtId, object ckTypeId, object writerRoles, object principalKind, object roles) =>
         GetMessage("RtTypeWriterRoleDenied", location, operation, rtId, ckTypeId, writerRoles, principalKind, roles);
 
+    internal static OperationMessage YamlDocumentRefused(string? location, object detail) =>
+        GetMessage("YamlDocumentRefused", location, detail);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -1484,6 +1487,12 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Error,
                  179, "Write refused: the {operation} of entity '{rtId}' of type '{ckTypeId}' needs one of the roles [{writerRoles}], the writer set the host configures for this type (DataPermissions:DefaultWriters:RolesByType); the caller (principal '{principalKind}') holds [{roles}]",
                  new string[] {"operation", "rtId", "ckTypeId", "writerRoles", "principalKind", "roles"})
+        },
+        {
+            "YamlDocumentRefused",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 180, "The YAML document is refused: {detail}",
+                 new string[] {"detail"})
         },
     };
 }

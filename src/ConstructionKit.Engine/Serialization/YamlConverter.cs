@@ -2,7 +2,9 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text.Json;
 using System.Text.Json.Nodes;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -13,6 +15,11 @@ namespace Meshmakers.Octo.ConstructionKit.Engine.Serialization;
 /// </summary>
 public static class YamlConverter
 {
+  /// <summary>
+  /// Reads the JSON text of a converted document: as deep as <see cref="YamlDocumentGuard.MaxDepth"/> allows.
+  /// </summary>
+  internal static readonly JsonDocumentOptions JsonOptions = new() { MaxDepth = YamlDocumentGuard.MaxDepth + 1 };
+
   /// <summary>
   /// Converts all of the documents in a YAML stream to <see cref="JsonNode"/>s.
   /// </summary>
@@ -39,7 +46,15 @@ public static class YamlConverter
   /// <param name="yaml">The YAML node.</param>
   /// <returns>A `JsonNode` representative of the YAML node.</returns>
   /// <exception cref="NotSupportedException">Thrown for YAML that is not compatible with JSON.</exception>
+  /// <exception cref="YamlDocumentRefusedException">Thrown for a node outside the bounds of <see cref="YamlDocumentGuard"/>.</exception>
   public static JsonNode? ToJsonNode(this YamlNode yaml)
+  {
+    YamlDocumentGuard.EnsureWithinLimits(yaml);
+    return Convert(yaml);
+  }
+
+  // Recursive: only for a node that passed the guard.
+  private static JsonNode? Convert(YamlNode yaml)
   {
     return yaml switch
     {
@@ -81,7 +96,7 @@ public static class YamlConverter
     foreach (var keyValuePair in yaml)
     {
       var key = ((YamlScalarNode)keyValuePair.Key).Value!;
-      node[key] = keyValuePair.Value.ToJsonNode();
+      node[key] = Convert(keyValuePair.Value);
     }
 
     return node;
@@ -97,7 +112,7 @@ public static class YamlConverter
     var node = new JsonArray();
     foreach (var value in yaml)
     {
-      node.Add(value.ToJsonNode());
+      node.Add(Convert(value));
     }
 
     return node;

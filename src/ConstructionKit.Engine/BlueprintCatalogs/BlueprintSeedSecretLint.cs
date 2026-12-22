@@ -1,5 +1,6 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using Meshmakers.Octo.ConstructionKit.Engine.Messages;
 using YamlDotNet.RepresentationModel;
 
@@ -108,7 +109,7 @@ public static class BlueprintSeedSecretLint
     /// <param name="seedDataPath">Path of the seed for messages</param>
     /// <param name="secretAttributeIds">Normalised ids (<see cref="NormaliseAttributeId(string?)" />) of Secret attributes</param>
     /// <param name="operationResult">Receives one error per offending value</param>
-    /// <returns>Number of offending values</returns>
+    /// <returns>Number of offending values; 1 for a seed outside the bounds of <see cref="YamlDocumentGuard" /></returns>
     public static int Lint(YamlStream seedYaml, string seedDataPath, ISet<string> secretAttributeIds,
         OperationResult operationResult)
     {
@@ -118,6 +119,17 @@ public static class BlueprintSeedSecretLint
             entitiesNode is not YamlSequenceNode entities)
         {
             return 0;
+        }
+
+        try
+        {
+            // Records are walked recursively and the caller may have loaded the seed itself.
+            YamlDocumentGuard.EnsureWithinLimits(root);
+        }
+        catch (YamlDocumentRefusedException e)
+        {
+            operationResult.AddMessage(MessageCodes.BlueprintSeedDataFileUnparsable(seedDataPath, e.Message));
+            return 1;
         }
 
         var violations = 0;

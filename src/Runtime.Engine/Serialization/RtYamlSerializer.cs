@@ -107,7 +107,9 @@ internal class RtYamlSerializer : IRtYamlSerializer
 
 
         using var streamReader = new StreamReader(stream);
-        var rtModelRootDto = _deserializer.Deserialize<RtModelRootTcDto>(streamReader);
+        var yaml = streamReader.ReadToEnd();
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
+        var rtModelRootDto = _deserializer.Deserialize<RtModelRootTcDto>(yaml);
         return Task.FromResult(rtModelRootDto);
     }
 }

@@ -72,11 +72,36 @@
         <GetTargetPathDependsOn>$(GetTargetPathDependsOn);GetDependencyTargetPaths</GetTargetPathDependsOn>
     </PropertyGroup>
 
-    <Target Name="GetDependencyTargetPaths" AfterTargets="ResolvePackageDependenciesForBuild">
+    <!--
+        The analyzer list a CK model project of this repository hands to the compiler. The compiler loads a
+        dependency of the generator from the generator's own folder only when the list names it. So the list is computed
+        from the resolved packages and projects and never read from the output folder: in a fresh build that folder is
+        still empty here, Engine and Contracts were missing, and the compile either failed with CS8032 or, in a running
+        compiler server, silently took these two assemblies from another checkout that has the same assembly version.
+        DependsOnTargets: with BuildProjectReferences=false only GetTargetPath runs, which resolves no packages itself.
+    -->
+    <Target Name="GetDependencyTargetPaths" AfterTargets="ResolvePackageDependenciesForBuild" DependsOnTargets="ResolvePackageAssets">
         <ItemGroup>
+            <_GeneratorDependency Include="@(RuntimeCopyLocalItems->'$(ProjectDir)$(OutputPath)%(Filename)%(Extension)')" />
+            <_GeneratorDependency Include="$(ProjectDir)$(OutputPath)Meshmakers.Octo.ConstructionKit.Engine.dll" />
+            <_GeneratorDependency Include="$(ProjectDir)$(OutputPath)Meshmakers.Octo.ConstructionKit.Contracts.dll" />
             <TargetPathWithTargetPlatformMoniker Include="@(ResolvedCompileFileDefinitions)" IncludeRuntimeDependency="false" />
-            <TargetPathWithTargetPlatformMoniker Include="$(ProjectDir)$(OutputPath)\*.dll" IncludeRuntimeDependency="false" />
+            <TargetPathWithTargetPlatformMoniker Include="@(_GeneratorDependency)" IncludeRuntimeDependency="false" />
             <None Include="@(ResolvedCompileFileDefinitions)" Pack="true" PackagePath="analyzers/dotnet/cs" />
         </ItemGroup>
+    </Target>
+
+    <!-- Fails the build when the analyzer list and the dependencies really copied next to the generator differ. -->
+    <Target Name="VerifyGeneratorDependencies" AfterTargets="CopyFilesToOutputDirectory">
+        <ItemGroup>
+            <_GeneratorCopiedFile Include="@(ReferenceCopyLocalPaths)" Condition="'%(Extension)' == '.dll' And '%(ReferenceCopyLocalPaths.DestinationSubDirectory)' == ''" />
+            <_GeneratorCopied Include="@(_GeneratorCopiedFile->'$(ProjectDir)$(OutputPath)%(Filename)%(Extension)')" />
+            <_GeneratorNotListed Include="@(_GeneratorCopied)" Exclude="@(TargetPathWithTargetPlatformMoniker)" />
+            <_GeneratorNotCopied Include="@(_GeneratorDependency)" Exclude="@(_GeneratorCopied)" />
+        </ItemGroup>
+        <Error Condition="'@(_GeneratorCopied)' == '' Or '@(_GeneratorNotListed)' != ''" Code="OCTO0002"
+               Text="The source generator needs assemblies that are missing in its analyzer list: @(_GeneratorNotListed->'%(Filename)%(Extension)', ', '). Add them to the target GetDependencyTargetPaths; without them a CK model compile fails with CS8032 or takes them from another checkout (docs/build-and-packaging.md)." />
+        <Error Condition="'@(_GeneratorNotCopied)' != ''" Code="OCTO0003"
+               Text="The analyzer list of the source generator names assemblies that are not copied to its output folder: @(_GeneratorNotCopied->'%(Filename)%(Extension)', ', '). Correct the target GetDependencyTargetPaths (docs/build-and-packaging.md)." />
     </Target>
 </Project>

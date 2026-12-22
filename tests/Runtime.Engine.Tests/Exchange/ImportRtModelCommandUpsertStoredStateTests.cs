@@ -153,10 +153,10 @@ public class ImportRtModelCommandUpsertStoredStateTests
     }
 
     [Fact]
-    public async Task Upsert_ArchivedEntity_KeepsRuntimeStateTenantOwnedValueAndCreationStamp()
+    public async Task Upsert_ArchivedEntity_KeepsTenantOwnedValueAndCreationStamp_ButTakesTheRuntimeStateOfTheImport()
     {
-        // AB#11302: the upsert writes over an archived seed entity as well (and makes it active). The preserve pass must
-        // see it like any stored entity; before, it read without archived entities and the seed values replaced them.
+        // The upsert writes over an archived seed entity as well (and makes it active). It keeps what the tenant owns, but
+        // the runtime state describes something that may be gone since the delete (a deployment, a table).
         var h = new Harness();
         var rtId = OctoObjectId.GenerateNewId();
         h.StoredHonouringArchive(new RtEntity(Rt(TypeId), rtId,
@@ -170,11 +170,31 @@ public class ImportRtModelCommandUpsertStoredStateTests
         await h.UpsertAsync(dto);
 
         var written = Assert.Single(h.Written);
-        Assert.Equal("Deployed", written.GetAttributeStringValueOrDefault("State"));
+        Assert.Equal("Undeployed", written.GetAttributeStringValueOrDefault("State"));
         Assert.Equal("tenant", written.GetAttributeStringValueOrDefault("Owned"));
         Assert.Equal(StoredCreation, written.RtCreationDateTime);
         Assert.Equal("installer", written.RtCreatedBy);
         Assert.Equal("seed", written.GetAttributeStringValueOrDefault("Name"));
+    }
+
+    [Fact]
+    public async Task Upsert_ArchivedEntity_RuntimeStateTheImportOmits_IsCleared()
+    {
+        var h = new Harness();
+        var rtId = OctoObjectId.GenerateNewId();
+        h.StoredHonouringArchive(new RtEntity(Rt(TypeId), rtId,
+            new Dictionary<string, object?> { ["Name"] = "old", ["State"] = "Deployed", ["Owned"] = "tenant" })
+        {
+            RtState = RtState.Archived
+        });
+        var dto = SeedDto(rtId);
+        dto.Attributes.RemoveAll(a => a.Id.Equals(AttrId("State")));
+
+        await h.UpsertAsync(dto);
+
+        var written = Assert.Single(h.Written);
+        Assert.Null(written.GetAttributeStringValueOrDefault("State"));
+        Assert.Equal("tenant", written.GetAttributeStringValueOrDefault("Owned"));
     }
 
     [Fact]

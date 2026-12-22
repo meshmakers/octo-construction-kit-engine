@@ -155,7 +155,7 @@ internal sealed class ImportBlueprintLockEnforcer
             }
 
             var rtIds = typeGroup.Select(e => e.RtId).Distinct().ToList();
-            // AB#11302: archived entities included, so the preserve pass that reuses this read sees an archived entity
+            // Archived entities included, so the preserve pass that reuses this read sees an archived entity
             // the upsert writes over. The lock check below still covers only entities that are not archived.
             var result = await runtimeRepository.GetRtEntitiesByIdAsync(session, typeGroup.Key, rtIds,
                 RtEntityQueryOptions.Create().Global(includeArchived: true), take: rtIds.Count).ConfigureAwait(false);

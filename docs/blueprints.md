@@ -923,7 +923,7 @@ and as warnings; an install reports them as info messages. A change that cannot 
 column still runs) fails the apply after the entities are committed; the column keeps its live formula and applying again retries
 it. A seed formula equal to the change in progress (compared normalised) is no new change; a seed that drops the formula of a computed column of a guarded archive is refused. A formula change on a disabled archive that was activated
 before is refused until it is enabled again. On an archive without a table (never activated, or `Failed`) the seed formula is
-written as before and the runtime members are kept.
+written as before and the runtime members are kept; those of a deleted (archived) archive come from the seed.
 
 ### Order of archive columns
 
@@ -1291,9 +1291,11 @@ deleted entity is saved with all its attributes and associations, but not with i
 `NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
 An entity the tenant archived is saved like any other: the import writes over it (it is exempt from the write rule for archived
 entities) and makes it active again, so the backup reads archived entities too and keeps their old values. The import keeps
-the runtime state, tenant-owned values, secret record members, blueprint stamps and creation stamp of an archived entity as of
-any stored entity (it reads archived entities too; the blueprint lock is checked only on entities that are not archived), so
-these are not overwritten and need no old value in the backup. `StateBefore` holds
+the tenant-owned values, the secrets and the creation stamp of an archived entity as of any stored entity (the blueprint lock is
+checked only on entities that are not archived), so these need no old value in the backup. Its runtime state comes from the
+seed, see [runtime-state-preservation.md](runtime-state-preservation.md) ("An archived entity"): the backup saves the
+overwritten values, including the runtime members of the columns of a deleted archive. The update writes new blueprint stamps on
+every entity, archived or not; the backup saves the old ones. `StateBefore` holds
 the state of an entity that was not active (`Archived`); it is empty for an active or an added entity. Its archived
 associations are not read: one the seed writes again is listed as added.
 Each entity is saved with the CK type it is stored with. When the new seed gives an entity another type, the import replaces

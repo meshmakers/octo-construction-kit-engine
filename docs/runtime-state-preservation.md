@@ -108,6 +108,21 @@ import choke point** so every Upsert caller gets it automatically:
   `RollupArchive.LastAggregatedBucketEnd` and `RollupArchive.FrozenUntil` as
   runtime-state to close the incident.
 
+- **An archived entity keeps what the tenant owns, but not its runtime state**: an
+  upsert also writes over an entity the tenant deleted (`RtState = Archived`) and
+  makes it active again, so the preserve pass reads archived entities too.
+  `TenantOwned` and `Secret` values, stored secrets of record members and the
+  creation stamp are kept as on any stored entity. `RuntimeState` attributes come
+  from the import, and one the import omits is cleared
+  (`ImportRtModelCommand.TakesRuntimeStateOfImport`): what they describe may be gone
+  since the delete. Deleting a stream-data archive drops its table and leaves
+  `Status` at `Activated`; carried over, the archive would come back activated
+  without a table. The runtime members of its columns (`ComputedVersion`,
+  `ComputedState`, `PendingFormula`) follow the same rule. The blueprint backup uses
+  the same predicate and saves the overwritten values (`docs/blueprints.md`,
+  "Backup and Rollback"). Tests: `ImportRtModelCommandDeletedArchiveTests`,
+  `ImportRtModelCommandUpsertStoredStateTests`, `BlueprintServiceSnapshotTests`.
+
 - **Record-typed values need converting, not copying**: the value
   read from the repository is in *repository* shape, the import model holds
   *transport* shape. They coincide for every scalar type, which is why a raw
@@ -161,7 +176,7 @@ sprint.
 | ----------- | --------------------------- | ---------- | ------- |
 | `SeedOwned` (default, `== isRuntimeState: false`) | seed value wins | exported | product endpoints, report template names, statutory defaults, well-known-name wiring, taxonomy |
 | `TenantOwned` (new) | existing tenant value wins | **exported** | tariffs, IBAN + account holder, market-partner ids, tenant mailbox/host/port, branding, app title, logos, colours |
-| `RuntimeState` (`== isRuntimeState: true`) | existing value wins | excluded | deployment/communication status, last-error pairs, sync cursors, execution history, debug toggles, operator-written chart version/hostname |
+| `RuntimeState` (`== isRuntimeState: true`) | existing value wins (not over an archived entity) | excluded | deployment/communication status, last-error pairs, sync cursors, execution history, debug toggles, operator-written chart version/hostname |
 | `Secret` (new) | existing value wins | excluded | client secrets, API keys, bot tokens, passwords, private keys, refresh tokens |
 
 `Secret` behaves like `RuntimeState` today. It earns its place because it is the

@@ -390,7 +390,7 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
     [Fact]
     public async Task ArchivedLockedEntity_IsNotRefused_AndKeepsItsStoredBlueprintValues()
     {
-        // AB#11302: the preflight reads archived entities too, so the preserve pass that reuses its read keeps the
+        // The preflight reads archived entities too, so the preserve pass that reuses its read keeps the
         // stored values of an archived entity the upsert writes over. The lock check still covers only entities that
         // are not archived - an archived locked entity was never refused and still is not.
         var h = new Harness(Table());

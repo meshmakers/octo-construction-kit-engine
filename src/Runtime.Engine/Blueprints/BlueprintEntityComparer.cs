@@ -23,8 +23,9 @@ namespace Meshmakers.Octo.Runtime.Engine.Blueprints;
 /// Mirrors the apply path (<see cref="ImportRtModelCommand" />, upsert = full replace): every
 /// attribute of the CK type that the tenant does NOT own is compared - the seed's value against
 /// the stored one. Attributes the tenant owns (RuntimeState, TenantOwned, Secret) are preserved
-/// by the upsert and therefore never reported. A seed that omits an attribute the tenant holds
-/// would CLEAR it; that is a change with a null new value. Values are normalised the way the
+/// by the upsert and therefore never reported - except the RuntimeState of an archived entity, which
+/// comes from the seed (<see cref="ImportRtModelCommand.TakesRuntimeStateOfImport" />).
+/// A seed that omits an attribute the tenant holds would CLEAR it; that is a change with a null new value. Values are normalised the way the
 /// import reads them - enum names resolve to their key, date strings to UTC instants, numbers by
 /// value - so "Matched" against 1 and "2026-01-01" against midnight UTC are equal, and then
 /// compared structurally through their JSON shape. Anything this cannot decide is reported as a
@@ -77,6 +78,7 @@ internal static class BlueprintEntityComparer
         bool includeTenantOwned = false)
     {
         var changes = new List<BlueprintAttributeChange>();
+        var isArchived = tenant.RtState == RtState.Archived;
 
         foreach (var attribute in ckType.AllAttributes.Values)
         {
@@ -94,6 +96,7 @@ internal static class BlueprintEntityComparer
             }
 
             if (attribute.Ownership.IsPreservedOnUpsert()
+                && !ImportRtModelCommand.TakesRuntimeStateOfImport(attribute, tenant)
                 && !(includeTenantOwned && attribute.Ownership == AttributeOwnershipDto.TenantOwned))
             {
                 // The apply carries the stored value over (ImportRtModelCommand.PreserveAttributesForEntity);
@@ -135,7 +138,8 @@ internal static class BlueprintEntityComparer
                     // is the stored key 4 once imported.
                     storedValue = toTransport(storedRaw);
                     equal = ValuesEqual(seedValue, storedValue,
-                        NestedRecordGraph(attribute, resolveRecord), resolveEnum, resolveRecord);
+                        NestedRecordGraph(attribute, resolveRecord), resolveEnum, resolveRecord,
+                        columnRuntimeOfSeed: isArchived);
 
                     // A RecordArray seed null writes an empty list (see EffectiveSeedValue).
                     if (!equal && attribute.ValueType == AttributeValueTypesDto.RecordArray
@@ -497,7 +501,7 @@ internal static class BlueprintEntityComparer
 
     private static bool ValuesEqual(object? a, object? b, CkRecordGraph? recordGraph,
         Func<CkId<CkEnumId>, CkEnumGraph?>? resolveEnum,
-        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord)
+        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord, bool columnRuntimeOfSeed = false)
     {
         // JSON first: a JSON null is a null, and two containers from different documents are
         // equal by content, not by instance. Both would otherwise fall through to
@@ -535,7 +539,7 @@ internal static class BlueprintEntityComparer
 
         if (a is RtRecordTcDto ra && b is RtRecordTcDto rb)
         {
-            return RecordsEqual(ra, rb, recordGraph, resolveEnum, resolveRecord);
+            return RecordsEqual(ra, rb, recordGraph, resolveEnum, resolveRecord, columnRuntimeOfSeed);
         }
 
         if (IsNumber(a) && IsNumber(b))
@@ -551,7 +555,7 @@ internal static class BlueprintEntityComparer
         if (a is not string && b is not string
             && a is System.Collections.IEnumerable seqA && b is System.Collections.IEnumerable seqB)
         {
-            return SequencesEqual(seqA, seqB, recordGraph, resolveEnum, resolveRecord);
+            return SequencesEqual(seqA, seqB, recordGraph, resolveEnum, resolveRecord, columnRuntimeOfSeed);
         }
 
         return a.Equals(b);
@@ -559,7 +563,7 @@ internal static class BlueprintEntityComparer
 
     private static bool RecordsEqual(RtRecordTcDto a, RtRecordTcDto b, CkRecordGraph? recordGraph,
         Func<CkId<CkEnumId>, CkEnumGraph?>? resolveEnum,
-        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord)
+        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord, bool columnRuntimeOfSeed)
     {
         if (!string.Equals(a.CkRecordId?.ToString(), b.CkRecordId?.ToString(), StringComparison.Ordinal))
         {
@@ -594,11 +598,12 @@ internal static class BlueprintEntityComparer
             var member = graph?.AllAttributes.Values.FirstOrDefault(m =>
                 string.Equals(m.CkAttributeId.ToRtCkId().ToString(), key, StringComparison.Ordinal));
 
-            if (member != null && graph != null && ArchiveDefinitionGuard.KeepsRuntimeMembersOf(graph) &&
+            if (!columnRuntimeOfSeed && member != null && graph != null && ArchiveDefinitionGuard.KeepsRuntimeMembersOf(graph) &&
                 member.Ownership.IsPreservedOnUpsert())
             {
                 // AB#8255: the import keeps the runtime members of an existing archive column (version pointer, computed
                 // state, formula change in progress) whatever the seed says, so they are no change the apply would make.
+                // Those of a deleted archive are not kept (columnRuntimeOfSeed): they describe the dropped table.
                 continue;
             }
 
@@ -612,7 +617,7 @@ internal static class BlueprintEntityComparer
 
             if (member == null)
             {
-                if (!ValuesEqual(va, vb, null, resolveEnum, resolveRecord))
+                if (!ValuesEqual(va, vb, null, resolveEnum, resolveRecord, columnRuntimeOfSeed))
                 {
                     return false;
                 }
@@ -622,7 +627,7 @@ internal static class BlueprintEntityComparer
 
             if (member.ValueType is AttributeValueTypesDto.Record or AttributeValueTypesDto.RecordArray)
             {
-                if (ValuesEqual(va, vb, NestedRecordGraph(member, resolveRecord), resolveEnum, resolveRecord))
+                if (ValuesEqual(va, vb, NestedRecordGraph(member, resolveRecord), resolveEnum, resolveRecord, columnRuntimeOfSeed))
                 {
                     continue;
                 }
@@ -640,7 +645,7 @@ internal static class BlueprintEntityComparer
 
             if (resolveEnum == null)
             {
-                if (!ValuesEqual(va, vb, null, null, resolveRecord))
+                if (!ValuesEqual(va, vb, null, null, resolveRecord, columnRuntimeOfSeed))
                 {
                     return false;
                 }
@@ -651,7 +656,7 @@ internal static class BlueprintEntityComparer
             if (!ValuesEqual(
                     Normalise(ConvertLikeTheImport(member, va), member, resolveEnum),
                     Normalise(ConvertLikeTheImport(member, vb), member, resolveEnum),
-                    null, resolveEnum, resolveRecord))
+                    null, resolveEnum, resolveRecord, columnRuntimeOfSeed))
             {
                 return false;
             }
@@ -722,7 +727,7 @@ internal static class BlueprintEntityComparer
     private static bool SequencesEqual(System.Collections.IEnumerable a, System.Collections.IEnumerable b,
         CkRecordGraph? recordGraph,
         Func<CkId<CkEnumId>, CkEnumGraph?>? resolveEnum,
-        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord)
+        Func<RtCkId<CkRecordId>, CkRecordGraph?>? resolveRecord, bool columnRuntimeOfSeed)
     {
         var listA = a.Cast<object?>().ToList();
         var listB = b.Cast<object?>().ToList();
@@ -735,12 +740,12 @@ internal static class BlueprintEntityComparer
         {
             // AB#8332: archive columns are identified by key, not by position (the import keeps the stored order, see
             // ArchiveDefinitionGuard.KeepColumnOrder), so a pure order difference is no change.
-            return pairs.All(pair => ValuesEqual(pair.A, pair.B, recordGraph, resolveEnum, resolveRecord));
+            return pairs.All(pair => ValuesEqual(pair.A, pair.B, recordGraph, resolveEnum, resolveRecord, columnRuntimeOfSeed));
         }
 
         for (var i = 0; i < listA.Count; i++)
         {
-            if (!ValuesEqual(listA[i], listB[i], recordGraph, resolveEnum, resolveRecord))
+            if (!ValuesEqual(listA[i], listB[i], recordGraph, resolveEnum, resolveRecord, columnRuntimeOfSeed))
             {
                 return false;
             }

@@ -1,6 +1,7 @@
 using FakeItEasy;
 
 using Meshmakers.Octo.ConstructionKit.Contracts;
+using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Contracts.DependencyGraph;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.AuditTrails;
@@ -22,7 +23,7 @@ using Xunit;
 namespace Meshmakers.Octo.Runtime.Engine.Tests.Exchange;
 
 /// <summary>
-///     AB#11302: the upsert writes over an archived seed entity as well (and makes it active). Through the whole import,
+///     The upsert writes over an archived seed entity as well (and makes it active). Through the whole import,
 ///     the stored secret of a record member must survive like on any stored entity; before, the preserve pass read
 ///     without archived entities, treated the entity as new and the empty seed value replaced the secret.
 /// </summary>
@@ -71,9 +72,13 @@ public class ImportRtModelCommandArchivedSecretRecordTests
             });
     }
 
-    [Fact]
-    public async Task Upsert_ArchivedEntity_KeepsTheStoredSecretOfARecordMember()
+    [Theory]
+    [InlineData(AttributeOwnershipDto.SeedOwned)]
+    // A runtime state list comes from the import, but the secret of an element with the same key is still kept.
+    [InlineData(AttributeOwnershipDto.RuntimeState)]
+    public async Task Upsert_ArchivedEntity_KeepsTheStoredSecretOfARecordMember(AttributeOwnershipDto ownership)
     {
+        _model.Config.AllAttributesByName["Credentials"].Ownership = ownership;
         var storedSecret = SecretTestModel.CreateProtector().Protect("stored-secret");
         var existing = _model.NewConfig();
         existing.RtState = RtState.Archived;

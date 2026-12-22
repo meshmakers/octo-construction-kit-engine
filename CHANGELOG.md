@@ -37,9 +37,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   seed entity and makes it active again; the backup listed it as added, without its old values. It is now saved as changed,
   with its old values and `BlueprintSnapshotEntity.StateBefore` = `Archived` (new optional member, format version stays 1).
   The import now reads archived entities too when it keeps stored values (`ImportRtModelCommand`, blueprint-lock preflight):
-  before, an upsert over an archived entity replaced its runtime state (e.g. `DeploymentState`), tenant-owned values, secret
-  record members, blueprint stamps and creation stamp with the seed's. The blueprint lock is still checked only on entities
-  that are not archived.
+  before, an upsert over an archived entity replaced its tenant-owned values, secrets and creation stamp with the seed's. Its
+  runtime state (e.g. `DeploymentState`, the `Status` of a deleted archive, whose table is gone) still comes from the import; the
+  backup saves the overwritten values. The blueprint lock is still checked only on entities that are not archived.
   The error of an update refused without a backup names the real option, `Snapshot = AllowWithout` (it said
   `AllowWithoutSnapshot`).
 

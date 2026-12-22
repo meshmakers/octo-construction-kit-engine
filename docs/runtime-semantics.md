@@ -77,7 +77,9 @@ runtime model whose entity carries `rtState: Archived` still writes that entity'
 Consequences for imports (`ImportStrategy` / `BulkInsertStrategies`):
 
 - `Insert` (`octo-cli ImportRt` default) replaces an ARCHIVED document with the same rtId (active again); an ACTIVE one
-  still fails, with a message naming index and state. `Upsert` (`-w`) replaces in any case.
+  still fails, with a message naming index and state. `Upsert` (`-w`) replaces in any case; over an archived entity it
+  keeps the tenant-owned values, secrets and creation stamp and takes the runtime state from the import
+  ([runtime-state-preservation.md](runtime-state-preservation.md), "An archived entity").
 - Business keys: declare them `UniqueNotDeleted`; a plain `Unique` CK index also blocks the value of an archived
   entity (unchanged CK behaviour).
 - The implementation is `MongoDbDataSourceCollection.BulkImportAsync` in `octo-construction-kit-engine-mongodb`

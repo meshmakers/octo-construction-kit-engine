@@ -52,7 +52,7 @@ public class BlueprintServiceSnapshotTests
     private static readonly CkId<CkAttributeId> ArchiveStatus = new("System.StreamData-1.0.0/Status");
     private static readonly CkId<CkAttributeId> ArchiveColumns = new("System.StreamData-1.0.0/Columns");
     private const string ColumnRecord = "System.StreamData-1.0.0/CkArchiveColumn";
-    private const string Envelope ="enc:v2:k1:AAECAwQFBgcICQoLce30XInwk1La5ADQECWjFW2r_6nUXsA";
+    private const string Envelope = "enc:v2:k1:AAECAwQFBgcICQoLce30XInwk1La5ADQECWjFW2r_6nUXsA";
 
     private readonly IBlueprintCatalogManager _catalog = A.Fake<IBlueprintCatalogManager>();
     private readonly ICatalogService _ckCatalog = A.Fake<ICatalogService>();
@@ -427,6 +427,27 @@ public class BlueprintServiceSnapshotTests
         CkTypeGraph? ignored;
         A.CallTo(() => _cache.TryGetRtCkType(A<string>._, ArchiveType, out ignored)).Returns(true)
             .AssignsOutAndRefParameters(graph);
+    }
+
+    /// <summary>The column record with one member of the archive lifecycle (the version of a computed column).</summary>
+    private void GivenColumnRecordKnown()
+    {
+        var path = new CkId<CkAttributeId>($"{ColumnRecord}.Path");
+        var version = new CkId<CkAttributeId>($"{ColumnRecord}.ComputedVersion");
+        CkTypeAttributeGraph Member(CkId<CkAttributeId> id, string name, AttributeValueTypesDto type,
+            AttributeOwnershipDto ownership) => new(id,
+            new CkTypeAttributeDto { CkAttributeId = id, AttributeName = name, IsOptional = true },
+            new CkAttributeGraph(id, new CkAttributeDto { AttributeId = id.ElementId.Name, ValueType = type, Ownership = ownership }));
+        var record = new CkRecordGraph(new CkId<CkRecordId>(ColumnRecord), false, false, [], null, [], [],
+            new Dictionary<CkId<CkAttributeId>, CkTypeAttributeGraph>
+            {
+                [path] = Member(path, "Path", AttributeValueTypesDto.String, AttributeOwnershipDto.SeedOwned),
+                [version] = Member(version, "ComputedVersion", AttributeValueTypesDto.Int, AttributeOwnershipDto.RuntimeState)
+            }, "column");
+        CkRecordGraph? ignored;
+        A.CallTo(() => _cache.TryGetRtCkRecord(A<string>._, record.CkRecordId.ToRtCkId(), out ignored)).Returns(true)
+            .AssignsOutAndRefParameters(record);
+        A.CallTo(() => _cache.GetRtCkRecord(A<string>._, record.CkRecordId.ToRtCkId())).Returns(record);
     }
 
     /// <summary>A column of an archive that stores the value of <paramref name="path" />.</summary>
@@ -1229,6 +1250,88 @@ public class BlueprintServiceSnapshotTests
         Assert.Equal((false, "seeded"), (written.HadValue, written.Written!.Value.GetString()));
         // The import keeps the value of the tenant, so there is nothing to go back to.
         Assert.DoesNotContain(snapshot.Entities.Single(e => e.WellKnownName == "filled").Attributes, a => a.Name == "User");
+    }
+
+    [Fact]
+    public async Task RuntimeStateOfAnArchivedEntity_IsSaved_BecauseTheImportOverwritesIt()
+    {
+        GivenRuleTypeKnown(new CkTypeAttributeGraph(User,
+            new CkTypeAttributeDto { CkAttributeId = User, AttributeName = "User", IsOptional = true, Ownership = AttributeOwnershipDto.RuntimeState },
+            new CkAttributeGraph(User, new CkAttributeDto { AttributeId = "User", ValueType = AttributeValueTypesDto.String })));
+        _seeds[V2.FullName] = [("replaced", 1), ("cleared", 1), ("first", 1), ("active", 1)];
+        foreach (var key in new[] { "replaced", "cleared", "first" })
+        {
+            GivenTenantEntity(key, 1).RtState = RtState.Archived;
+        }
+
+        GivenTenantEntity("active", 1);
+        foreach (var entity in _tenant.Where(e => e.RtWellKnownName != "first"))
+        {
+            entity.SetAttributeValue("User", AttributeValueTypesDto.String, "Deployed");
+        }
+
+        _editSeed = root =>
+        {
+            foreach (var entity in root.Entities.Where(e => e.RtWellKnownName != "cleared"))
+            {
+                entity.Attributes.Add(new RtAttributeTcDto { Id = User.ToRtCkId(), Value = "Undeployed" });
+            }
+        };
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        Assert.True(result.Reversibility!.IsReversible);
+        var snapshot = await SingleSnapshot();
+        BlueprintSnapshotAttribute[] Saved(string key) =>
+            snapshot.Entities.Single(e => e.WellKnownName == key).Attributes.Where(a => a.Name == "User").ToArray();
+        var replaced = Assert.Single(Saved("replaced"));
+        Assert.Equal((true, "Deployed", "Undeployed"),
+            (replaced.HadValue, replaced.Before!.Value.GetString(), replaced.Written!.Value.GetString()));
+        var cleared = Assert.Single(Saved("cleared"));
+        Assert.Equal((true, "Deployed"), (cleared.HadValue, cleared.Before!.Value.GetString()));
+        Assert.Null(cleared.Written);
+        var first = Assert.Single(Saved("first"));
+        Assert.Equal((false, "Undeployed"), (first.HadValue, first.Written!.Value.GetString()));
+        Assert.Empty(Saved("active"));
+    }
+
+    [Theory]
+    [InlineData(RtState.Archived, true)]
+    [InlineData(RtState.Active, false)]
+    public async Task RuntimeMembersOfAnArchiveColumn_AreSavedOnlyForADeletedArchive(RtState state, bool saved)
+    {
+        GivenArchiveTypeKnown();
+        GivenColumnRecordKnown();
+        _seeds[V2.FullName] = [];
+        var column = new RtRecord { CkRecordId = new CkId<CkRecordId>(ColumnRecord).ToRtCkId() };
+        column.SetAttributeRawValue("Path", "a");
+        column.SetAttributeRawValue("ComputedVersion", 3);
+        var archive = new RtEntity(ArchiveType, IdOf("meters"), new Dictionary<string, object?>
+        {
+            ["RtBlueprintSource"] = V1.FullName, ["RtBlueprintLocked"] = true, ["Status"] = (int)CkArchiveStatus.Activated,
+            ["Columns"] = new List<RtRecord> { column }
+        }) { RtWellKnownName = "meters", RtState = state };
+        _tenant.Add(archive);
+        _editSeed = root => root.Entities.Add(new RtEntityTcDto
+        {
+            RtId = archive.RtId, CkTypeId = ArchiveType, RtWellKnownName = "meters",
+            Attributes =
+            [
+                new RtAttributeTcDto { Id = ArchiveStatus.ToRtCkId(), Value = (int)CkArchiveStatus.Activated },
+                new RtAttributeTcDto { Id = ArchiveColumns.ToRtCkId(), Value = new List<object?> { Column("a") } }
+            ]
+        });
+
+        var result = await Update();
+
+        Assert.True(result.Success, string.Join("; ", result.Errors));
+        var columns = (await SingleSnapshot()).Entities.Single().Attributes.Where(a => a.Name == "Columns").ToList();
+        Assert.Equal(saved, columns.Count == 1);
+        if (saved)
+        {
+            Assert.Contains("ComputedVersion", columns[0].Before!.Value.GetRawText());
+        }
     }
 
     // ---- secrets inside records --------------------------------------------------------------------------------------

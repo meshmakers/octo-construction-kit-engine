@@ -405,9 +405,11 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                     seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)))));
         }
 
-        // The import keeps a value the tenant owns, but where the entity has none the one of the seed lands.
+        // The import keeps a value the tenant owns, but where the entity has none the one of the seed lands. The runtime
+        // state of an archived entity always comes from the seed: the comparison above lists it already.
         foreach (var attribute in ImportRtModelCommand.SelectPreservedAttributes(ckType)
-                     .Where(a => !existing.Attributes.ContainsKey(a.AttributeName)))
+                     .Where(a => !existing.Attributes.ContainsKey(a.AttributeName)
+                                 && !ImportRtModelCommand.TakesRuntimeStateOfImport(a, existing)))
         {
             var value = BlueprintEntityComparer.EffectiveSeedValue(attribute,
                 seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)));

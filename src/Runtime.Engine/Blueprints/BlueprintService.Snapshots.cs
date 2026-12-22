@@ -20,8 +20,11 @@ internal partial class BlueprintService
 
     private const string StoreNotWorking = "The backup store of the tenant does not work, see the service log.";
 
+    /// <summary>The option the caller sets to run without a backup, named as the API takes it.</summary>
+    private const string AllowWithoutOption = $"Snapshot = {nameof(BlueprintSnapshotMode.AllowWithout)}";
+
     private const string WithoutSnapshotHint =
-        "Nothing was changed. To run it anyway, repeat it with the option AllowWithoutSnapshot; there is then no way back " +
+        $"Nothing was changed. To run it anyway, repeat it with the option {AllowWithoutOption}; there is then no way back " +
         "except a restore of the whole tenant, so take a tenant dump first.";
 
     private const string NoWayBack = "No backup, no way back: ";
@@ -418,8 +421,8 @@ internal partial class BlueprintService
             if (plan.Mode != BlueprintSnapshotMode.AllowWithout)
             {
                 throw new SnapshotException(plan.ErrorCode, $"{plan.ErrorCode}: {plan.Error} No entity of the blueprint was " +
-                    "written; CK models this operation raised stay installed. Repeat it, or run it with the option " +
-                    "AllowWithoutSnapshot; there is then no way back except a restore of the whole tenant.");
+                    $"written; CK models this operation raised stay installed. Repeat it, or run it with the option " +
+                    $"{AllowWithoutOption}; there is then no way back except a restore of the whole tenant.");
             }
 
             // An incomplete backup must not look like a way back: only its metadata and the verdict stay.

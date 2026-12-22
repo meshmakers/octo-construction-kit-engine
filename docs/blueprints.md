@@ -892,7 +892,7 @@ accept exactly the same ids, so a value the guard overlooks cannot be one the co
 duplicate attribute is refused by both (which value the import keeps is not defined).
 
 An update can save the values it overwrites before its first change. This is off by default, and preview and result then say that
-there is no way back, see [Backup of an update](#backup-of-an-update).
+there is no way back, see [Backup and Rollback](#backup-and-rollback).
 
 ### Archive columns a seed adds
 
@@ -923,7 +923,7 @@ and as warnings; an install reports them as info messages. A change that cannot 
 column still runs) fails the apply after the entities are committed; the column keeps its live formula and applying again retries
 it. A seed formula equal to the change in progress (compared normalised) is no new change; a seed that drops the formula of a computed column of a guarded archive is refused. A formula change on a disabled archive that was activated
 before is refused until it is enabled again. On an archive without a table (never activated, or `Failed`) the seed formula is
-written as before and the runtime members are kept.
+written as before and the runtime members are kept; those of a deleted (archived) archive come from the seed.
 
 ### Order of archive columns
 
@@ -1274,7 +1274,7 @@ the last-applied blueprint, the overload taking a `blueprintName` describes the 
 On the API surface both `blueprints.updateInfo` / `blueprints.current` (GraphQL) and
 `GET blueprints/updates` / `GET blueprints/current` (REST) accept an optional `blueprintName`.
 
-## Backup of an update
+## Backup and Rollback
 
 **Off by default.** `ApplyUpdateAsync` can save what it overwrites before its first change, as `System/BlueprintBackup` in the
 tenant. It does so only when the host sets `BlueprintUpdateOptions.Snapshot`. Until then no backup is written, two updates do
@@ -1289,6 +1289,15 @@ overload without options previews an update with default options, so it says tha
 attribute with the value before and the value written, the seed associations it adds or replaces, and the rtIds it adds. A
 deleted entity is saved with all its attributes and associations, but not with its files: they are erased with it, and
 `NotRestorable` names the attributes. Unchanged attributes are not saved. In Migration mode only the metadata is saved.
+An entity the tenant archived is saved like any other: the import writes over it (it is exempt from the write rule for archived
+entities) and makes it active again, so the backup reads archived entities too and keeps their old values. The import keeps
+the tenant-owned values, the secrets and the creation stamp of an archived entity as of any stored entity (the blueprint lock is
+checked only on entities that are not archived), so these need no old value in the backup. Its runtime state comes from the
+seed, see [runtime-state-preservation.md](runtime-state-preservation.md) ("An archived entity"): the backup saves the
+overwritten values, including the runtime members of the columns of a deleted archive. The update writes new blueprint stamps on
+every entity, archived or not; the backup saves the old ones. `StateBefore` holds
+the state of an entity that was not active (`Archived`); it is empty for an active or an added entity. Its archived
+associations are not read: one the seed writes again is listed as added.
 Each entity is saved with the CK type it is stored with. When the new seed gives an entity another type, the import replaces
 it under the same `rtId`: the backup lists the old entity as deleted and the new one as added, so going back removes the added
 one first.
@@ -1300,7 +1309,8 @@ one first.
   backup, no way back" (cause `NoSnapshot`), the log has one warning with that text, blueprint and tenant. The preview says it
   before if the reason is known by then.
 - `Required`: without a backup nothing is changed and `SnapshotErrorCode` is `BLUEPRINT_SNAPSHOT_FAILED` or
-  `BLUEPRINT_SNAPSHOT_TOO_LARGE`. Only for hosts that offer the operator the option to update without a backup.
+  `BLUEPRINT_SNAPSHOT_TOO_LARGE`; the error tells the operator to repeat it with the option `Snapshot = AllowWithout`. Only
+  for hosts that offer the operator the option to update without a backup.
 
 The backup is a transaction of its own: CK import, migration and seed import cannot share one with it. Before the seed is
 written the backup is completed with the types and attributes of the new CK models. If that fails, `Required` writes no
@@ -1326,7 +1336,8 @@ the seed names (for the origin: a base or derived type) counts as already there.
 its associations are saved with the old entity, and `ExistsAfter` says which of them the update keeps.
 
 **Format.** Every backup has a `FormatVersion` (`BlueprintSnapshot.CurrentFormatVersion`, now 1), also in the list of the
-store. A reader refuses versions it does not know; the store ignores newer ones.
+store. A reader refuses versions it does not know; the store ignores newer ones. `StateBefore` belongs to format 1: it was
+added before any host switched backups on, so no backup without it exists.
 
 **Repeated update.** The backup of a failed update stays `Pending`. The next attempt takes its original values over where the
 tenant still holds what the failed one wrote, and names the migrations the failed one ran.

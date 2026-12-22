@@ -155,12 +155,16 @@ internal sealed class ImportBlueprintLockEnforcer
             }
 
             var rtIds = typeGroup.Select(e => e.RtId).Distinct().ToList();
+            // Archived entities included, so the preserve pass that reuses this read sees an archived entity
+            // the upsert writes over. The lock check below still covers only entities that are not archived.
             var result = await runtimeRepository.GetRtEntitiesByIdAsync(session, typeGroup.Key, rtIds,
-                RtEntityQueryOptions.Create(), take: rtIds.Count).ConfigureAwait(false);
+                RtEntityQueryOptions.Create().Global(includeArchived: true), take: rtIds.Count).ConfigureAwait(false);
             var stored = result.Items.ToDictionary(e => e.RtId);
             _existing[typeGroup.Key] = stored;
 
-            var lockedIds = stored.Values.Where(DataPermissionWriteGuard.IsBlueprintLocked).Select(e => e.RtId)
+            var lockedIds = stored.Values
+                .Where(e => e.RtState != RtState.Archived && DataPermissionWriteGuard.IsBlueprintLocked(e))
+                .Select(e => e.RtId)
                 .ToList();
             if (lockedIds.Count == 0)
             {

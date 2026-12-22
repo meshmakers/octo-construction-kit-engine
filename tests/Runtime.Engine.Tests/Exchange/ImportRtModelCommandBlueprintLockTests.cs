@@ -118,7 +118,11 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
                 .ReturnsLazily(call =>
                 {
                     var ids = call.GetArgument<IReadOnlyList<OctoObjectId>>(2)!;
-                    var items = ids.Where(Stored.ContainsKey).Select(id => Stored[id]).ToList();
+                    // Like the repository: an archived entity only when the read includes archived ones.
+                    var includeArchived =
+                        call.GetArgument<RtEntityQueryOptions>(3)?.GlobalFilter?.IncludeArchived ?? false;
+                    var items = ids.Where(Stored.ContainsKey).Select(id => Stored[id])
+                        .Where(e => includeArchived || e.RtState != RtState.Archived).ToList();
                     return Task.FromResult<IResultSet<RtEntity>>(new ResultSet<RtEntity>(items, items.Count, null,
                         null));
                 });
@@ -381,6 +385,28 @@ public class ImportRtModelCommandBlueprintLockTests : IDisposable
         Assert.Equal("bp-stored", written.GetAttributeValueOrDefault("RtBlueprintSource"));
         Assert.Equal(applied, ((DateTime)written.GetAttributeValueOrDefault("RtBlueprintAppliedAt")!).ToUniversalTime());
         Assert.Equal(3, command.BlueprintLockSummary.StrippedAttributeCount);
+    }
+
+    [Fact]
+    public async Task ArchivedLockedEntity_IsNotRefused_AndKeepsItsStoredBlueprintValues()
+    {
+        // The preflight reads archived entities too, so the preserve pass that reuses its read keeps the
+        // stored values of an archived entity the upsert writes over. The lock check still covers only entities that
+        // are not archived - an archived locked entity was never refused and still is not.
+        var h = new Harness(Table());
+        var applied = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var archived = h.AddStored(RuleType, locked: true, source: "bp-stored");
+        archived.RtState = RtState.Archived;
+        h.YamlReturns(Dto(RuleType, archived.RtId));
+        var command = h.CreateCommand();
+
+        await command.ImportAsCallerAsync(h.Repository, TempFile(), Yamlct, ImportStrategy.Upsert, User);
+
+        var written = Assert.Single(h.Written);
+        Assert.Equal(true, written.GetAttributeValueOrDefault("RtBlueprintLocked"));
+        Assert.Equal("bp-stored", written.GetAttributeValueOrDefault("RtBlueprintSource"));
+        Assert.Equal(applied, ((DateTime)written.GetAttributeValueOrDefault("RtBlueprintAppliedAt")!).ToUniversalTime());
+        Assert.Equal(1, h.StoredReads);
     }
 
     [Fact]

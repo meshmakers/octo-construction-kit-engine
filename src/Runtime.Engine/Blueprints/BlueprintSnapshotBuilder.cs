@@ -83,7 +83,8 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                 CkTypeId = seed.CkTypeId.ToString(),
                 RtId = KeyOf(seed.RtId),
                 WellKnownName = existing?.RtWellKnownName ?? seed.RtWellKnownName,
-                Action = existing == null ? BlueprintSnapshotAction.Added : BlueprintSnapshotAction.Changed
+                Action = existing == null ? BlueprintSnapshotAction.Added : BlueprintSnapshotAction.Changed,
+                StateBefore = StateOf(existing)
             };
 
             if (existing == null)
@@ -118,7 +119,8 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                     CkTypeId = (existing.CkTypeId ?? ckTypeId).ToString(),
                     RtId = KeyOf(rtId),
                     WellKnownName = existing.RtWellKnownName,
-                    Action = BlueprintSnapshotAction.Changed
+                    Action = BlueprintSnapshotAction.Changed,
+                    StateBefore = StateOf(existing)
                 };
                 AddStamps(entity, existing, input.TargetSource, false);
                 entities[KeyOf(entity)] = entity;
@@ -328,8 +330,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
         foreach (var (collection, rtIds) in byCollection)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // The import writes over an entity the tenant archived as well (it is exempt from the write rule for archived
+            // entities) and makes it active again, so the backup must see it with its values and its state.
             var resultSet = await repository.GetRtEntitiesByIdAsync(session, collection, rtIds.ToList(),
-                RtEntityQueryOptions.Create()).ConfigureAwait(false);
+                RtEntityQueryOptions.Create().Global(includeArchived: true)).ConfigureAwait(false);
             foreach (var entity in resultSet.Items)
             {
                 stored.Add(collection, entity);
@@ -338,6 +342,10 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
 
         return stored;
     }
+
+    /// <summary>Only a state other than active is saved: active is what the import leaves behind.</summary>
+    private static RtState? StateOf(RtEntity? existing) =>
+        existing?.RtState is { } state && state != RtState.Active ? state : null;
 
     private async Task<bool> IsTypeKnownAsync(IRuntimeRepository repository, RtCkId<CkTypeId> ckTypeId)
     {
@@ -397,9 +405,11 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
                     seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)))));
         }
 
-        // The import keeps a value the tenant owns, but where the entity has none the one of the seed lands.
+        // The import keeps a value the tenant owns, but where the entity has none the one of the seed lands. The runtime
+        // state of an archived entity always comes from the seed: the comparison above lists it already.
         foreach (var attribute in ImportRtModelCommand.SelectPreservedAttributes(ckType)
-                     .Where(a => !existing.Attributes.ContainsKey(a.AttributeName)))
+                     .Where(a => !existing.Attributes.ContainsKey(a.AttributeName)
+                                 && !ImportRtModelCommand.TakesRuntimeStateOfImport(a, existing)))
         {
             var value = BlueprintEntityComparer.EffectiveSeedValue(attribute,
                 seed.Attributes.FirstOrDefault(a => a.Id.Equals(attribute.CkAttributeId)));
@@ -588,7 +598,8 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             RtId = KeyOf(existing.RtId),
             WellKnownName = existing.RtWellKnownName,
             Action = BlueprintSnapshotAction.Deleted,
-            CreatedAt = existing.RtCreationDateTime
+            CreatedAt = existing.RtCreationDateTime,
+            StateBefore = StateOf(existing)
         };
         foreach (var (name, value) in existing.Attributes)
         {
@@ -634,7 +645,8 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             {
                 entity = new BlueprintSnapshotEntity
                 {
-                    CkTypeId = old.CkTypeId, RtId = old.RtId, WellKnownName = old.WellKnownName, Action = old.Action
+                    CkTypeId = old.CkTypeId, RtId = old.RtId, WellKnownName = old.WellKnownName, Action = old.Action,
+                    StateBefore = old.StateBefore
                 };
                 entities[KeyOf(old)] = entity;
             }
@@ -642,6 +654,12 @@ internal sealed class BlueprintSnapshotBuilder(ICkCacheService ckCacheService)
             if (old.Action == BlueprintSnapshotAction.Added && entity.Action == BlueprintSnapshotAction.Changed)
             {
                 entity.Action = BlueprintSnapshotAction.Added;
+                entity.StateBefore = null;
+            }
+            else if (old.Action == BlueprintSnapshotAction.Changed && current.RtState is null or RtState.Active)
+            {
+                // The failed run made the entity active and it still is: the state before that run is the one to go back to.
+                entity.StateBefore = old.StateBefore;
             }
 
             ckCacheService.TryGetRtCkType(tenantId, new RtCkId<CkTypeId>(old.CkTypeId), out var ckType);

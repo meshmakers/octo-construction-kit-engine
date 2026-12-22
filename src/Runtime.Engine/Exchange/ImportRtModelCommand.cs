@@ -1689,6 +1689,10 @@ internal class ImportRtModelCommand(
     /// resolved (after one cache reload) or the stored entities cannot be read, the import is stopped before anything
     /// is written.
     /// </para>
+    /// <para>
+    /// A stored entity that is archived is written over and made active too. It keeps its stored values like any other,
+    /// except the runtime state, see <see cref="TakesRuntimeStateOfImport" />.
+    /// </para>
     /// </remarks>
     private async Task PreserveRuntimeStateAttributesAsync(IOctoSession session,
         IReadOnlyList<RtEntityTcDto> modelRtEntities, IRuntimeRepository runtimeRepository)
@@ -1755,6 +1759,15 @@ internal class ImportRtModelCommand(
                                 includeMethodOnlyMembers: _callerImport, derivedRecords))
                 .ToList();
 
+            // Runtime state attributes with secrets inside: over an archived entity the import writes its own records (see
+            // TakesRuntimeStateOfImport), but a stored secret is kept there like in a seed-owned record.
+            var runtimeStateRecordsWithSecrets = flaggedAttributes
+                .Where(a => a.Ownership == AttributeOwnershipDto.RuntimeState &&
+                            a.ValueType is AttributeValueTypesDto.Record or AttributeValueTypesDto.RecordArray &&
+                            a.ValueCkRecordId != null &&
+                            RecordHasSecretMembers(resolveRecord(a.ValueCkRecordId.ToRtCkId()), resolveRecord, []))
+                .ToList();
+
             // AB#6313: the seed-owned attributes are guarded against blanking, so a type needs the
             // existing-entity lookup unless it has no attributes at all.
             var seedOwnedAttributes = SelectGuardedAttributes(ckTypeGraph);
@@ -1788,8 +1801,12 @@ internal class ImportRtModelCommand(
                 IResultSet<RtEntity> existingEntities;
                 try
                 {
+                    // Archived entities included: the upsert writes over an archived entity as well (and makes it active),
+                    // so it must keep its tenant-owned values, secret record members and creation stamp like any other
+                    // stored entity. Its runtime state comes from the import (TakesRuntimeStateOfImport).
                     existingEntities = await runtimeRepository.GetRtEntitiesByIdAsync(
-                        session, typeGroup.Key, rtIds, RtEntityQueryOptions.Create()).ConfigureAwait(false);
+                        session, typeGroup.Key, rtIds, RtEntityQueryOptions.Create().Global(includeArchived: true))
+                        .ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -1815,8 +1832,18 @@ internal class ImportRtModelCommand(
 
                 _existingCreation[(typeGroup.Key, modelEntity.RtId)] = (existing.RtCreationDateTime, existing.RtCreatedBy);
 
-                var preservedForEntity = PreserveAttributesForEntity(modelEntity, existing, flaggedAttributes,
+                var isArchived = existing.RtState == RtState.Archived;
+                var preservedForEntity = PreserveAttributesForEntity(modelEntity, existing,
+                    isArchived
+                        ? flaggedAttributes.Where(a => !TakesRuntimeStateOfImport(a, existing)).ToList()
+                        : flaggedAttributes,
                     value => ToTransportValue(cacheService, runtimeRepository.TenantId, value));
+                if (isArchived)
+                {
+                    preservedForEntity += PreserveSecretRecordMembers(modelEntity, existing,
+                        runtimeStateRecordsWithSecrets, resolveRecord);
+                }
+
                 preservedForEntity += PreserveSecretRecordMembers(modelEntity, existing, secretRecordAttributes,
                     resolveRecord,
                     _callerImport ? value => ToTransportValue(cacheService, runtimeRepository.TenantId, value) : null);
@@ -1849,10 +1876,14 @@ internal class ImportRtModelCommand(
 
                     // AB#8255: the seed carries no runtime state of a column; keep the stored one (version pointer,
                     // computed state, a formula change in progress), and turn a changed formula into a versioned change.
-                    foreach (var change in ArchiveDefinitionGuard.KeepColumnRuntimeState(
-                                 cacheService, runtimeRepository.TenantId, ckTypeGraph, existing, modelEntity))
+                    // Not for a deleted archive: its runtime state describes the table the delete dropped.
+                    if (!isArchived)
                     {
-                        _pendingFormulaChanges.Enqueue((existing.RtId, existing.RtWellKnownName, change));
+                        foreach (var change in ArchiveDefinitionGuard.KeepColumnRuntimeState(
+                                     cacheService, runtimeRepository.TenantId, ckTypeGraph, existing, modelEntity))
+                        {
+                            _pendingFormulaChanges.Enqueue((existing.RtId, existing.RtWellKnownName, change));
+                        }
                     }
 
                     // AB#8332: columns are identified by key, not by position. Keep the stored order, so a seed that lists
@@ -2443,6 +2474,16 @@ internal class ImportRtModelCommand(
             .Where(a => a.Ownership.IsPreservedOnUpsert())
             .ToList();
     }
+
+    /// <summary>
+    /// Whether the value of the import lands in <paramref name="attribute" /> although the stored entity has one: the
+    /// runtime state of an archived entity. What it describes - the table of an archive, a deployment - may be gone since
+    /// the entity was deleted, so an archive would come back Activated without a table. What the tenant owns
+    /// (<see cref="AttributeOwnershipDto.TenantOwned" />, <see cref="AttributeOwnershipDto.Secret" />) is kept for an
+    /// archived entity too. The blueprint backup uses the same rule, so it saves the values that are lost this way.
+    /// </summary>
+    internal static bool TakesRuntimeStateOfImport(CkTypeAttributeGraph attribute, RtEntity stored)
+        => stored.RtState == RtState.Archived && attribute.Ownership == AttributeOwnershipDto.RuntimeState;
 
     /// <summary>
     /// The attributes a seed may change but not blank (AB#6313): every effective

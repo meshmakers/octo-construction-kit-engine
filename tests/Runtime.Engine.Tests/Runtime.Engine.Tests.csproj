@@ -87,4 +87,9 @@
 
     </ItemGroup>
 
+    <ItemGroup>
+        <Compile Include="..\Shared\ChildProcessProbe.cs" Link="Shared\ChildProcessProbe.cs" />
+        <Compile Include="..\Shared\YamlOutOfBoundsDocuments.cs" Link="Shared\YamlOutOfBoundsDocuments.cs" />
+    </ItemGroup>
+
 </Project>

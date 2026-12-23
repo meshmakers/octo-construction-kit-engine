@@ -161,6 +161,12 @@
       "number": 27,
       "level": "WARNING",
       "text": "{tenantId}: No item of the record array(s) '{attributeNames}' of entity '{rtEntityCkTypeId}@{rtId}' matched the record array item update (or the entity does not exist); nothing was written."
+    },
+    {
+      "key": "YamlDocumentRefused",
+      "number": 28,
+      "level": "FATALERROR",
+      "text": "The YAML document is refused: {detail}"
     }
   ]
 }

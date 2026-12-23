@@ -88,8 +88,17 @@ internal class CkSchemaValidator : ICkSchemaValidator
         memoryStream.Seek(0, SeekOrigin.Begin);
 
         using var streamReader = new StreamReader(memoryStream);
-        var yamlStream = new YamlStream();
-        yamlStream.Load(streamReader);
+        YamlStream yamlStream;
+        try
+        {
+            yamlStream = YamlDocumentGuard.Load(streamReader.ReadToEnd());
+        }
+        catch (YamlDocumentRefusedException e)
+        {
+            operationResult.AddMessage(MessageCodes.YamlDocumentRefused(locationReference, e.Message));
+            return false;
+        }
+
         if (yamlStream.Documents.Count == 0)
         {
             operationResult.AddMessage(MessageCodes.FileContainsNoModel(locationReference));
@@ -99,7 +108,7 @@ internal class CkSchemaValidator : ICkSchemaValidator
 
         // Convert JsonNode to JsonElement for JsonSchema.Net 8.0
         var jsonString = singleNode?.ToJsonString() ?? "null";
-        using var document = System.Text.Json.JsonDocument.Parse(jsonString);
+        using var document = System.Text.Json.JsonDocument.Parse(jsonString, YamlConverter.JsonOptions);
         var jsonElement = document.RootElement;
 
         var evaluationResults = schema.Evaluate(jsonElement, new EvaluationOptions { OutputFormat = OutputFormat.List, IncludeApplicatorErrors = false });

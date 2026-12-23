@@ -7,6 +7,7 @@ using Meshmakers.Octo.ConstructionKit.Contracts.Messages;
 using Meshmakers.Octo.ConstructionKit.Engine.BlueprintCatalogs;
 using Microsoft.Build.Framework;
 using Microsoft.Build.Utilities;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -168,6 +169,7 @@ public class BlueprintEmbed : Microsoft.Build.Utilities.Task
         try
         {
             var yamlContent = File.ReadAllText(manifestPath, Encoding.UTF8);
+            YamlDocumentGuard.EnsureWithinLimits(yamlContent);
             manifest = yamlDeserializer.Deserialize<ManifestShape>(yamlContent)
                        ?? throw new InvalidOperationException("Manifest deserialised to null.");
         }

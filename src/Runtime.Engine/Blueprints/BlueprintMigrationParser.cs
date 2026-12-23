@@ -1,5 +1,6 @@
 using System.Text;
 using Meshmakers.Octo.ConstructionKit.Contracts.BlueprintCatalogs.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -103,6 +104,7 @@ internal class BlueprintMigrationParser : IBlueprintMigrationParser
 
         try
         {
+            YamlDocumentGuard.EnsureWithinLimits(yaml);
             var migration = _deserializer.Deserialize<BlueprintMigrationDto>(yaml);
 
             if (migration == null)

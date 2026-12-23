@@ -7,6 +7,16 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
 
 ## Unreleased
 
+### Changed
+
+- **AB#11729** - bounded YAML loading. All YAML readers of the engines (CK models and elements, runtime models, blueprints, seeds,
+  migrations, geometries) check a text before they load it: at most 99 nested sequences and mappings with aliases expanded, an
+  alias only after its complete anchored node, scalar mapping keys, and at most 200,000 nodes or 20,000,000 characters added by
+  aliases. A text without aliases has no size limit. A document outside the bounds is reported as message 180 (construction kit)
+  or 28 (runtime) `YamlDocumentRefused`. Documents nested 65 to 99 levels, which the schema validation could not read before, are
+  accepted. New public API: `YamlDocumentGuard`, `YamlDocumentRefusedException`. `YamlConverter.ToJsonNode` applies the same
+  bounds. See `docs/ck-schema-and-json-serialization.md`, "Reading YAML within bounds".
+
 ### Security
 
 - **AB#11194** - `AiConfiguration`, `McpConfiguration` and `ServiceAccountConfiguration` of `System.Communication` are

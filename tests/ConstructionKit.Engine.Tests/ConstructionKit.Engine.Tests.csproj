@@ -167,5 +167,9 @@
         <NoWarn>$(NoWarn);RS1036;RS1041;RS2000;RS2008</NoWarn>
     </PropertyGroup>
 
+    <ItemGroup>
+        <Compile Include="..\Shared\ChildProcessProbe.cs" Link="Shared\ChildProcessProbe.cs" />
+        <Compile Include="..\Shared\YamlOutOfBoundsDocuments.cs" Link="Shared\YamlOutOfBoundsDocuments.cs" />
+    </ItemGroup>
 
 </Project>

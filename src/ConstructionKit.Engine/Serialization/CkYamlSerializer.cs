@@ -125,7 +125,9 @@ internal class CkYamlSerializer : ICkYamlSerializer
         }
 
         using var streamReader = new StreamReader(stream);
-        var modelConfigDto = _deserializer.Deserialize<CkModelConfigDto>(streamReader);
+        var yaml = streamReader.ReadToEnd();
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
+        var modelConfigDto = _deserializer.Deserialize<CkModelConfigDto>(yaml);
         return Task.FromResult(modelConfigDto ?? throw ModelParseException.DeserializedModelWasNull(locationReference, operationResult));
     }
 
@@ -139,7 +141,9 @@ internal class CkYamlSerializer : ICkYamlSerializer
         }
 
         using var streamReader = new StreamReader(stream);
-        var ckMetaDto = _deserializer.Deserialize<CkMetaRootDto>(streamReader);
+        var yaml = streamReader.ReadToEnd();
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
+        var ckMetaDto = _deserializer.Deserialize<CkMetaRootDto>(yaml);
         return Task.FromResult(ckMetaDto ?? throw ModelParseException.DeserializedModelWasNull(locationReference, operationResult));
     }
 
@@ -153,7 +157,9 @@ internal class CkYamlSerializer : ICkYamlSerializer
         }
 
         using var streamReader = new StreamReader(stream);
-        var ckElementsDto = _deserializer.Deserialize<CkElementsRootDto>(streamReader);
+        var yaml = streamReader.ReadToEnd();
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
+        var ckElementsDto = _deserializer.Deserialize<CkElementsRootDto>(yaml);
         return Task.FromResult(ckElementsDto ?? throw ModelParseException.DeserializedModelWasNull(locationReference, operationResult));
     }
 
@@ -208,7 +214,9 @@ internal class CkYamlSerializer : ICkYamlSerializer
         }
 
         using var streamReader = new StreamReader(stream);
-        var ckModelRoot = _deserializer.Deserialize<CkCompiledModelRoot>(streamReader);
+        var yaml = streamReader.ReadToEnd();
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
+        var ckModelRoot = _deserializer.Deserialize<CkCompiledModelRoot>(yaml);
         return ckModelRoot ?? throw ModelParseException.DeserializedModelWasNull(locationReference, operationResult);
     }
 }

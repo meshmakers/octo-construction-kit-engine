@@ -1,4 +1,5 @@
 using Meshmakers.Octo.ConstructionKit.Contracts.ModelCatalogs.DataTransferObjects;
+using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -146,6 +147,7 @@ public class CkMigrationParser : ICkMigrationParser
 
         try
         {
+            YamlDocumentGuard.EnsureWithinLimits(yaml);
             var meta = _deserializer.Deserialize<CkMigrationMetaDto>(yaml);
 
             if (meta == null)
@@ -176,6 +178,7 @@ public class CkMigrationParser : ICkMigrationParser
 
         try
         {
+            YamlDocumentGuard.EnsureWithinLimits(yaml);
             var script = _deserializer.Deserialize<CkMigrationScriptDto>(yaml);
 
             if (script == null)

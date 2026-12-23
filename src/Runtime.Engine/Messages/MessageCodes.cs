@@ -111,6 +111,9 @@ internal static class MessageCodes
     internal static OperationMessage RecordArrayItemNotMatched(string? location, object tenantId, object rtEntityCkTypeId, object rtId, object attributeNames) =>
         GetMessage("RecordArrayItemNotMatched", location, tenantId, rtEntityCkTypeId, rtId, attributeNames);
 
+    internal static OperationMessage YamlDocumentRefused(string? location, object detail) =>
+        GetMessage("YamlDocumentRefused", location, detail);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -274,6 +277,12 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Warning,
                  27, "{tenantId}: No item of the record array(s) '{attributeNames}' of entity '{rtEntityCkTypeId}@{rtId}' matched the record array item update (or the entity does not exist); nothing was written.",
                  ["tenantId", "rtEntityCkTypeId", "rtId", "attributeNames"])
+        },
+        {
+            "YamlDocumentRefused",
+             new OperationMessageTemplate(MessageLevel.FatalError,
+                 28, "The YAML document is refused: {detail}",
+                 ["detail"])
         },
     };
 }

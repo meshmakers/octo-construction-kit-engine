@@ -1,4 +1,5 @@
-﻿using Meshmakers.Octo.Runtime.Contracts.Geospatial.Converters;
+﻿using Meshmakers.Octo.ConstructionKit.Contracts.Serialization;
+using Meshmakers.Octo.Runtime.Contracts.Geospatial.Converters;
 using Meshmakers.Octo.Runtime.Contracts.Geospatial.Geometry;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
@@ -42,6 +43,7 @@ public class GeospatialYamlSerializer : IGeospatialYamlSerializer
     public T Deserialize<T>(string yaml)
         where T: GeoJSONObject
     {
+        YamlDocumentGuard.EnsureWithinLimits(yaml);
         return _deserializer.Deserialize<T>(yaml);
     }
 }

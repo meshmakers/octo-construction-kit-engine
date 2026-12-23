@@ -60,6 +60,7 @@ internal class BlueprintYamlSerializer : IBlueprintSerializer
     {
         try
         {
+            YamlDocumentGuard.EnsureWithinLimits(content);
             var blueprintMeta = _deserializer.Deserialize<BlueprintMetaRootDto>(content);
             if (blueprintMeta == null)
             {

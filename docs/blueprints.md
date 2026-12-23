@@ -487,12 +487,12 @@ parameters, never on the text. The texts of the former octo-bpm messages are unc
 | Code | Level | Finding | Blocks install |
 |------|-------|---------|----------------|
 | 149 | Error | `blueprint.yaml` not found | yes |
-| 150 | Error | `blueprint.yaml` cannot be parsed | yes |
+| 150 | Error | `blueprint.yaml` cannot be parsed, or is outside the [bounds for YAML](ck-schema-and-json-serialization.md#reading-yaml-within-bounds) | yes |
 | 151 | Error | blueprint id missing | yes |
 | 152 | Warning | the single seed file is missing | - |
 | 153 | Error | one of several declared seed files is missing | yes |
 | 154 | Warning | both `seedDataPath` and `seedDataPaths` declared | - |
-| 155 | Error | a seed file cannot be parsed | yes |
+| 155 | Error | a seed file cannot be parsed, or is outside the bounds for YAML | yes |
 | 156 | Warning | duplicate entity (CK type + rtId) in one seed file | - |
 | 157 | Error | duplicate entity across seed files | warning |
 | 158 | Warning | YAML file under `seed-data/` not referenced | - |

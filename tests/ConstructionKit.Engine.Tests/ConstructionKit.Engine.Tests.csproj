@@ -161,7 +161,7 @@
     </ItemGroup>
 
     <PropertyGroup>
-        <!-- The linked analyzer source is compiled into a normal net10 test assembly: the Roslyn-component authoring rules
+        <!-- The linked analyzer source is compiled into a normal net11 test assembly: the Roslyn-component authoring rules
              (target framework, release tracking) belong to the netstandard2.0 analyzer project, not to this one. -->
         <NoWarn>$(NoWarn);RS1036;RS1041;RS2000;RS2008</NoWarn>
     </PropertyGroup>

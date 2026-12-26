@@ -34,7 +34,7 @@ git -C $M/octo-construction-kit-engine worktree add --detach /tmp/engine-preflip
 # restart helper: Stop-Octo, then Start-Octo -nonInteractive $true with the mesh adapter on the proof tenant (see "Stack" below)
 export OCTO_CLI_CLIENT_ID=claude-agent OCTO_CLI_CLIENT_SECRET=$(cat ~/.octo-cli/claude-agent.secret)   # machine client of the tenant contexts only
 bash scripts/prove-additive-system-releases.sh --monorepo $M --work /tmp/ab6676-proof \
-  --classic-ckc /tmp/engine-preflip/bin/DebugL/net10.0/publish/octo-ckc \
+  --classic-ckc /tmp/engine-preflip/bin/DebugL/net11.0/publish/octo-ckc \
   --skill-dir <octo-claude-skills>/skills/octo/scripts --restart-cmd ./restart-stack.sh --guard-test --phase all
 ```
 

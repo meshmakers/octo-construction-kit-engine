@@ -71,8 +71,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$MONO" ] || { echo "--monorepo (or OCTO_MONOREPO) is required"; exit 64; }
-[ -n "$CKC" ] || CKC="$MONO/octo-construction-kit-engine/bin/DebugL/net10.0/publish/octo-ckc"
-[ -n "$CLI" ] || CLI="$MONO/octo-cli/bin/DebugL/net10.0/osx-arm64/octo-cli"
+[ -n "$CKC" ] || CKC="$MONO/octo-construction-kit-engine/bin/DebugL/net11.0/publish/octo-ckc"
+[ -n "$CLI" ] || CLI="$MONO/octo-cli/bin/DebugL/net11.0/osx-arm64/octo-cli"
 [ -n "$ADMIN_CTX" ] || ADMIN_CTX="local_OctoSystem"
 [ -n "$STACK_CATALOG" ] || STACK_CATALOG="$MONO/.octo/local-catalog"
 mkdir -p "$WORK"; WORK="$(cd "$WORK" && pwd)"

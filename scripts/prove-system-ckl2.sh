@@ -21,7 +21,7 @@ REPO="$(cd "$SCRIPT_DIR/.." && pwd)"
 LIB="$SCRIPT_DIR/ab6676/proof_lib.py"
 MONO="${OCTO_MONOREPO:-}"
 WORK="${TMPDIR:-/tmp}/ab6928-proof"
-CKC="$REPO/bin/DebugL/net10.0/octo-ckc.dll"
+CKC="$REPO/bin/DebugL/net11.0/octo-ckc.dll"
 BASE_REF="origin/main"
 ADDITIVE=0
 while [ $# -gt 0 ]; do

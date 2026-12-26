@@ -19,7 +19,7 @@ Regenerate (only if `main` itself changes the v1 output on purpose):
 
 ```bash
 git worktree add /tmp/eng-main main && dotnet build /tmp/eng-main/src/ConstructionKit.Compiler -c Debug
-CKC=/tmp/eng-main/bin/Debug/net10.0/octo-ckc.dll; CAT=/tmp/golden-catalog
+CKC=/tmp/eng-main/bin/Debug/net11.0/octo-ckc.dll; CAT=/tmp/golden-catalog
 dotnet $CKC -c compile -p system-2.5.0 -o out/sys -c out/sys -lce true -lcr $CAT -v none -cr
 dotnet $CKC -c publish -f out/sys/ck-system-2.yaml -c LocalFileSystemCatalog -r -lcr $CAT
 dotnet $CKC -c compile -p dependent-1.0.0 -o out/dep -c out/dep -lce true -lcr $CAT -v none -cr

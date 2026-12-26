@@ -278,7 +278,7 @@ public sealed class CatalogCacheConcurrentWriteTests : IDisposable
     }
 
     /// <summary>
-    ///     Both rename strategies run here on net10.0: <c>move</c> is the one the net10.0 build uses
+    ///     Both rename strategies run here on net11.0: <c>move</c> is the one the net11.0 build uses
     ///     (<c>File.Move(overwrite)</c>), <c>replace</c> the one of the netstandard2.0 build that MSBuild on .NET
     ///     Framework loads (<c>File.Replace</c>, or a move for the first writer). With <c>withUnlockedWriter</c> a writer
     ///     of an older engine, which takes no writer lock, writes the same cache meanwhile; the locked writers must

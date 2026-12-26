@@ -5,7 +5,7 @@
         <OutputType>Exe</OutputType>
         <AssemblyName>Meshmakers.Octo.ConstructionKit.Engine.Tests</AssemblyName>
         <RootNamespace>Meshmakers.Octo.ConstructionKit.Engine.Tests</RootNamespace>
-        <TargetFramework>net10.0</TargetFramework>
+        <TargetFramework>net11.0</TargetFramework>
         <Configurations>Debug;Release;DebugL</Configurations>
         <Platforms>AnyCPU</Platforms>
     </PropertyGroup>
@@ -14,8 +14,8 @@
         <PackageReference Include="FakeItEasy" Version="9.0.1" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.3.0" />
         <PackageReference Include="MartinCostello.Logging.XUnit.v3" Version="0.7.1" />
-        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
-        <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="11.0.1" />
+        <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.1" />
         <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
         <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
         <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
@@ -140,7 +140,7 @@
         <ProjectReference Include="..\..\src\ConstructionKit.Engine\ConstructionKit.Engine.csproj" />
         <ProjectReference Include="..\..\src\Runtime.Contracts\Runtime.Contracts.csproj" />
         <ProjectReference Include="..\..\src\ConstructionKit.MsBuildTasks\ConstructionKit.MsBuildTasks.csproj"
-                          SetTargetFramework="TargetFramework=net10.0" />
+                          SetTargetFramework="TargetFramework=net11.0" />
     </ItemGroup>
 
     <ItemGroup>

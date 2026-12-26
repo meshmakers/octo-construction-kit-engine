@@ -1,6 +1,6 @@
 ﻿<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
     <PropertyGroup>
-        <OctoCkcToolPath>$(MSBuildThisFileDirectory)bin/$(Configuration)/net10.0/publish/octo-ckc.dll</OctoCkcToolPath>
+        <OctoCkcToolPath>$(MSBuildThisFileDirectory)bin/$(Configuration)/net11.0/publish/octo-ckc.dll</OctoCkcToolPath>
         <OctoCompilerToolPath>dotnet $(OctoCkcToolPath)</OctoCompilerToolPath>
         <IsOctoCompilerFound>false</IsOctoCompilerFound>
         <IsOctoCompilerFound>$([System.IO.File]::Exists($(OctoCkcToolPath)))</IsOctoCompilerFound>
@@ -275,7 +275,7 @@
     -->
     <PropertyGroup>
         <OctoEnforceRuntimeStateMarkers Condition="'$(OctoEnforceRuntimeStateMarkers)' == ''">false</OctoEnforceRuntimeStateMarkers>
-        <_OctoLintTasksTfm Condition="'$(MSBuildRuntimeType)' == 'Core'">net10.0</_OctoLintTasksTfm>
+        <_OctoLintTasksTfm Condition="'$(MSBuildRuntimeType)' == 'Core'">net11.0</_OctoLintTasksTfm>
         <_OctoLintTasksTfm Condition="'$(MSBuildRuntimeType)' != 'Core'">netstandard2.0</_OctoLintTasksTfm>
         <OctoCkLintTasksAssembly Condition="'$(OctoCkLintTasksAssembly)' == ''">$(MSBuildThisFileDirectory)bin/$(Configuration)/tasks/$(_OctoLintTasksTfm)/Meshmakers.Octo.ConstructionKit.MsBuildTasks.dll</OctoCkLintTasksAssembly>
     </PropertyGroup>

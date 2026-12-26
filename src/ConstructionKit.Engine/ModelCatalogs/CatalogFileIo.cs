@@ -41,13 +41,13 @@ internal static class CatalogFileIo
     }
 
     /// <summary>
-    ///     The <c>net10.0</c> strategy of <see cref="MoveIntoPlace" />: one rename that replaces an existing target.
+    ///     The <c>net11.0</c> strategy of <see cref="MoveIntoPlace" />: one rename that replaces an existing target.
     ///     Internal (and compiled for both target frameworks) so the tests run it on every platform.
     /// </summary>
     internal static void MoveIntoPlaceByMove(string source, string target)
     {
 #if NETSTANDARD2_0
-        // netstandard2.0 has no File.Move(overwrite); only the tests call this method, and they run on net10.0.
+        // netstandard2.0 has no File.Move(overwrite); only the tests call this method, and they run on net11.0.
         MoveIntoPlaceByReplace(source, target);
 #else
         File.Move(source, target, overwrite: true);
@@ -60,7 +60,7 @@ internal static class CatalogFileIo
     ///     a plain move for the first writer. AB#9305: the former exists-check followed by replace or move raced with a
     ///     parallel writer (the target appears or disappears in between); a lost race now throws an
     ///     <see cref="IOException" /> the caller retries instead of a wrong-branch failure. Internal (and compiled for
-    ///     both target frameworks) so the tests run this strategy on net10.0, too.
+    ///     both target frameworks) so the tests run this strategy on net11.0, too.
     /// </summary>
     internal static void MoveIntoPlaceByReplace(string source, string target)
     {

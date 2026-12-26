@@ -87,7 +87,7 @@ public sealed class RangeAuditTests : IDisposable
         WriteModel("repoB/src/Loxone/ConstructionKit", "Loxone-5.3.0", "System-[2.5,3.0)", "Basic-[2.4,)");
         WriteModel("repoC/src/Sdk/ConstructionKit", "System.Sdk", "System");
         WriteModel("repoD/src/NoDeps/ConstructionKit", "NoDeps-1.0.0");
-        WriteModel("repoB/src/Loxone/bin/DebugL/net10.0", "Copy-1.0.0", "System-[2.0,)"); // build output: skipped
+        WriteModel("repoB/src/Loxone/bin/DebugL/net11.0", "Copy-1.0.0", "System-[2.0,)"); // build output: skipped
         var audit = new CkModelRangeAudit(_on.Services.GetRequiredService<ICkSerializer>());
 
         var entries = await audit.AuditAsync(_root);

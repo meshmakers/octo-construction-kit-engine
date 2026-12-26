@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Text.Json;
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.ConstructionKit.Contracts.DataTransferObjects;
 using Meshmakers.Octo.Runtime.Contracts.Exchange;
 using Meshmakers.Octo.Runtime.Contracts.RepositoryEntities;
@@ -199,8 +200,8 @@ public static class SeedValueGuard
 
         if (IsNumeric(left) && IsNumeric(right))
         {
-            return Convert.ToDecimal(left, System.Globalization.CultureInfo.InvariantCulture) ==
-                   Convert.ToDecimal(right, System.Globalization.CultureInfo.InvariantCulture);
+            return LegacyNumeric.ToDecimal(left, System.Globalization.CultureInfo.InvariantCulture) ==
+                   LegacyNumeric.ToDecimal(right, System.Globalization.CultureInfo.InvariantCulture);
         }
 
         return left.Equals(right);

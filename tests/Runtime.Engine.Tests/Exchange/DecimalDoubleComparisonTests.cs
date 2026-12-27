@@ -11,7 +11,8 @@ namespace Meshmakers.Octo.Runtime.Engine.Tests.Exchange;
 /// <summary>
 ///     AB#9580: a decimal stored in the database and the double written from it are the same number to every
 ///     comparer. .NET 11 converts a double to decimal exactly (0.1 becomes 0.1000000000000000055...), which made a
-///     stored 0.1m differ from the double 0.1; the comparers that convert go through <c>LegacyNumeric</c>.
+///     stored 0.1m differ from the double 0.1; the comparers and readers that convert go through <c>LegacyNumeric</c>
+///     (the blueprint and secret comparers compare floating pairs as doubles and need no conversion).
 /// </summary>
 public class DecimalDoubleComparisonTests
 {
@@ -68,9 +69,25 @@ public class DecimalDoubleComparisonTests
     }
 
     [Theory]
+    [InlineData(0.1d, "0.1")]
+    [InlineData(2.675d, "2.675")]
+    [InlineData(1.23d, "1.23")]
+    public void GetAttributeValueOrStandard_DoubleReadAsDecimal_KeepsTheNet10Digits(double stored, string expected)
+    {
+        var entity = new Meshmakers.Octo.Runtime.Contracts.RepositoryEntities.RtEntity(
+            Meshmakers.Octo.Runtime.Engine.Tests.Fixtures.TestCkIds.RtCkSensorTypeId,
+            Meshmakers.Octo.ConstructionKit.Contracts.OctoObjectId.GenerateNewId(),
+            new Dictionary<string, object?> { ["Value"] = stored, ["Single"] = (float)stored });
+
+        Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
+            entity.GetAttributeValueOrStandard<decimal>("Value"));
+        Assert.Equal(decimal.Parse(expected, System.Globalization.CultureInfo.InvariantCulture),
+            entity.GetAttributeValueOrStandard<decimal>("Single"));
+    }
+
+    [Theory]
     [InlineData(1, 1L, true)]
     [InlineData(1, 2L, false)]
-    [InlineData(1.23, 1.23, true)]
     public void SecretWriteNormalizer_RecordKeysCompareByValue(object a, object b, bool equal) =>
         Assert.Equal(equal, SecretWriteNormalizer.RecordKeyEquals(a, b));
 

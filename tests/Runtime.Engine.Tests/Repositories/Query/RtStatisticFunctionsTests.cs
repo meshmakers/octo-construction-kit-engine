@@ -15,6 +15,7 @@ public class RtStatisticFunctionsTests(CacheServiceFixture fixture) : IClassFixt
 {
     private const string Amount = "DataCount";
     private const string Group = "Designation";
+    private const string Location = "LocationX";
 
     [Fact]
     public async Task ResultAggregation_OfAnEmptySet_HasNoMinimumMaximumAndAverage()
@@ -83,6 +84,29 @@ public class RtStatisticFunctionsTests(CacheServiceFixture fixture) : IClassFixt
         Assert.Equal(0m, Assert.Single(groups["b"].AvgStatistics).Value);
         Assert.Equal(0m, Assert.Single(groups["b"].SumStatistics).Value);
     }
+
+    /// <summary>
+    ///     AB#9580: a Double attribute enters the statistics as the .NET 10 decimal (0.1d is 0.1m, not
+    ///     0.1000000000000000055...), because .NET 11 converts a double to decimal exactly.
+    /// </summary>
+    [Fact]
+    public async Task ResultAggregation_OverDoubleValues_UsesTheNet10Decimals()
+    {
+        var input = new AggregationInput();
+        input.MinAttributePaths(Location).MaxAttributePaths(Location).AvgAttributePaths(Location)
+            .SumAttributePaths(Location);
+        var result = (await FunctionsAsync(input))
+            .CalculateResultAggregation([LocationEntity(0.1d), LocationEntity(2.675d), LocationEntity(0.2d)])!;
+
+        Assert.Equal(0.1m, Assert.Single(result.MinStatistics).Value);
+        Assert.Equal(2.675m, Assert.Single(result.MaxStatistics).Value);
+        Assert.Equal(2.975m, Assert.Single(result.SumStatistics).Value);
+        Assert.Equal(2.975m / 3, Assert.Single(result.AvgStatistics).Value);
+    }
+
+    private static RtEntity LocationEntity(double x) =>
+        new(TestCkIds.RtCkSensorTypeId, OctoObjectId.GenerateNewId(),
+            new Dictionary<string, object?> { [Location] = x, [Group] = "a" });
 
     private static T AllStatistics<T>(T input) where T : AggregationInput
     {

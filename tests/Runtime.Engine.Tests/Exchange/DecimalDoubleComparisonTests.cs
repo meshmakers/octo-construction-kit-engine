@@ -75,7 +75,7 @@ public class DecimalDoubleComparisonTests
     public void GetAttributeValueOrStandard_DoubleReadAsDecimal_KeepsTheNet10Digits(double stored, string expected)
     {
         var entity = new Meshmakers.Octo.Runtime.Contracts.RepositoryEntities.RtEntity(
-            Meshmakers.Octo.Runtime.Engine.Tests.Fixtures.TestCkIds.RtCkSensorTypeId,
+            TestCkModel.Generated.Test.v1.TestCkIds.RtCkSensorTypeId,
             Meshmakers.Octo.ConstructionKit.Contracts.OctoObjectId.GenerateNewId(),
             new Dictionary<string, object?> { ["Value"] = stored, ["Single"] = (float)stored });
 

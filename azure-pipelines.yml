@@ -265,6 +265,9 @@ stages:
           # remove the pin in the same release train.
           - template: templates/steps/validate-and-publish-ck-versions.yml@pipelineTemplates
             parameters:
+              # Temporary pin for the first build of the 3.6 line: the 3.6.* compiler is published by this very
+              # build, so the template finds none. Remove after first 3.6 build (AB#9580).
+              toolVersion: '3.5.121'
               publishOnMain: ${{ parameters.publishSystemCkModels }}
               constructionKitPaths:
                 - 'src/SystemCkModel/ConstructionKit'

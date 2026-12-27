@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Globalization;
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.ConstructionKit.Engine.Messages;
@@ -522,8 +523,8 @@ internal static class NumberRangeReleaseLock
         {
             try
             {
-                return Convert.ToDecimal(stored, CultureInfo.InvariantCulture) ==
-                       Convert.ToDecimal(matchValue, CultureInfo.InvariantCulture);
+                return LegacyNumeric.ToDecimal(stored, CultureInfo.InvariantCulture) ==
+                       LegacyNumeric.ToDecimal(matchValue, CultureInfo.InvariantCulture);
             }
             catch (OverflowException)
             {

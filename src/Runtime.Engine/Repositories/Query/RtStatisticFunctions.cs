@@ -1,3 +1,4 @@
+using Meshmakers.Common.Shared;
 using Meshmakers.Octo.ConstructionKit.Contracts.Services;
 using Meshmakers.Octo.Runtime.Contracts;
 using Meshmakers.Octo.Runtime.Contracts.Repositories;
@@ -135,7 +136,7 @@ public class RtStatisticFunctions<TEntity> where TEntity : RtEntity
 
         if (value is double doubleValue)
         {
-            return (decimal)doubleValue;
+            return LegacyNumeric.ToDecimal(doubleValue);
         }
 
         if (value is int intValue)
@@ -150,7 +151,7 @@ public class RtStatisticFunctions<TEntity> where TEntity : RtEntity
 
         if (value is float floatValue)
         {
-            return (decimal)floatValue;
+            return LegacyNumeric.ToDecimal(floatValue);
         }
 
         if (value is string stringValue && decimal.TryParse(stringValue, out var parsedValue))

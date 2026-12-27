@@ -280,10 +280,10 @@ GraphQL layer) can evaluate / validate formulas without a direct mXparser depend
   (no mXparser dependency). One method set: `NormalizeTernary`, `Validate(expression, arguments)`,
   `EvaluateRaw(expression, arguments)`, `Evaluate(expression, arguments, resultType)` (the cast-back
   ladder of §5/§6).
-- **New project `Runtime.Engine.Formulas`** (net10.0, `PackageId
+- **New project `Runtime.Engine.Formulas`** (net11.0, `PackageId
   Meshmakers.Octo.Runtime.Engine.Formulas`) holds `OctoExpression` + the `internal` mXparser
   function extensions + the `FormulaEngine` implementation + the `AddFormulaEngine()` DI extension.
-  It is a **dedicated net10.0 package** rather than part of `Runtime.Engine` because mXparser ships
+  It is a **dedicated net11.0 package** rather than part of `Runtime.Engine` because mXparser ships
   `netstandard2.1` but **not** `netstandard2.0`, and `Runtime.Engine` still multi-targeted
   `netstandard2.0` at the time. tracked in the backlog dropped that target (nothing in the generator / MSBuild-task
   chain references `Runtime.Engine`); the package split is kept as is.

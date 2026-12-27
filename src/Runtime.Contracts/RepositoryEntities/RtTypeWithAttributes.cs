@@ -76,7 +76,7 @@ public abstract class RtTypeWithAttributes
             return (TValue)Enum.ToObject(typeof(TValue), value);
         }
 
-        return (TValue)Convert.ChangeType(value, typeof(TValue));
+        return ChangeValueType<TValue>(value);
     }
 
     /// <summary>
@@ -110,6 +110,26 @@ public abstract class RtTypeWithAttributes
         if (typeof(TValue) == typeof(TimeSpan) && TryCoerceTimeSpan(value, out var timeSpan))
         {
             return (TValue)(object)timeSpan;
+        }
+
+        return ChangeValueType<TValue>(value);
+    }
+
+    /// <summary>
+    ///     <see cref="Convert.ChangeType(object, Type)"/> with the .NET 10 result for a double or float that is read
+    ///     as decimal (AB#9580): .NET 11 converts the exact binary value (0.1d becomes 0.1000000000000000055...).
+    /// </summary>
+    private static TValue ChangeValueType<TValue>(object value)
+    {
+        if (typeof(TValue) == typeof(decimal))
+        {
+            switch (value)
+            {
+                case double doubleValue:
+                    return (TValue)(object)Meshmakers.Common.Shared.LegacyNumeric.ToDecimal(doubleValue);
+                case float floatValue:
+                    return (TValue)(object)Meshmakers.Common.Shared.LegacyNumeric.ToDecimal(floatValue);
+            }
         }
 
         return (TValue)Convert.ChangeType(value, typeof(TValue));
@@ -396,7 +416,7 @@ public abstract class RtTypeWithAttributes
             return (TValue)(object)timeSpan;
         }
 
-        return (TValue)Convert.ChangeType(value, typeof(TValue));
+        return ChangeValueType<TValue>(value);
     }
 
     /// <summary>

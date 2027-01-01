@@ -1,6 +1,7 @@
 using Meshmakers.Octo.ConstructionKit.Contracts;
 using Meshmakers.Octo.ConstructionKit.Contracts.ModelCatalogs.DataTransferObjects;
 using Meshmakers.Octo.ConstructionKit.Engine.Serialization;
+using Meshmakers.Octo.ConstructionKit.Engine.Services;
 using Meshmakers.Octo.Runtime.Contracts.CkModelMigrations;
 using Microsoft.Extensions.Logging;
 
@@ -66,8 +67,12 @@ public class FileSystemCkMigrationContentProvider : ICkMigrationContentProvider
         {
             try
             {
-                var scriptPath = Path.Combine(migrationsPath, migrationRef.ScriptPath);
-                if (File.Exists(scriptPath))
+                if (!CkMigrationScriptPath.TryResolve(migrationsPath, migrationRef.ScriptPath, out var scriptPath))
+                {
+                    _logger.LogWarning("Migration script path {ScriptPath} of {CkModelId} is not allowed",
+                        migrationRef.ScriptPath, ckModelId);
+                }
+                else if (File.Exists(scriptPath))
                 {
                     var script = await _parser.ParseScriptAsync(scriptPath, cancellationToken).ConfigureAwait(false);
                     migrations.Add(script);
@@ -147,7 +152,13 @@ public class FileSystemCkMigrationContentProvider : ICkMigrationContentProvider
             return null;
         }
 
-        var scriptPath = Path.Combine(migrationsPath, migrationRef.ScriptPath);
+        if (!CkMigrationScriptPath.TryResolve(migrationsPath, migrationRef.ScriptPath, out var scriptPath))
+        {
+            _logger.LogWarning("Migration script path {ScriptPath} of {CkModelId} is not allowed",
+                migrationRef.ScriptPath, ckModelId);
+            return null;
+        }
+
         if (!File.Exists(scriptPath))
         {
             _logger.LogWarning("Migration script file not found: {ScriptPath}", scriptPath);

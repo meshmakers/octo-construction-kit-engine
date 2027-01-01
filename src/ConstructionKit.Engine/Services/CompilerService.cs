@@ -738,15 +738,30 @@ public class CompilerService : ICompilerService
         }
 
         var scripts = new List<CkMigrationScriptDto>();
+        // References that are not allowed or name a missing file.
+        var unusable = 0;
         foreach (var migrationRef in meta.Migrations)
         {
-            var scriptPath = Path.Combine(migrationsDirectory, migrationRef.ScriptPath);
+            if (!CkMigrationScriptPath.TryResolve(migrationsDirectory, migrationRef.ScriptPath, out var scriptPath))
+            {
+                if (++unusable <= CkMigrationScriptPath.MaxListed)
+                {
+                    operationResult.AddMessage(MessageCodes.MigrationScriptPathNotAllowed(metaFilePath,
+                        CkMigrationScriptPath.Shorten(migrationRef.ScriptPath ?? string.Empty)));
+                }
+
+                continue;
+            }
+
             if (!File.Exists(scriptPath))
             {
-                _logger.LogWarning(
-                    "Migration script file '{ScriptPath}' referenced in meta but not found",
-                    scriptPath);
-                operationResult.AddMessage(MessageCodes.MigrationScriptNotFound(scriptPath));
+                if (++unusable <= CkMigrationScriptPath.MaxListed)
+                {
+                    var listedPath = CkMigrationScriptPath.Shorten(scriptPath);
+                    _logger.LogWarning("Migration script file '{ScriptPath}' referenced in meta but not found", listedPath);
+                    operationResult.AddMessage(MessageCodes.MigrationScriptNotFound(listedPath));
+                }
+
                 continue;
             }
 
@@ -772,6 +787,12 @@ public class CompilerService : ICompilerService
             {
                 operationResult.AddMessage(MessageCodes.MigrationScriptParseError(scriptPath, ex.Message));
             }
+        }
+
+        if (unusable > CkMigrationScriptPath.MaxListed)
+        {
+            operationResult.AddMessage(MessageCodes.MigrationScriptPathsOmitted(metaFilePath,
+                unusable - CkMigrationScriptPath.MaxListed));
         }
 
         return new CkCompiledMigrationDataDto

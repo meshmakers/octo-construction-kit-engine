@@ -52,6 +52,11 @@ migrations:
     breaking: true
 ```
 
+`scriptPath` is relative to the migrations folder and stays inside it. Subfolders are allowed, with `/` or `\` as separator.
+Absolute paths, `.` and `..`, drives, links and Windows device names are refused with message 185, the same on every platform.
+At most 100 references that are not allowed or name a missing file (message 64) are listed; message 188 says how many more the
+file has.
+
 You only need to define migration entries for steps that require **data transformations**. The engine auto-bridges any version gaps where no data migration is needed (see [Auto-Bridging Version Gaps](#auto-bridging-version-gaps)).
 
 ### Migration Script

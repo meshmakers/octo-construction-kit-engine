@@ -514,6 +514,12 @@ internal static class MessageCodes
     internal static OperationMessage YamlDocumentRefused(string? location, object detail) =>
         GetMessage("YamlDocumentRefused", location, detail);
 
+    internal static OperationMessage MigrationScriptPathNotAllowed(string? location, object scriptPath) =>
+        GetMessage("MigrationScriptPathNotAllowed", location, scriptPath);
+
+    internal static OperationMessage MigrationScriptPathsOmitted(string? location, object omitted) =>
+        GetMessage("MigrationScriptPathsOmitted", location, omitted);
+
     private static readonly Dictionary<string, OperationMessageTemplate> Templates = new()
     {
         {
@@ -1493,6 +1499,18 @@ internal static class MessageCodes
              new OperationMessageTemplate(MessageLevel.Error,
                  180, "The YAML document is refused: {detail}",
                  new string[] {"detail"})
+        },
+        {
+            "MigrationScriptPathNotAllowed",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 185, "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder, without '..', drive or link.",
+                 new string[] {"scriptPath"})
+        },
+        {
+            "MigrationScriptPathsOmitted",
+             new OperationMessageTemplate(MessageLevel.Error,
+                 188, "{omitted} more script reference(s) of this file are not allowed or name a missing file, and are not listed. Fix the listed ones and compile again.",
+                 new string[] {"omitted"})
         },
     };
 }

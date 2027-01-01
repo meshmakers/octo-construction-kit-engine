@@ -264,6 +264,55 @@ public class FileSystemCkMigrationContentProviderTests : IDisposable
         Assert.Null(result);
     }
 
+    [Theory]
+    [InlineData("../../script.yaml", false)]
+    [InlineData(@"..\..\script.yaml", false)]
+    [InlineData("sub/../../../script.yaml", false)]
+    [InlineData("<absolute>", false)]
+    [InlineData("/data/script.yaml", false)]
+    [InlineData(@"C:\data\script.yaml", false)]
+    [InlineData("sub/script.yaml", true)]
+    [InlineData(@"sub\script.yaml", true)]
+    public async Task ScriptPath_IsOnlyFollowedInsideTheMigrationsFolder(string scriptPath, bool allowed)
+    {
+        // Arrange
+        var ct = TestContext.Current.CancellationToken;
+        var ckModelId = new CkModelId("TestModel", "1.0.0");
+        var migrationsPath = Path.Combine(_tempPath, "ConstructionKit", "migrations");
+        var outside = Path.Combine(_tempPath, "script.yaml");
+        Directory.CreateDirectory(Path.Combine(migrationsPath, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(migrationsPath, "migration-meta.yaml"), "ckModelId: TestModel-1.0.0", ct);
+        await File.WriteAllTextAsync(Path.Combine(migrationsPath, "sub", "script.yaml"), "a: 1", ct);
+        await File.WriteAllTextAsync(outside, "a: 1", ct);
+
+        A.CallTo(() => _parser.ParseMetaAsync(A<string>._, A<CancellationToken>._)).Returns(new CkMigrationMetaDto
+        {
+            CkModelId = "TestModel-1.0.0",
+            Migrations =
+            [
+                new CkMigrationReferenceDto
+                {
+                    FromVersion = "1.0.0",
+                    ToVersion = "2.0.0",
+                    ScriptPath = scriptPath == "<absolute>" ? outside : scriptPath
+                }
+            ]
+        });
+        A.CallTo(() => _parser.ParseScriptAsync(A<string>._, A<CancellationToken>._))
+            .Returns(new CkMigrationScriptDto { SourceVersion = "1.0.0", TargetVersion = "2.0.0" });
+        _sut.RegisterModelSourcePath("TestModel", _tempPath);
+
+        // Act
+        var all = await _sut.GetMigrationsAsync(ckModelId, ct);
+        var single = await _sut.GetMigrationAsync(ckModelId, "1.0.0", "2.0.0", ct);
+
+        // Assert
+        Assert.Equal(allowed ? 1 : 0, all.Count);
+        Assert.Equal(allowed, single != null);
+        A.CallTo(() => _parser.ParseScriptAsync(A<string>._, A<CancellationToken>._))
+            .MustHaveHappened(allowed ? 2 : 0, Times.Exactly);
+    }
+
     [Fact]
     public void RegisterModelSourcePath_ShouldStorePathCaseInsensitive()
     {

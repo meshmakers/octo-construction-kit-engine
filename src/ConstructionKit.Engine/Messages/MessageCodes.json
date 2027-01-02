@@ -977,6 +977,18 @@
       "number": 180,
       "level": "ERROR",
       "text": "The YAML document is refused: {detail}"
+    },
+    {
+      "key": "MigrationScriptPathNotAllowed",
+      "number": 185,
+      "level": "ERROR",
+      "text": "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder of at most 1024 characters, without '..', drive or link."
+    },
+    {
+      "key": "MigrationScriptPathsOmitted",
+      "number": 188,
+      "level": "ERROR",
+      "text": "{omitted} more script reference(s) of this file are not allowed or name a missing file, and are not listed. Fix the listed ones and compile again."
     }
   ]
 }

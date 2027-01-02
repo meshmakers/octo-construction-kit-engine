@@ -14,13 +14,14 @@ public class FileSystemCkMigrationContentProviderTests : IDisposable
 {
     private readonly FileSystemCkMigrationContentProvider _sut;
     private readonly ICkMigrationParser _parser;
+    private readonly ILogger<FileSystemCkMigrationContentProvider> _logger;
     private readonly string _tempPath;
 
     public FileSystemCkMigrationContentProviderTests()
     {
         _parser = A.Fake<ICkMigrationParser>();
-        var logger = A.Fake<ILogger<FileSystemCkMigrationContentProvider>>();
-        _sut = new FileSystemCkMigrationContentProvider(_parser, logger);
+        _logger = A.Fake<ILogger<FileSystemCkMigrationContentProvider>>();
+        _sut = new FileSystemCkMigrationContentProvider(_parser, _logger);
 
         // Create temp directory for test files
         _tempPath = Path.Combine(Path.GetTempPath(), $"CkMigrationTest_{Guid.NewGuid():N}");
@@ -262,6 +263,81 @@ public class FileSystemCkMigrationContentProviderTests : IDisposable
 
         // Assert
         Assert.Null(result);
+    }
+
+    [Theory]
+    [InlineData("../../script.yaml", false)]
+    [InlineData(@"..\..\script.yaml", false)]
+    [InlineData("sub/../../../script.yaml", false)]
+    [InlineData("<absolute>", false)]
+    [InlineData("/data/script.yaml", false)]
+    [InlineData(@"C:\data\script.yaml", false)]
+    [InlineData("sub/script.yaml", true)]
+    [InlineData(@"sub\script.yaml", true)]
+    public async Task ScriptPath_IsOnlyFollowedInsideTheMigrationsFolder(string scriptPath, bool allowed)
+    {
+        // Arrange
+        var ct = TestContext.Current.CancellationToken;
+        var ckModelId = new CkModelId("TestModel", "1.0.0");
+        var migrationsPath = Path.Combine(_tempPath, "ConstructionKit", "migrations");
+        var outside = Path.Combine(_tempPath, "script.yaml");
+        Directory.CreateDirectory(Path.Combine(migrationsPath, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(migrationsPath, "migration-meta.yaml"), "ckModelId: TestModel-1.0.0", ct);
+        await File.WriteAllTextAsync(Path.Combine(migrationsPath, "sub", "script.yaml"), "a: 1", ct);
+        await File.WriteAllTextAsync(outside, "a: 1", ct);
+
+        A.CallTo(() => _parser.ParseMetaAsync(A<string>._, A<CancellationToken>._)).Returns(new CkMigrationMetaDto
+        {
+            CkModelId = "TestModel-1.0.0",
+            Migrations =
+            [
+                new CkMigrationReferenceDto
+                {
+                    FromVersion = "1.0.0",
+                    ToVersion = "2.0.0",
+                    ScriptPath = scriptPath == "<absolute>" ? outside : scriptPath
+                }
+            ]
+        });
+        A.CallTo(() => _parser.ParseScriptAsync(A<string>._, A<CancellationToken>._))
+            .Returns(new CkMigrationScriptDto { SourceVersion = "1.0.0", TargetVersion = "2.0.0" });
+        _sut.RegisterModelSourcePath("TestModel", _tempPath);
+
+        // Act
+        var all = await _sut.GetMigrationsAsync(ckModelId, ct);
+        var single = await _sut.GetMigrationAsync(ckModelId, "1.0.0", "2.0.0", ct);
+
+        // Assert
+        Assert.Equal(allowed ? 1 : 0, all.Count);
+        Assert.Equal(allowed, single != null);
+        A.CallTo(() => _parser.ParseScriptAsync(A<string>._, A<CancellationToken>._))
+            .MustHaveHappened(allowed ? 2 : 0, Times.Exactly);
+    }
+
+    [Fact]
+    public async Task VeryLongScriptPath_IsShortenedInTheLog()
+    {
+        // Arrange
+        var ct = TestContext.Current.CancellationToken;
+        var ckModelId = new CkModelId("TestModel", "1.0.0");
+        var migrationsPath = Path.Combine(_tempPath, "ConstructionKit", "migrations");
+        Directory.CreateDirectory(migrationsPath);
+        await File.WriteAllTextAsync(Path.Combine(migrationsPath, "migration-meta.yaml"), "ckModelId: TestModel-1.0.0", ct);
+        A.CallTo(() => _parser.ParseMetaAsync(A<string>._, A<CancellationToken>._)).Returns(new CkMigrationMetaDto
+        {
+            CkModelId = "TestModel-1.0.0",
+            Migrations = [new CkMigrationReferenceDto { FromVersion = "1.0.0", ToVersion = "2.0.0", ScriptPath = new string('a', 1_000_000) }]
+        });
+        _sut.RegisterModelSourcePath("TestModel", _tempPath);
+
+        // Act
+        await _sut.GetMigrationsAsync(ckModelId, ct);
+        await _sut.GetMigrationAsync(ckModelId, "1.0.0", "2.0.0", ct);
+
+        // Assert
+        var lines = Fake.GetCalls(_logger).Where(c => c.Method.Name == nameof(ILogger.Log)).Select(c => $"{c.Arguments[2]}").ToList();
+        Assert.Equal(2, lines.Count(l => l.Contains("is not allowed")));
+        Assert.All(lines, l => Assert.InRange(l.Length, 1, 700));
     }
 
     [Fact]

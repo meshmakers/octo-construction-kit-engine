@@ -171,11 +171,32 @@ public sealed class CkMigrationScriptPathTests : IDisposable
     [Fact]
     public async Task LongPathOfAMissingFile_IsShortenedInTheMessage()
     {
-        var (_, messages) = await CompileAsync(string.Join('/', Enumerable.Repeat("folder", 200)) + "/script.yaml");
+        var (_, messages) = await CompileAsync(string.Join('/', Enumerable.Repeat("folder", 100)) + "/script.yaml");
 
         var message = Assert.Single(messages);
         Assert.Equal(NotFound, message.MessageNumber);
         Assert.InRange(message.Location!.Length, 500, 540);
+    }
+
+    [Theory]
+    [InlineData(1024, NotFound)]
+    [InlineData(1025, Refused)]
+    public async Task ReferenceUpToTheLongestLength_IsFollowed(int length, int number)
+    {
+        var (_, messages) = await CompileAsync(string.Concat(Enumerable.Repeat("a/", length / 2)).PadRight(length, 'b')[..^1] + "b");
+
+        Assert.Equal(number, Assert.Single(messages).MessageNumber);
+    }
+
+    [Fact]
+    public async Task VeryLongReference_IsRefusedAtOnce()
+    {
+        var scriptPath = string.Concat(Enumerable.Repeat("a/", 1_000_000)) + "b";
+
+        var message = await Task.Run(() => AssertRefusedAsync(scriptPath), TestContext.Current.CancellationToken)
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+
+        Assert.InRange(message.MessageText.Length, 500, 800);
     }
 
     [Theory]
@@ -240,21 +261,30 @@ public sealed class CkMigrationScriptPathTests : IDisposable
         Assert.Equal(scriptPath, model.Migrations.Meta.Migrations.Single().ScriptPath);
     }
 
+    /// <summary>The link decides, wherever it stands in the path and whether or not the rest of the path exists.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task LinkInsideTheFolder_IsRefused(bool linkedDirectory)
+    [InlineData("link.yaml", "link.yaml", "outside/script.yaml")]
+    [InlineData("link", "link/script.yaml", "outside")]
+    [InlineData("link", "link/missing/script.yaml", "outside")]
+    [InlineData("link", "link/missing/deeper/script.yaml", "outside")]
+    [InlineData("sub/link", "sub/link/missing/script.yaml", "outside")]
+    [InlineData("link", "link/script.yaml", "missing")]
+    [InlineData("link.yaml", "link.yaml", "missing.yaml")]
+    public async Task LinkInsideTheFolder_IsRefused(string link, string scriptPath, string linkTarget)
     {
+        var linkPath = Path.Combine(_migrations, link);
+        var targetPath = Path.Combine(_fixture.Root, linkTarget);
+        Directory.CreateDirectory(Path.GetDirectoryName(linkPath)!);
         await File.WriteAllTextAsync(Path.Combine(_outside, "script.yaml"), Script, TestContext.Current.CancellationToken);
         try
         {
-            if (linkedDirectory)
+            if (link.EndsWith(".yaml", StringComparison.Ordinal))
             {
-                Directory.CreateSymbolicLink(Path.Combine(_migrations, "link"), _outside);
+                File.CreateSymbolicLink(linkPath, targetPath);
             }
             else
             {
-                File.CreateSymbolicLink(Path.Combine(_migrations, "link.yaml"), Path.Combine(_outside, "script.yaml"));
+                Directory.CreateSymbolicLink(linkPath, targetPath);
             }
         }
         catch (Exception e) when (OperatingSystem.IsWindows() && e is IOException or UnauthorizedAccessException)
@@ -262,7 +292,7 @@ public sealed class CkMigrationScriptPathTests : IDisposable
             Assert.Skip("Links need a privilege on this Windows machine.");
         }
 
-        await AssertRefusedAsync(linkedDirectory ? "link/script.yaml" : "link.yaml");
+        await AssertRefusedAsync(scriptPath);
     }
 
     private sealed class CollectedLog : ILoggerProvider, ILogger

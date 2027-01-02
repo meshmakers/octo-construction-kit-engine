@@ -1503,7 +1503,7 @@ internal static class MessageCodes
         {
             "MigrationScriptPathNotAllowed",
              new OperationMessageTemplate(MessageLevel.Error,
-                 185, "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder, without '..', drive or link.",
+                 185, "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder of at most 1024 characters, without '..', drive or link.",
                  new string[] {"scriptPath"})
         },
         {

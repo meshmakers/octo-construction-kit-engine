@@ -9,6 +9,9 @@ internal static class CkMigrationScriptPath
     /// <summary>Most references of one meta file that are listed one by one because they cannot be used.</summary>
     internal const int MaxListed = 100;
 
+    /// <summary>Longest reference, in characters.</summary>
+    internal const int MaxLength = 1024;
+
     private const int MaxShownLength = 500;
 
     private static readonly HashSet<string> DeviceNames = new(
@@ -24,13 +27,13 @@ internal static class CkMigrationScriptPath
     public static bool TryResolve(string migrationsDirectory, string? scriptPath, out string fullPath)
     {
         fullPath = string.Empty;
-        if (string.IsNullOrWhiteSpace(scriptPath))
+        if (scriptPath == null || scriptPath.Length > MaxLength || string.IsNullOrWhiteSpace(scriptPath))
         {
             return false;
         }
 
         // A rooted path starts with an empty segment or a drive.
-        var segments = scriptPath!.Split('/', '\\');
+        var segments = scriptPath.Split('/', '\\');
         if (!segments.All(IsPlainName))
         {
             return false;
@@ -44,16 +47,24 @@ internal static class CkMigrationScriptPath
             {
                 return false;
             }
+
+            // Nothing below a missing folder exists, so there is no further link to find.
+            if (!Directory.Exists(current) && !File.Exists(current))
+            {
+                break;
+            }
         }
+
+        var target = Path.Combine(migrationsDirectory, string.Join(Path.DirectorySeparatorChar.ToString(), segments));
 
         // The rules above already keep the path inside; this does not depend on them.
         var root = Path.GetFullPath(migrationsDirectory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (!Path.GetFullPath(current).StartsWith(root, StringComparison.Ordinal))
+        if (!Path.GetFullPath(target).StartsWith(root, StringComparison.Ordinal))
         {
             return false;
         }
 
-        fullPath = current;
+        fullPath = target;
         return true;
     }
 

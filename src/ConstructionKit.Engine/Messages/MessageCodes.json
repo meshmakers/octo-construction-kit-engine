@@ -982,7 +982,7 @@
       "key": "MigrationScriptPathNotAllowed",
       "number": 185,
       "level": "ERROR",
-      "text": "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder, without '..', drive or link."
+      "text": "The migration script path '{scriptPath}' is not allowed. Use a path inside the migrations folder of at most 1024 characters, without '..', drive or link."
     },
     {
       "key": "MigrationScriptPathsOmitted",

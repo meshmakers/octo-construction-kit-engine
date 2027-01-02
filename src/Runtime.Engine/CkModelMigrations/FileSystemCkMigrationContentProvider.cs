@@ -70,7 +70,7 @@ public class FileSystemCkMigrationContentProvider : ICkMigrationContentProvider
                 if (!CkMigrationScriptPath.TryResolve(migrationsPath, migrationRef.ScriptPath, out var scriptPath))
                 {
                     _logger.LogWarning("Migration script path {ScriptPath} of {CkModelId} is not allowed",
-                        migrationRef.ScriptPath, ckModelId);
+                        CkMigrationScriptPath.Shorten(migrationRef.ScriptPath ?? string.Empty), ckModelId);
                 }
                 else if (File.Exists(scriptPath))
                 {
@@ -155,7 +155,7 @@ public class FileSystemCkMigrationContentProvider : ICkMigrationContentProvider
         if (!CkMigrationScriptPath.TryResolve(migrationsPath, migrationRef.ScriptPath, out var scriptPath))
         {
             _logger.LogWarning("Migration script path {ScriptPath} of {CkModelId} is not allowed",
-                migrationRef.ScriptPath, ckModelId);
+                CkMigrationScriptPath.Shorten(migrationRef.ScriptPath ?? string.Empty), ckModelId);
             return null;
         }
 

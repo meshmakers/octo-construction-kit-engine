@@ -18,9 +18,9 @@ release tags (`r<X.Y.Z>`); entries without a release are listed under "Unrelease
   bounds. See `docs/ck-schema-and-json-serialization.md`, "Reading YAML within bounds".
 - **AB#11739** - the script references of a CK migration stay inside the migrations folder. A `scriptPath` in
   `migration-meta.yaml` names a file in `migrations/` or a subfolder of it, with `/` or `\` between the folders; absolute paths,
-  `.` and `..`, drives, links and device names are refused with the new message 185, by the same rules on Windows and Linux. At most
-  100 references that are not allowed or name a missing file are listed, message 188 counts the others. See
-  `docs/ck-model-migrations.md`.
+  `.` and `..`, drives, links, device names and paths of more than 1024 characters are refused with the new message 185, by the same
+  rules on Windows and Linux. At most 100 references that are not allowed or name a missing file are listed, message 188 counts the
+  others. See `docs/ck-model-migrations.md`.
 
 ### Security
 
